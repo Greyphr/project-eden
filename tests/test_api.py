@@ -1,0 +1,132 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from eden.api import create_app
+from eden.llm.types import ProviderError
+from tests.conftest import PASS, FakeProvider, call, text
+
+ORIGIN = "http://127.0.0.1:8080"
+
+
+@pytest.fixture
+def make_client(settings):
+    def make(script):
+        app = create_app(settings, providers=[FakeProvider("gemini", script)])
+        s = app.state.services
+        s.users.create_user("ada", "Ada", "owner", PASS)
+        s.users.create_user("gue", "Guest", "guest", PASS)
+        return TestClient(app, base_url=ORIGIN), s
+    return make
+
+
+def login(client, name="ada"):
+    r = client.post("/api/login", json={"name": name, "passphrase": PASS})
+    assert r.status_code == 200
+    return {"x-csrf-token": r.json()["csrf"]}
+
+
+def test_unauthenticated_requests_rejected(make_client):
+    c, _ = make_client([])
+    assert c.get("/api/me").status_code == 401
+    assert c.post("/api/chat", json={"message": "hi"}).status_code == 401
+    assert c.get("/api/audit").status_code == 401
+    assert c.get("/docs").status_code == 404 and c.get("/openapi.json").status_code == 404
+
+
+def test_login_failure_is_generic_and_audited(make_client):
+    c, s = make_client([])
+    r = c.post("/api/login", json={"name": "ada", "passphrase": "nope nope nope"})
+    assert r.status_code == 401
+    assert c.post("/api/login", json={"name": "nobody", "passphrase": "nope nope nope"}).json() == r.json()
+    assert any(e["action"] == "login.failed" for e in s.audit.tail())
+
+
+def test_cookie_flags_and_csrf_and_origin(make_client):
+    c, _ = make_client([text("gemini", "hello Ada")])
+    r = c.post("/api/login", json={"name": "ada", "passphrase": PASS})
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    csrf = {"x-csrf-token": r.json()["csrf"]}
+    assert c.post("/api/chat", json={"message": "hi"}).status_code == 403                   # no CSRF header
+    assert c.post("/api/chat", json={"message": "hi"}, headers={**csrf, "origin": "http://evil.example"}).status_code == 403
+    ok = c.post("/api/chat", json={"message": "hi"}, headers={**csrf, "origin": ORIGIN})
+    assert ok.status_code == 200 and ok.json()["reply"] == "hello Ada"
+    assert c.post("/api/chat", json={"message": "x" * 5000}, headers=csrf).status_code == 422  # size limit
+    assert c.post("/api/chat", json={"message": "hi", "extra": 1}, headers=csrf).status_code == 422
+
+
+def test_owner_only_endpoints(make_client):
+    c, _ = make_client([])
+    login(c, "gue")
+    assert c.get("/api/audit").status_code == 403 and c.get("/api/status").status_code == 403
+    c.cookies.clear()
+    login(c, "ada")
+    assert c.get("/api/audit").status_code == 200
+    assert c.get("/api/audit/verify").json() == {"ok": True, "first_bad_seq": None}
+    assert {p["name"] for p in c.get("/api/status").json()["providers"]} == {"gemini"}
+
+
+def test_history_and_facts(make_client):
+    c, _ = make_client([call("gemini", "remember_fact", {"text": "likes tea"}), text("gemini", "ok")])
+    h = login(c)
+    c.post("/api/chat", json={"message": "remember I like tea"}, headers=h)
+    assert [m["role"] for m in c.get("/api/history").json()["messages"]] == ["user", "assistant"]
+    facts = c.get("/api/facts").json()["facts"]
+    assert facts[0]["text"] == "likes tea"
+    assert c.delete(f"/api/facts/{facts[0]['id']}").status_code == 403   # CSRF required
+    assert c.delete(f"/api/facts/{facts[0]['id']}", headers=h).status_code == 200
+
+
+def test_approval_flow_over_api(make_client):
+    c, s = make_client([call("gemini", "forget_all_facts", {}), text("gemini", "Please approve it in the panel.")])
+    h = login(c)
+    s.memory.add_fact(1, "x", "t", True)
+    out = c.post("/api/chat", json={"message": "forget everything"}, headers=h).json()
+    aid = out["approvals"][0]["id"]
+    assert c.get("/api/approvals").json()["pending"][0]["id"] == aid
+    assert c.post(f"/api/approvals/{aid}/approve", json={"passphrase": "wrong wrong wrong"}, headers=h).json()["status"] == "denied"
+    assert len(s.memory.list_facts(1)) == 1
+    assert c.post(f"/api/approvals/{aid}/approve", json={"passphrase": PASS}, headers=h).json()["status"] == "ok"
+    assert s.memory.list_facts(1) == []
+
+
+def test_logout_kills_session(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    assert c.post("/api/logout", headers=h).status_code == 200
+    assert c.get("/api/me").status_code == 401
+
+
+def test_login_rate_limit(make_client):
+    c, _ = make_client([])
+    codes = [c.post("/api/login", json={"name": "ada", "passphrase": "bad bad bad bad"}).status_code for _ in range(14)]
+    assert 429 in codes
+
+
+def test_spotify_not_configured_is_a_clean_error(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    r = c.post("/api/spotify/login", headers=h)
+    assert r.status_code == 400
+    assert c.get("/api/spotify/callback?code=a&state=bogus", follow_redirects=False).headers["location"].endswith("spotify=error")
+
+
+def test_owner_sees_why_the_ai_failed_but_others_do_not(make_client):
+    c, s = make_client([ProviderError("Gemini HTTP 404: models/x is not found"), ProviderError("Gemini HTTP 404: models/x is not found")])
+    h = login(c)
+    out = c.post("/api/chat", json={"message": "write me a poem"}, headers=h).json()
+    assert out["provider"] == "none" and "models/x is not found" in out["detail"]
+    c.cookies.clear()
+    gh = login(c, "gue")
+    c.app.state.router._down_until.clear()
+    c.app.state.router.providers[0].script.extend([ProviderError("Gemini HTTP 404: secret detail")] * 2)
+    guest_out = c.post("/api/chat", json={"message": "write me a poem"}, headers=gh).json()
+    assert "detail" not in guest_out
+
+
+def test_backup_gemini_model_is_wired_between_gemini_and_openai(settings):
+    from dataclasses import replace
+    s = replace(settings, gemini_fallback_model="gemini-lite-x")
+    names = [p.name for p in create_app(s).state.router.providers]
+    assert names == ["gemini", "gemini-backup", "openai"]
+    assert [p.name for p in create_app(settings).state.router.providers] == ["gemini", "openai"]  # no backup configured

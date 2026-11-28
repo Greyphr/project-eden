@@ -1,0 +1,73 @@
+"""Password hashing, token helpers, encryption for stored secrets, simple rate limiting."""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import time
+from collections import defaultdict, deque
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet
+
+_ph = PasswordHasher()
+_DUMMY_HASH = _ph.hash("timing-equalizer-for-unknown-users")
+
+MIN_PASSPHRASE_LEN = 12
+
+
+def hash_passphrase(passphrase: str) -> str:
+    if len(passphrase) < MIN_PASSPHRASE_LEN:
+        raise ValueError(f"Passphrase must be at least {MIN_PASSPHRASE_LEN} characters.")
+    return _ph.hash(passphrase)
+
+
+def verify_passphrase(stored_hash: str | None, passphrase: str) -> bool:
+    """Always does one argon2 verification, so unknown users cost the same time as known ones."""
+    try:
+        _ph.verify(stored_hash or _DUMMY_HASH, passphrase)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+    return stored_hash is not None
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def constant_time_equals(a: str, b: str) -> bool:
+    return secrets.compare_digest(a.encode(), b.encode())
+
+
+class Vault:
+    """Encrypts third-party tokens (e.g. Spotify) before they touch the database."""
+
+    def __init__(self, master_key: str):
+        self._fernet = Fernet(master_key.encode())
+
+    def encrypt(self, plaintext: str) -> str:
+        return self._fernet.encrypt(plaintext.encode()).decode()
+
+    def decrypt(self, token: str) -> str:
+        return self._fernet.decrypt(token.encode()).decode()
+
+
+class RateLimiter:
+    """In-memory sliding window. Fine for one container; move to Redis if you ever run several."""
+
+    def __init__(self):
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, limit: int, window_s: float, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        hits = self._hits[key]
+        while hits and hits[0] <= now - window_s:
+            hits.popleft()
+        if len(hits) >= limit:
+            return False
+        hits.append(now)
+        return True

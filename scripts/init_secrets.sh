@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Creates ./secrets and ./.env. Safe to re-run: it never overwrites a key you already saved.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mkdir -p secrets && chmod 700 secrets
+[ -f .env ] || { cp .env.example .env; echo "Created .env (edit it for timezone, home location, Spotify)."; }
+
+# Encrypts stored tokens (for example Spotify). Back this file up; if you lose it you just reconnect Spotify.
+if [ ! -s secrets/master_key ]; then
+  python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())" > secrets/master_key
+  echo "Generated secrets/master_key"
+fi
+
+ask() {  # name, prompt
+  if [ -s "secrets/$1" ]; then echo "secrets/$1 already set (delete the file to change it)."; return; fi
+  read -r -s -p "$2 (press Enter to skip): " value; echo
+  printf '%s' "$value" > "secrets/$1"
+}
+ask gemini_api_key "Gemini API key"
+ask openai_api_key "OpenAI API key"
+
+# The container runs as a non-root user and must be able to read these files.
+# The folder itself stays 700, so only you can browse into it.
+chmod 644 secrets/*
+echo "Done. Next: docker compose build"

@@ -1,0 +1,29 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode gzip
+
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:8080 wss://127.0.0.1:8080; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "microphone=(self), camera=(), geolocation=(), payment=()"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		-Server
+	}
+
+	# The API and the voice socket live in the eden container, which is not published to the host.
+	handle /api/* {
+		reverse_proxy eden:8000
+	}
+	handle /ws/* {
+		reverse_proxy eden:8000
+	}
+	handle {
+		root * /srv
+		file_server
+	}
+}

@@ -1,0 +1,16 @@
+{
+  "speaker": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx",
+    "sha256": "7acd352a0372de23ce49379b02864833b7f3f501b4ea25248fc977389f08e5fc",
+    "dest": "speaker.onnx"
+  },
+  "whisper": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2",
+    "sha256": "475bc7052ce299c007f6d5d5407ba8601f819a2867f6eecee510ed17df581542",
+    "members": {
+      "sherpa-onnx-whisper-base.en/base.en-encoder.int8.onnx": "whisper/encoder.int8.onnx",
+      "sherpa-onnx-whisper-base.en/base.en-decoder.int8.onnx": "whisper/decoder.int8.onnx",
+      "sherpa-onnx-whisper-base.en/base.en-tokens.txt": "whisper/tokens.txt"
+    }
+  }
+}

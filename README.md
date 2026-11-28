@@ -1,0 +1,100 @@
+# Eden (base protocol)
+
+A private home assistant you can talk to by text or by voice (Gemini Live). It knows who you are, remembers
+things about you, plays Spotify, and runs in Docker with the security rules from the Protocols design doc.
+
+- **Conversation:** Gemini first; OpenAI takes over automatically if Gemini fails or is rate limited.
+- **Voice:** Gemini Live, relayed through the server so your API key never reaches the browser.
+- **Identity:** each person logs in (owner, family, guest). Guests get basic help only.
+- **Memory:** per-person history and facts in SQLite (in a Docker volume).
+- **Security:** every tool call goes through one Policy Gateway. Risky actions need your passphrase in the panel. Everything is audit-logged in a tamper-evident chain.
+- **Voice ID:** a local speaker check. Enrol your voice once; if a different voice starts a voice session, Eden drops that session to time and weather only and never gives Gemini your memory. Runs entirely on your PC.
+- **Offline:** with no internet or no API keys, basic commands (time, music controls, "remember that...") still work.
+
+## First run (Windows: do this inside Ubuntu on WSL, with Docker Desktop running)
+
+```bash
+cd ~/eden                         # keep the project inside the Linux filesystem, not /mnt/c
+bash scripts/init_secrets.sh      # creates secrets/ and .env, asks for your Gemini and OpenAI keys
+nano .env                         # set TIMEZONE, HOME_LAT, HOME_LON, and SPOTIFY_CLIENT_ID if you use Spotify
+docker compose build
+docker compose run --rm eden python -m eden.cli create-user --name yourname --display-name "Your Name" --role owner
+docker compose up -d
+```
+
+Open **http://127.0.0.1:8080** (use `127.0.0.1`, not `localhost`). Sign in, then try:
+
+- "Hi Eden, who built you?"
+- "Remember that my favourite food is jollof rice." then check the **Memory** tab.
+- **Start voice** and talk to it (headphones help).
+- "Forget everything you know about me." That one needs approval: go to the **Approvals** tab and enter your passphrase.
+
+Add family or guests: `docker compose run --rm eden python -m eden.cli create-user --name bola --display-name "Bola" --role family`
+
+## Voice ID (local speaker check)
+
+Runs in its own container (`speaker`) with **no internet at runtime**. It uses open models (Whisper `base.en` for speech-to-text and a WeSpeaker model for voiceprints) that are downloaded and checksum-verified **once, when you run `docker compose build`** (about 250 MB, so the first build takes longer).
+
+1. Open the **Voice ID** tab, type your passphrase, press **Enrol my voice**, and read the 5 random sentences aloud. Local speech-to-text checks you actually read each sentence.
+2. Press **Test my voice**. You get a score. A voice needs the score shown as "needs" (default 0.6) to count as a match.
+3. **Calibrate before trusting it.** Ask two or three other people to press Test while signed in as you. Their scores should be clearly below yours. If strangers score too high, raise `SPEAKER_THRESHOLD` in `.env`; if you get rejected too often, lower it or re-enrol in a quieter room.
+4. From now on, a voice session first listens to about 3 seconds of your speech, **then** opens Gemini. If the voice does not match (or the check cannot run), the session is limited to time and weather and Gemini is never given your memory.
+
+Good to know: the check can only **reduce** what a voice session can do, never increase it, so a wrong answer cannot give anyone extra access. It is not a lock: voices can be recorded or imitated, and the model was not tested on a large set of English voices. Your recordings are never saved, only an encrypted voiceprint, which you can delete in the same tab. To turn the feature off, delete the `SPEAKER_URL` line in `compose.yaml`. Your NVIDIA card is not needed for this (it runs on the CPU); keep it for a future local AI model.
+
+## Spotify
+
+1. Create a free app at developer.spotify.com. Add the redirect URI `http://127.0.0.1:8080/api/spotify/callback`.
+2. Put the Client ID in `.env` as `SPOTIFY_CLIENT_ID`, then `docker compose up -d` again.
+3. In the panel, open **Spotify** and press Connect. Playback control needs **Spotify Premium** and the Spotify app open on a device.
+
+## Everyday commands
+
+```bash
+docker compose logs -f eden             # watch the server
+docker compose down                     # stop everything (data is kept)
+docker compose run --rm eden python -m eden.cli verify-audit
+docker compose run --rm eden python -m eden.cli reset-passphrase --name yourname
+```
+
+## Run the tests (no Docker needed)
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest
+```
+
+## Keys and models: common mix-ups
+
+- **OpenAI keys start with `sk-`.** A key starting `gsk_` is a *Groq* key and OpenAI will reject it (401). The OpenAI backup is optional: leave `secrets/openai_api_key` empty if you do not have one.
+- **A Gemini model can be overloaded** (HTTP 503 "high demand"). Eden waits at most 25 seconds, then switches to the next provider. Give it a same-key backup: run `docker compose run --rm eden python -m eden.cli models` to see what your key can use, then set `GEMINI_FALLBACK_MODEL=` in `.env` to a different (ideally lighter) text model and run `docker compose up -d`. After a failure Eden skips the failed model for 45 seconds, so the next message is fast.
+
+## If something fails: run the connection check first
+
+```bash
+docker compose run --rm eden python -m eden.cli check
+```
+
+It tests, one by one: your Gemini key, whether your key can use the configured models, a plain Gemini reply, a Gemini reply with Eden's tools, the Gemini Live voice connection, the OpenAI backup, your computer clock, and the local speaker service. Each failure says why (for example "model not found, your key can use these instead: ..."). It contains no secrets, so you can paste the whole output when asking for help. The System tab in the panel also shows the last error from each AI provider, and when the AI cannot answer, the owner sees the reason in the chat.
+
+## If something fails
+
+| Problem | Likely cause |
+| --- | --- |
+| Login works but chat says it cannot reach its language models | Run the connection check above. Usual causes: a wrong key, or a model name your key cannot use (change `GEMINI_MODEL` / `OPENAI_MODEL` in `.env`). |
+| "Bad origin" errors | You opened the panel as `localhost`. Use `http://127.0.0.1:8080`. |
+| Voice button missing | No Gemini key set. |
+| Voice ID says the service is unavailable | The `speaker` container is not running or still starting. Check `docker compose ps` and `docker compose logs speaker`. |
+| Everyone gets rejected, or nobody does | Calibrate `SPEAKER_THRESHOLD` (see Voice ID above). Enrol and test with the same microphone. |
+| Voice stays on "Connecting" then fails | Run the connection check. The panel now shows Gemini's reason (for example a wrong `GEMINI_LIVE_MODEL`). Also see `docker compose logs eden`. |
+| Container cannot read secrets | Run `chmod 644 secrets/*` (the folder stays `chmod 700`). |
+| Spotify says no active device | Open Spotify on your phone or PC and play anything once. |
+
+## Security notes (read before exposing anything)
+
+- Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
+- Outbound traffic from Eden is limited in code to Gemini, OpenAI, Spotify and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
+- Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
+- API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.
+- See `docs/BUILD_BRIEF.md` for exactly what is and is not verified, and the next tasks.

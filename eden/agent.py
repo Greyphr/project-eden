@@ -1,0 +1,80 @@
+"""One chat turn: memory in -> router (Gemini, then OpenAI) -> tool loop through the Policy Gateway
+-> memory out. If no language model is reachable, falls back to local rule-based commands."""
+from __future__ import annotations
+
+from .gateway import PolicyGateway
+from .llm.router import AllProvidersFailed, LLMRouter
+from .llm.types import Message
+from .local_intents import format_result, match_intent
+from .persona import build_system_prompt
+from .services import Services
+from .tools.base import Risk, ToolRegistry
+from .users import User
+
+MAX_TOOL_STEPS = 4
+HISTORY_LIMIT = 20
+
+
+class ChatAgent:
+    def __init__(self, services: Services, registry: ToolRegistry, gateway: PolicyGateway, router: LLMRouter):
+        self.s, self.registry, self.gateway, self.router = services, registry, gateway, router
+
+    def builder_name(self) -> str:
+        if self.s.settings.builder_name:
+            return self.s.settings.builder_name
+        owner = self.s.users.get_owner()
+        return owner.display_name if owner else "its owner"
+
+    def system_prompt(self, user: User, channel: str) -> str:
+        facts = self.s.memory.list_facts(user.id, trusted_only=True, limit=50)
+        return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel)
+
+    async def handle(self, user: User, text: str, channel: str = "text") -> dict:
+        mem = self.s.memory
+        mem.add_message(user.id, "user", text, channel)
+        history = mem.recent_messages(user.id, HISTORY_LIMIT)
+        messages = [Message(role=m["role"], text=m["content"]) for m in history]
+        system = self.system_prompt(user, channel)
+        max_risk = Risk.DESTRUCTIVE if channel == "text" else Risk.LOW
+        tools = self.registry.declarations(user.role, max_risk=max_risk)
+
+        tainted, approvals, used, provider, reply, detail = False, [], [], "none", "", ""
+        try:
+            for step in range(MAX_TOOL_STEPS + 1):
+                comp = await self.router.complete(system, messages, tools if step < MAX_TOOL_STEPS else [])
+                provider = comp.provider
+                if not comp.tool_calls:
+                    reply = comp.text or "I do not have anything to say to that."
+                    break
+                messages.append(Message(role="assistant", text=comp.text, tool_calls=comp.tool_calls,
+                                        raw=comp.raw, provider=comp.provider))
+                for call in comp.tool_calls:
+                    result = await self.gateway.invoke(user, call.name, call.args, channel=channel, tainted=tainted)
+                    used.append(call.name)
+                    spec = self.registry.get(call.name)
+                    if spec and spec.returns_untrusted and result.status == "ok":
+                        tainted = True
+                    if result.approval_id:
+                        approvals.append({"id": result.approval_id, "tool": call.name})
+                    messages.append(Message(role="tool", name=call.name, call_id=call.id,
+                                            data=result.for_model(), provider=comp.provider))
+            else:
+                reply = "I got tangled up in tool calls. Please try again."
+        except AllProvidersFailed as e:
+            detail = str(e)
+            provider, reply = await self._offline(user, text, channel, approvals, used)
+
+        mem.add_message(user.id, "assistant", reply, channel)
+        return {"reply": reply, "provider": provider, "tools_used": used, "approvals": approvals, "detail": detail}
+
+    async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list) -> tuple[str, str]:
+        hit = match_intent(text)
+        if not hit:
+            return "none", ("I cannot reach my language models right now, so I can only do basic commands "
+                            "like the time, weather, music controls, or 'remember that ...'.")
+        tool, args = hit
+        result = await self.gateway.invoke(user, tool, args, channel=channel)
+        used.append(tool)
+        if result.approval_id:
+            approvals.append({"id": result.approval_id, "tool": tool})
+        return "local", format_result(tool, result.data, result.message, result.status)

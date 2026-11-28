@@ -1,0 +1,349 @@
+"""HTTP + WebSocket API. Run with:  uvicorn eden.api:create_app --factory
+
+Browsers only ever talk to the Caddy container, which proxies /api and /ws to this app. This app is not
+published to the host."""
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from .agent import ChatAgent
+from .audit import AuditLog
+from .config import Settings
+from .db import Database
+from .egress import EgressClient
+from .gateway import PolicyGateway
+from .llm.gemini import GeminiProvider
+from .llm.openai_provider import OpenAIProvider
+from .llm.router import LLMRouter
+from .memory import MemoryStore
+from .security import RateLimiter, Vault, constant_time_equals
+from .speaker import SpeakerClient, SpeakerError, SpeakerService
+from .services import Services
+from .tools import builtin, spotify
+from .tools.base import ToolRegistry
+from .users import AuthError, User, UserStore
+from .voice import VoiceError, run_voice_session
+
+log = logging.getLogger("eden.api")
+COOKIE = "eden_session"
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginBody(Strict):
+    name: str = Field(min_length=1, max_length=64)
+    passphrase: str = Field(min_length=1, max_length=256)
+
+
+class ChatBody(Strict):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class ApproveBody(Strict):
+    passphrase: str = Field(min_length=1, max_length=256)
+
+
+def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
+               speaker_client=None) -> FastAPI:
+    settings = settings or Settings.load()
+    if not settings.master_key:
+        raise RuntimeError("MASTER_KEY is missing. Run scripts/init_secrets.sh first.")
+
+    db = Database(settings.db_path)
+    http = EgressClient(settings.allowed_hosts, transport=transport)
+    services = Services(
+        settings=settings, db=db,
+        users=UserStore(db, settings.session_hours, settings.max_failed_logins, settings.lockout_minutes),
+        memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http)
+    services.spotify = spotify.SpotifyService(services)
+    if speaker_client is None and settings.speaker_url:
+        speaker_client = SpeakerClient(settings.speaker_url)
+    services.speaker = SpeakerService(settings, db, services.vault, services.audit, services.users, speaker_client)
+    registry = ToolRegistry()
+    builtin.register(registry)
+    spotify.register(registry)
+    gateway = PolicyGateway(registry, services)
+    if providers is None:
+        by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http)}
+        if settings.gemini_fallback_model and settings.gemini_fallback_model != settings.gemini_model:
+            by_name["gemini-backup"] = GeminiProvider(settings, http, settings.gemini_fallback_model, "gemini-backup")
+        providers = [by_name[n] for n in settings.provider_order if n in by_name]
+    router = LLMRouter(providers)
+    agent = ChatAgent(services, registry, gateway, router)
+    limiter: RateLimiter = services.limiter
+    active_voice: set[int] = set()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        await http.aclose()
+        if speaker_client is not None:
+            await speaker_client.aclose()
+
+    app = FastAPI(title="Eden", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.services, app.state.agent, app.state.router, app.state.gateway = services, agent, router, gateway
+
+    # ------------------------------------------------------------ guards
+    @app.middleware("http")
+    async def origin_check(request: Request, call_next):
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            if origin and origin != settings.public_origin:
+                return JSONResponse({"detail": "Bad origin."}, status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception):
+        log.error("unhandled %s on %s", type(exc).__name__, request.url.path)
+        return JSONResponse({"detail": "Server error."}, status_code=500)
+
+    def client_ip(request: Request) -> str:
+        fwd = request.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+
+    def session_of(request: Request) -> tuple[User, str]:
+        res = services.users.get_session(request.cookies.get(COOKIE))
+        if not res:
+            raise HTTPException(401, "Not logged in.")
+        return res
+
+    def current_user(request: Request) -> User:
+        return session_of(request)[0]
+
+    def csrf_user(request: Request) -> User:
+        user, csrf = session_of(request)
+        if not constant_time_equals(request.headers.get("x-csrf-token", ""), csrf):
+            raise HTTPException(403, "Missing or bad CSRF token.")
+        return user
+
+    def owner_only(user: Annotated[User, Depends(current_user)]) -> User:
+        if user.role != "owner":
+            raise HTTPException(403, "Owner only.")
+        return user
+
+    Authed = Annotated[User, Depends(current_user)]
+    Mutating = Annotated[User, Depends(csrf_user)]
+    Owner = Annotated[User, Depends(owner_only)]
+
+    # ------------------------------------------------------------ auth
+    @app.get("/api/health")
+    async def health():
+        return {"ok": True}
+
+    @app.post("/api/login")
+    async def login(body: LoginBody, request: Request, response: Response):
+        ip = client_ip(request)
+        if not (limiter.allow(f"login-ip:{ip}", 10, 60) and limiter.allow(f"login-name:{body.name.lower()}", 10, 60)):
+            raise HTTPException(429, "Too many attempts. Wait a minute.")
+        try:
+            user = services.users.authenticate(body.name, body.passphrase)
+        except AuthError:
+            services.audit.append("anonymous", "login.failed", {"name": body.name[:64], "ip": ip})
+            raise HTTPException(401, "Invalid credentials or account temporarily locked.")
+        token, csrf = services.users.create_session(user.id)
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=settings.cookie_secure,
+                            max_age=settings.session_hours * 3600, path="/")
+        services.audit.append(f"user:{user.name}", "login.ok", {"ip": ip})
+        return {"user": user.__dict__, "csrf": csrf}
+
+    @app.post("/api/logout")
+    async def logout(request: Request, response: Response, user: Mutating):
+        services.users.delete_session(request.cookies.get(COOKIE))
+        response.delete_cookie(COOKIE, path="/")
+        services.audit.append(f"user:{user.name}", "logout", {})
+        return {"ok": True}
+
+    @app.get("/api/me")
+    async def me(request: Request):
+        user, csrf = session_of(request)
+        sp = services.spotify
+        return {"user": user.__dict__, "csrf": csrf,
+                "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id)},
+                "voice": bool(settings.gemini_api_key)}
+
+    # ------------------------------------------------------------ chat + memory
+    @app.post("/api/chat")
+    async def chat(body: ChatBody, user: Mutating):
+        if not limiter.allow(f"chat:{user.id}", 20, 60):
+            raise HTTPException(429, "Slow down a little.")
+        out = await agent.handle(user, body.message, channel="text")
+        if user.role != "owner":
+            out.pop("detail", None)   # technical error text is for the owner only
+        return out
+
+    @app.get("/api/history")
+    async def history(user: Authed):
+        return {"messages": services.memory.recent_messages(user.id, 50)}
+
+    @app.get("/api/facts")
+    async def facts(user: Authed):
+        return {"facts": [f.__dict__ for f in services.memory.list_facts(user.id)]}
+
+    @app.delete("/api/facts/{fact_id}")
+    async def delete_fact(fact_id: int, user: Mutating):
+        if not services.memory.delete_fact(user.id, fact_id):
+            raise HTTPException(404, "No such fact.")
+        services.audit.append(f"user:{user.name}", "fact.deleted", {"id": fact_id})
+        return {"ok": True}
+
+    # ------------------------------------------------------------ approvals
+    @app.get("/api/approvals")
+    async def approvals(user: Authed):
+        return {"pending": gateway.list_pending(user)}
+
+    @app.post("/api/approvals/{approval_id}/approve")
+    async def approve(approval_id: str, body: ApproveBody, user: Mutating):
+        if not limiter.allow(f"approve:{user.id}", 5, 60):
+            raise HTTPException(429, "Too many attempts.")
+        result = await gateway.approve(user, approval_id, body.passphrase)
+        return {"status": result.status, "message": result.message, "data": result.data}
+
+    @app.post("/api/approvals/{approval_id}/deny")
+    async def deny(approval_id: str, user: Mutating):
+        return {"ok": gateway.deny(user, approval_id)}
+
+    # ------------------------------------------------------------ owner tools
+    @app.get("/api/audit")
+    async def audit(user: Owner, limit: int = 50):
+        return {"entries": services.audit.tail(min(max(limit, 1), 200))}
+
+    @app.get("/api/audit/verify")
+    async def audit_verify(user: Owner):
+        ok, bad = services.audit.verify()
+        return {"ok": ok, "first_bad_seq": bad}
+
+    @app.get("/api/status")
+    async def status(user: Owner):
+        return {"providers": router.status(),
+                "tools": [{"name": t.name, "risk": t.risk.name, "roles": sorted(t.roles)} for t in registry.all()],
+                "models": {"gemini": settings.gemini_model, "live": settings.gemini_live_model, "openai": settings.openai_model}}
+
+    # ------------------------------------------------------------ spotify
+    @app.post("/api/spotify/login")
+    async def spotify_login(user: Mutating):
+        if user.role not in {"owner", "family"}:
+            raise HTTPException(403, "Not allowed.")
+        try:
+            return {"url": services.spotify.begin_login(user.id)}
+        except RuntimeError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/spotify/callback")
+    async def spotify_callback(code: str = "", state: str = "", error: str = ""):
+        # The browser arrives from accounts.spotify.com, so the strict session cookie is not sent here.
+        # The single-use 'state' value created in spotify_login identifies the user instead.
+        if error or not code or not state:
+            return RedirectResponse("/?spotify=error", status_code=303)
+        try:
+            user_id = await services.spotify.finish_login(code, state)
+        except Exception:
+            return RedirectResponse("/?spotify=error", status_code=303)
+        services.audit.append(f"user-id:{user_id}", "spotify.connected", {})
+        return RedirectResponse("/?spotify=connected", status_code=303)
+
+    @app.post("/api/spotify/disconnect")
+    async def spotify_disconnect(user: Mutating):
+        services.spotify.disconnect(user.id)
+        services.audit.append(f"user:{user.name}", "spotify.disconnected", {})
+        return {"ok": True}
+
+    # ------------------------------------------------------------ voice ID (local speaker check)
+    MAX_CLIP = 16 * 32000  # 16 seconds of 16 kHz 16-bit audio
+
+    async def read_clip(request: Request) -> bytes:
+        if not request.headers.get("content-type", "").startswith("application/octet-stream"):
+            raise HTTPException(415, "Send raw audio as application/octet-stream.")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_CLIP:
+            raise HTTPException(413, "Recording too long.")
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_CLIP:
+                raise HTTPException(413, "Recording too long.")
+        return bytes(body)
+
+    def speaker_guard(user: User, key: str, limit: int) -> None:
+        if not limiter.allow(f"{key}:{user.id}", limit, 60):
+            raise HTTPException(429, "Too many attempts. Wait a minute.")
+
+    @app.get("/api/speaker/status")
+    async def speaker_status(user: Authed):
+        return services.speaker.status(user)
+
+    @app.post("/api/speaker/enrol/start")
+    async def speaker_start(body: ApproveBody, user: Mutating):
+        speaker_guard(user, "spk-start", 5)
+        try:
+            return {"prompts": services.speaker.start_enrolment(user, body.passphrase)}
+        except SpeakerError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/speaker/enrol/sample")
+    async def speaker_sample(index: int, request: Request, user: Mutating):
+        speaker_guard(user, "spk-sample", 40)
+        pcm = await read_clip(request)
+        try:
+            r = await services.speaker.add_sample(user, index, pcm)
+        except SpeakerError as e:
+            raise HTTPException(400, str(e))
+        return r.__dict__
+
+    @app.post("/api/speaker/enrol/finish")
+    async def speaker_finish(user: Mutating):
+        try:
+            return services.speaker.finish_enrolment(user)
+        except SpeakerError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/speaker/test")
+    async def speaker_test(request: Request, user: Mutating):
+        speaker_guard(user, "spk-test", 20)
+        pcm = await read_clip(request)
+        r = await services.speaker.verify(user, pcm)
+        services.audit.append(f"user:{user.name}", "speaker.test", {"status": r.status, "score": r.score})
+        return r.__dict__
+
+    @app.post("/api/speaker/delete")
+    async def speaker_delete(body: ApproveBody, user: Mutating):
+        speaker_guard(user, "spk-delete", 5)
+        if not services.speaker.delete(user, body.passphrase):
+            raise HTTPException(400, "Passphrase incorrect.")
+        return {"ok": True}
+
+    # ------------------------------------------------------------ voice
+    @app.websocket("/ws/voice")
+    async def voice(ws: WebSocket):
+        if ws.headers.get("origin") != settings.public_origin:
+            await ws.close(code=4403)
+            return
+        res = services.users.get_session(ws.cookies.get(COOKIE))
+        if not res:
+            await ws.close(code=4401)
+            return
+        user = res[0]
+        if user.id in active_voice:
+            await ws.close(code=4409)
+            return
+        await ws.accept()
+        active_voice.add(user.id)
+        try:
+            await run_voice_session(ws, user, services, registry, gateway, agent, services.speaker)
+        except VoiceError as e:
+            await ws.send_json({"type": "error", "text": str(e)})
+        except Exception as e:
+            log.warning("voice session error: %s", type(e).__name__)
+        finally:
+            active_voice.discard(user.id)
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    return app

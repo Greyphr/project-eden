@@ -1,0 +1,115 @@
+"""Settings. Secrets come from Docker secret files (NAME_FILE) or, for local dev only, plain env vars."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+# Every outbound host Eden may talk to. Anything else is blocked in code (see egress.py).
+# On a Linux server, mirror this list in the host firewall as a second layer.
+ALLOWED_HOSTS = frozenset({
+    "generativelanguage.googleapis.com",  # Gemini text + Gemini Live
+    "api.openai.com",                      # OpenAI backup
+    "api.spotify.com",
+    "accounts.spotify.com",
+    "api.open-meteo.com",                  # weather, no key needed
+})
+
+
+def read_secret(name: str, default: str = "") -> str:
+    path = os.environ.get(f"{name}_FILE")
+    if path and Path(path).is_file():
+        return Path(path).read_text(encoding="utf-8").strip()
+    return os.environ.get(name, default).strip()
+
+
+def _bool(name: str, default: bool) -> bool:
+    return os.environ.get(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _float(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else None
+
+
+@dataclass(frozen=True)
+class Settings:
+    data_dir: Path = Path("/data")
+    # Must be 127.0.0.1, not localhost: Spotify rejects localhost redirect URIs.
+    public_origin: str = "http://127.0.0.1:8080"
+    cookie_secure: bool = False  # set True once the panel is served over HTTPS
+    session_hours: int = 12
+    max_failed_logins: int = 5
+    lockout_minutes: int = 15
+
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    master_key: str = ""  # Fernet key; encrypts stored tokens
+
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_fallback_model: str = ""   # optional second Gemini model, tried if the main one is overloaded
+    gemini_live_model: str = "gemini-3.8-live"
+    gemini_voice: str = "Kore"
+    live_ws_url: str = (
+        "wss://generativelanguage.googleapis.com/ws/"
+        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    )
+    openai_model: str = "gpt-6-luna"
+    openai_include_reasoning: bool = True
+    provider_order: tuple[str, ...] = ("gemini", "gemini-backup", "openai")
+
+    timezone: str = "UTC"
+    home_lat: float | None = None
+    home_lon: float | None = None
+    spotify_client_id: str = ""
+    builder_name: str = ""  # blank = use the owner's display name
+    voice_max_minutes: int = 20
+    # Local speaker check. Empty URL = feature off. The service runs on an internal Docker network.
+    speaker_url: str = ""
+    speaker_threshold: float = 0.6        # cosine similarity needed to count as "same voice". CALIBRATE this.
+    speaker_check_seconds: float = 3.0    # seconds of speech needed before the check
+    speaker_recheck_seconds: float = 30.0  # re-check during a session after this much more speech
+    speaker_samples: int = 5              # recordings needed to enrol
+    extra_allowed_hosts: tuple[str, ...] = ()  # tests only
+
+    @property
+    def db_path(self) -> Path:
+        return Path(self.data_dir) / "eden.sqlite3"
+
+    @property
+    def spotify_redirect_uri(self) -> str:
+        return f"{self.public_origin}/api/spotify/callback"
+
+    @property
+    def allowed_hosts(self) -> frozenset[str]:
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts)
+
+    @classmethod
+    def load(cls) -> "Settings":
+        e = os.environ.get
+        return cls(
+            data_dir=Path(e("DATA_DIR", "/data")),
+            public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
+            cookie_secure=_bool("COOKIE_SECURE", False),
+            session_hours=int(e("SESSION_HOURS", "12")),
+            gemini_api_key=read_secret("GEMINI_API_KEY"),
+            openai_api_key=read_secret("OPENAI_API_KEY"),
+            master_key=read_secret("MASTER_KEY"),
+            gemini_model=e("GEMINI_MODEL", cls.gemini_model),
+            gemini_fallback_model=e("GEMINI_FALLBACK_MODEL", "").strip(),
+            gemini_live_model=e("GEMINI_LIVE_MODEL", cls.gemini_live_model),
+            gemini_voice=e("GEMINI_VOICE", cls.gemini_voice),
+            openai_model=e("OPENAI_MODEL", cls.openai_model),
+            openai_include_reasoning=_bool("OPENAI_INCLUDE_REASONING", True),
+            provider_order=tuple(x.strip() for x in e("PROVIDER_ORDER", "gemini,gemini-backup,openai").split(",") if x.strip()),
+            timezone=e("TIMEZONE", "UTC"),
+            home_lat=_float("HOME_LAT"),
+            home_lon=_float("HOME_LON"),
+            spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
+            builder_name=e("BUILDER_NAME", "").strip(),
+            voice_max_minutes=int(e("VOICE_MAX_MINUTES", "20")),
+            speaker_url=e("SPEAKER_URL", "").strip().rstrip("/"),
+            speaker_threshold=float(e("SPEAKER_THRESHOLD", "0.6")),
+            speaker_check_seconds=float(e("SPEAKER_CHECK_SECONDS", "3")),
+            speaker_recheck_seconds=float(e("SPEAKER_RECHECK_SECONDS", "30")),
+        )

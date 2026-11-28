@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eden</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main id="login" class="card narrow" hidden>
+    <h1>Eden</h1>
+    <p class="muted">Sign in to your assistant.</p>
+    <form id="login-form" autocomplete="on">
+      <label>Name <input id="login-name" name="username" autocomplete="username" required maxlength="64"></label>
+      <label>Passphrase <input id="login-pass" name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header>
+      <strong>Eden</strong>
+      <span id="who" class="muted"></span>
+      <button id="logout" class="ghost">Sign out</button>
+    </header>
+    <nav id="tabs">
+      <button data-tab="chat" class="active">Chat</button>
+      <button data-tab="memory">Memory</button>
+      <button data-tab="approvals">Approvals <span id="badge" class="badge" hidden>0</span></button>
+      <button data-tab="voiceid">Voice ID</button>
+      <button data-tab="spotify">Spotify</button>
+      <button data-tab="owner" id="owner-tab" hidden>System</button>
+    </nav>
+
+    <section id="tab-chat" class="tab card">
+      <div id="log" class="log" aria-live="polite"></div>
+      <form id="chat-form">
+        <input id="chat-input" placeholder="Message Eden" maxlength="2000" autocomplete="off">
+        <button type="submit">Send</button>
+        <button type="button" id="voice-btn" class="ghost">Start voice</button>
+      </form>
+      <p id="voice-status" class="muted"></p>
+      <p class="muted small">Voice sends your microphone audio to Google (Gemini Live) only while it is on. Use headphones to avoid echo.</p>
+    </section>
+
+    <section id="tab-memory" class="tab card" hidden>
+      <h2>What Eden remembers about you</h2>
+      <ul id="facts" class="list"></ul>
+      <p class="muted small">Grey items are untrusted (saved after outside content was read) and are never given to the AI.</p>
+    </section>
+
+    <section id="tab-approvals" class="tab card" hidden>
+      <h2>Pending approvals</h2>
+      <p class="muted small">Risky actions wait here. Approving needs your passphrase again. Voice can never approve.</p>
+      <div id="approvals"></div>
+    </section>
+
+    <section id="tab-voiceid" class="tab card" hidden>
+      <h2>Voice ID</h2>
+      <p id="vid-status" class="muted"></p>
+      <p class="muted small">Eden compares your voice with a voiceprint stored on this PC (encrypted). Your recordings are analysed
+        on this PC and are not kept. If a voice does not match, voice sessions drop to basic help (time and weather only).
+        Only enrol yourself, and only with your own consent.</p>
+      <div id="vid-enrol-box">
+        <label>Your passphrase <input id="vid-pass" type="password" autocomplete="current-password" maxlength="256"></label>
+        <button id="vid-start">Enrol my voice</button>
+      </div>
+      <div id="vid-step" hidden>
+        <p>Recording <strong id="vid-n"></strong>. Press Record, read this aloud, then press Stop:</p>
+        <blockquote id="vid-prompt" class="prompt"></blockquote>
+        <button id="vid-record">Record</button> <span id="vid-msg" class="muted"></span>
+      </div>
+      <hr>
+      <p><button id="vid-test" class="ghost">Test my voice (4 seconds)</button> <span id="vid-test-result"></span></p>
+      <p><button id="vid-delete" class="ghost danger">Delete my voiceprint</button> <span class="muted small">(needs your passphrase above)</span></p>
+    </section>
+
+    <section id="tab-spotify" class="tab card" hidden>
+      <h2>Spotify</h2>
+      <p id="spotify-status" class="muted"></p>
+      <button id="spotify-connect">Connect Spotify</button>
+      <button id="spotify-disconnect" class="ghost" hidden>Disconnect</button>
+      <p class="muted small">Needs Spotify Premium and an open Spotify app on one of your devices.</p>
+    </section>
+
+    <section id="tab-owner" class="tab card" hidden>
+      <h2>AI providers</h2>
+      <table id="providers"></table>
+      <h2>Tools</h2>
+      <table id="tools"></table>
+      <h2>Audit log</h2>
+      <p><button id="verify-audit" class="ghost">Verify chain</button> <span id="audit-result" class="muted"></span></p>
+      <table id="audit"></table>
+    </section>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

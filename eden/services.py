@@ -1,0 +1,27 @@
+"""Shared objects handed to tools and routes (one place, no globals)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .audit import AuditLog
+from .config import Settings
+from .db import Database
+from .egress import EgressClient
+from .memory import MemoryStore
+from .security import RateLimiter, Vault
+from .users import UserStore
+
+
+@dataclass
+class Services:
+    settings: Settings
+    db: Database
+    users: UserStore
+    memory: MemoryStore
+    audit: AuditLog
+    vault: Vault
+    http: EgressClient
+    limiter: RateLimiter = field(default_factory=RateLimiter)
+    spotify: Any = None  # set in api.py
+    speaker: Any = None  # set in api.py

@@ -1,0 +1,88 @@
+name: eden
+
+# Settings every container shares. Same hardening as the design doc.
+x-hardened: &hardened
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 200
+  restart: unless-stopped
+  tmpfs:
+    - /tmp
+
+services:
+  eden:                       # the brain: API, memory, router, Policy Gateway, voice relay
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: Dockerfile
+    mem_limit: 768m
+    cpus: 1.0
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+      OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+      MASTER_KEY_FILE: /run/secrets/master_key
+      SPEAKER_URL: http://speaker:9000   # the local speech + voiceprint container (remove this line to turn Voice ID off)
+    secrets: [gemini_api_key, openai_api_key, master_key]
+    volumes:
+      - eden_data:/data
+    networks: [back_net, egress_net, voice_net]   # no published ports; only the panel container can reach it
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  speaker:                    # LOCAL speech-to-text and voiceprints. No internet at runtime; audio never leaves this PC.
+    <<: *hardened
+    build:
+      context: ./speaker
+      dockerfile: Dockerfile
+    mem_limit: 2g
+    cpus: 2.0
+    networks: [voice_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  panel:                      # the admin panel: web UI + reverse proxy to eden
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: admin/Dockerfile
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      XDG_DATA_HOME: /tmp/caddy-data
+      XDG_CONFIG_HOME: /tmp/caddy-config
+    ports:
+      - "127.0.0.1:8080:8080"   # localhost only. Open http://127.0.0.1:8080 (not "localhost")
+    networks: [back_net, front_net]
+    depends_on:
+      eden:
+        condition: service_healthy
+
+networks:
+  back_net:
+    internal: true            # eden <-> panel only, no internet
+  voice_net:
+    internal: true            # eden <-> speaker only, no internet
+  egress_net: {}              # only eden joins this to reach Gemini / OpenAI / Spotify (allowlisted in code)
+  front_net: {}               # lets the panel publish its one port
+
+secrets:
+  gemini_api_key:
+    file: ./secrets/gemini_api_key
+  openai_api_key:
+    file: ./secrets/openai_api_key
+  master_key:
+    file: ./secrets/master_key
+
+volumes:
+  eden_data:

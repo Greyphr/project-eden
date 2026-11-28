@@ -20,6 +20,7 @@ from .llm.gemini import GeminiProvider
 from .llm.openai_compat import make_groq, make_openrouter
 from .llm.openai_provider import OpenAIProvider
 from .llm.router import LLMRouter
+from .learn import Learner
 from .memory import MemoryStore
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
@@ -77,7 +78,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             by_name["gemini-backup"] = GeminiProvider(settings, http, settings.gemini_fallback_model, "gemini-backup")
         providers = [by_name[n] for n in settings.provider_order if n in by_name]
     router = LLMRouter(providers)
-    agent = ChatAgent(services, registry, gateway, router)
+    learner = Learner(services, router, enabled=settings.auto_learn, summary_every=settings.summary_every)
+    agent = ChatAgent(services, registry, gateway, router, learner=learner)
     limiter: RateLimiter = services.limiter
     active_voice: set[int] = set()
 
@@ -186,6 +188,18 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.get("/api/facts")
     async def facts(user: Authed):
         return {"facts": [f.__dict__ for f in services.memory.list_facts(user.id)]}
+
+    @app.get("/api/summaries")
+    async def summaries(user: Authed):
+        return {"summaries": [s.__dict__ for s in services.memory.list_summaries(user.id, limit=20)],
+                "auto_learn": settings.auto_learn}
+
+    @app.delete("/api/summaries/{summary_id}")
+    async def delete_summary(summary_id: int, user: Mutating):
+        if not services.memory.delete_summary(user.id, summary_id):
+            raise HTTPException(404, "No such note.")
+        services.audit.append(f"user:{user.name}", "summary.deleted", {"id": summary_id})
+        return {"ok": True}
 
     @app.delete("/api/facts/{fact_id}")
     async def delete_fact(fact_id: int, user: Mutating):

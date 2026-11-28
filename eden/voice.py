@@ -231,6 +231,9 @@ async def run_voice_session(ws: WebSocket, user: User, services: Services, regis
         if verified:
             if state["in"].strip():
                 services.memory.add_message(user.id, "user", state["in"].strip(), "voice")
+                learner = getattr(agent, "learner", None)
+                if learner:
+                    learner.schedule(user, state["in"].strip(), "voice")   # verified voice only; runs in the background
             if state["out"].strip():
                 services.memory.add_message(user.id, "assistant", state["out"].strip(), "voice")
         state["in"] = state["out"] = ""

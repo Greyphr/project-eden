@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -21,6 +22,12 @@ class NoArgs(ToolArgs):
 
 class RememberArgs(ToolArgs):
     text: str = Field(min_length=1, max_length=500, description="The fact to remember, as a short sentence.")
+    category: Literal["general", "preference", "person", "project", "habit", "experience", "goal", "music", "personality"] = Field(
+        "general", description="What kind of fact this is.")
+
+
+class RecallArgs(ToolArgs):
+    query: str = Field(min_length=1, max_length=200, description="What to look for in your memory of this person, in a few words.")
 
 
 class ForgetArgs(ToolArgs):
@@ -55,8 +62,17 @@ async def remember_fact(ctx: ToolContext, args: RememberArgs) -> dict:
     # If untrusted content (web, tool output) was already in this turn, the fact is stored but marked
     # untrusted and is never placed in future prompts. This blocks memory poisoning.
     trusted = not ctx.tainted
-    fid = ctx.services.memory.add_fact(ctx.user.id, args.text, source=f"{ctx.channel}-conversation", trusted=trusted)
+    fid = ctx.services.memory.add_fact(ctx.user.id, args.text, source=f"{ctx.channel}-conversation", trusted=trusted,
+                                       category=args.category)
     return {"saved": True, "id": fid, "trusted": trusted}
+
+
+async def recall(ctx: ToolContext, args: RecallArgs) -> dict:
+    # Only this person's trusted facts and conversation notes; matches only (no filler).
+    mem = ctx.services.memory
+    return {"facts": [{"id": f.id, "text": f.text, "category": f.category}
+                      for f in mem.relevant_facts(ctx.user.id, args.query, limit=8, require_match=True)],
+            "earlier_conversations": [s.text for s in mem.search_summaries(ctx.user.id, args.query, limit=3)]}
 
 
 async def list_facts(ctx: ToolContext, args: NoArgs) -> dict:
@@ -77,6 +93,8 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("get_weather", "Get the current weather at home.", NoArgs, Risk.LOW, ANYONE, get_weather))
     reg.register(ToolSpec("remember_fact", "Save a fact about the person you are talking to so you remember it later. "
                           "Only when they ask you to remember something.", RememberArgs, Risk.LOW, ALL, remember_fact))
+    reg.register(ToolSpec("recall", "Search your memory of the person you are talking to (facts and notes from earlier conversations). "
+                          "Use it before saying you do not know something personal about them.", RecallArgs, Risk.LOW, ALL, recall))
     reg.register(ToolSpec("list_facts", "List the saved facts about the person you are talking to.", NoArgs, Risk.LOW, ALL, list_facts))
     reg.register(ToolSpec("forget_fact", "Forget one saved fact by its id.", ForgetArgs, Risk.LOW, ALL, forget_fact))
     reg.register(ToolSpec("forget_all_facts", "Erase ALL saved facts about the person. Needs approval in the admin panel.",

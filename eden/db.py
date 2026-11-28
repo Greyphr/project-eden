@@ -38,9 +38,21 @@ CREATE TABLE IF NOT EXISTS facts (
     text TEXT NOT NULL,
     source TEXT NOT NULL,
     trusted INTEGER NOT NULL DEFAULT 1,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    superseded_by INTEGER,
+    updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_facts_user ON facts(user_id, id);
+CREATE TABLE IF NOT EXISTS summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    from_message_id INTEGER NOT NULL,
+    to_message_id INTEGER NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summaries_user ON summaries(user_id, id);
 CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -81,6 +93,19 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn) -> None:
+        """Upgrade databases created by an older version. CREATE TABLE IF NOT EXISTS does not add columns."""
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
+        for name, ddl in (
+            ("category", "ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"),
+            ("superseded_by", "ALTER TABLE facts ADD COLUMN superseded_by INTEGER"),
+            ("updated_at", "ALTER TABLE facts ADD COLUMN updated_at REAL"),
+        ):
+            if name not in cols:
+                conn.execute(ddl)
 
     @contextmanager
     def connect(self):

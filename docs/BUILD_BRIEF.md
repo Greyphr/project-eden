@@ -98,7 +98,7 @@ Therefore: `SPEAKER_THRESHOLD=0.6` is a placeholder. Do the calibration in secti
 1. **First-run fixes** (section 5 items 1 to 7). Done when you can chat, do a full voice turn, enrol your voice, and play a Spotify track.
 2. **Calibrate Voice ID.** Enrol the owner on the real microphone. Collect test scores for the owner (many short clips, different days and rooms) and for at least 5 other people, including anyone with a similar accent. Build `python -m eden.cli speaker-eval` to compute the genuine and impostor score distributions and the threshold at a chosen error rate. Try other models (WeSpeaker ResNet34 variants, NeMo TitaNet) by changing `speaker/models.lock.json`, keeping SHA-256 pins. Pick the best, set the threshold, record the result in this file.
 3. **Passkeys:** WebAuthn registration and login (`py_webauthn`); approvals accept a passkey; RP ID is `127.0.0.1` for now.
-4. **Memory upgrade:** summarisation, semantic recall, a "what do you remember" tool.
+4. **Memory upgrade: BUILT, partly verified (see section 9).** Still open: embedding-based semantic recall (current ranking is word overlap + recency), a periodic profile synthesis, and fact-confidence/decay.
 5. **Voice approvals:** voice may *request* a risky action; the panel shows it; voice still cannot approve.
 6. **Wake word** as a native Windows program (openWakeWord), opening a Gemini Live session only after the wake word and a passed speaker check.
 7. **Optional local conversation mode:** the `speaker` service already has `/transcribe`; add local TTS (Piper) and a mode that sends only text to the router. Consider the NVIDIA GPU here.
@@ -113,3 +113,25 @@ Therefore: `SPEAKER_THRESHOLD=0.6` is a placeholder. Do the calibration in secti
 > Read docs/BUILD_BRIEF.md and README.md. Run `pytest`. Then work through section 5 of the brief one item at a
 > time: build and start the stack with Docker, fix anything that fails, and add or adjust tests for each fix. Then do
 > task 2 (calibrate Voice ID). Follow the rules in section 6. Report what you verified and what you could not.
+
+## 9. Memory upgrade (added after the first build): status
+
+**What it does:** facts have categories and can be superseded (the old one is hidden and never prompted); duplicates are not stored;
+the prompt gets the 40 facts most relevant to what was just said (plus the 3 newest conversation notes); a `recall` tool (LOW, so voice
+can use it) searches facts and notes mid-conversation; `eden/learn.py` quietly extracts lasting facts from the person's own messages
+and writes a note after every `SUMMARY_EVERY` (12) messages. `AUTO_LEARN=false` turns learning off. Deleting a fact also deletes the
+older one it replaced; "forget everything" also erases notes.
+
+**Safety rules for the learner (tested):** it reads only the person's own words (never tool/web output or Eden's replies); skips messages
+with links or over 1200 characters; refuses anything that looks like a secret; cannot call tools; runs in the background and cannot raise
+into a chat; only runs for a verified voice or a text login; the model may only supersede fact ids it was shown for that same person.
+
+**Verified here:** `tests/test_memory_upgrade.py` (22 tests: migration of an old database, dedupe, supersede, relevance, isolation,
+learner gating/parsing/secret filter, summaries) passed, run with a minimal stand-in for pytest because the sandbox had no network.
+**NOT run:** `tests/test_memory_integration.py` (recall tool through the gateway, prompt contents, agent + learner, forget-all) and
+the full existing suite, because FastAPI/pydantic/pytest could not be installed. Run `pytest` first on your machine and treat any
+failure as real. Also unverified: the panel's new notes list (syntax-checked only), and how well your real Gemini model follows the
+extraction prompt (check the Memory tab after a few chats and tune `EXTRACT_SYSTEM` in `eden/learn.py`).
+
+**Known limits:** word-overlap ranking will miss paraphrases ("dinner" vs "jollof"); the extra model call per qualifying message adds
+provider usage; summaries cover only the person's side of the conversation by design.

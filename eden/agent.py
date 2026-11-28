@@ -16,8 +16,10 @@ HISTORY_LIMIT = 20
 
 
 class ChatAgent:
-    def __init__(self, services: Services, registry: ToolRegistry, gateway: PolicyGateway, router: LLMRouter):
+    def __init__(self, services: Services, registry: ToolRegistry, gateway: PolicyGateway, router: LLMRouter,
+                 learner=None):
         self.s, self.registry, self.gateway, self.router = services, registry, gateway, router
+        self.learner = learner   # optional background learner (eden/learn.py)
 
     def builder_name(self) -> str:
         if self.s.settings.builder_name:
@@ -25,16 +27,19 @@ class ChatAgent:
         owner = self.s.users.get_owner()
         return owner.display_name if owner else "its owner"
 
-    def system_prompt(self, user: User, channel: str) -> str:
-        facts = self.s.memory.list_facts(user.id, trusted_only=True, limit=50)
-        return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel)
+    def system_prompt(self, user: User, channel: str, query: str = "") -> str:
+        """`query` is what the person just said: facts and notes are ranked for it. Without one (a voice session
+        start) the most recent facts are used, and the recall tool covers the rest."""
+        facts = self.s.memory.relevant_facts(user.id, query, limit=40)
+        summaries = self.s.memory.list_summaries(user.id, limit=3)
+        return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries)
 
     async def handle(self, user: User, text: str, channel: str = "text") -> dict:
         mem = self.s.memory
         mem.add_message(user.id, "user", text, channel)
         history = mem.recent_messages(user.id, HISTORY_LIMIT)
         messages = [Message(role=m["role"], text=m["content"]) for m in history]
-        system = self.system_prompt(user, channel)
+        system = self.system_prompt(user, channel, text)
         max_risk = Risk.DESTRUCTIVE if channel == "text" else Risk.LOW
         tools = self.registry.declarations(user.role, max_risk=max_risk)
 
@@ -65,6 +70,8 @@ class ChatAgent:
             provider, reply = await self._offline(user, text, channel, approvals, used)
 
         mem.add_message(user.id, "assistant", reply, channel)
+        if self.learner and provider not in ("none", "local"):
+            self.learner.schedule(user, text, channel)   # background; never delays or breaks the reply
         return {"reply": reply, "provider": provider, "tools_used": used, "approvals": approvals, "detail": detail}
 
     async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list) -> tuple[str, str]:

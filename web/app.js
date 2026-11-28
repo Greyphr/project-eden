@@ -101,11 +101,20 @@
   async function loadFacts() {
     const d = await api('/facts');
     const ul = $('facts'); ul.replaceChildren();
-    if (!d.facts.length) ul.append(el('li', { textContent: 'Nothing saved yet. Try: "Remember that my favourite food is jollof rice."' }));
+    if (!d.facts.length) ul.append(el('li', { textContent: 'Nothing saved yet. Just talk to Eden, or try: "Remember that my favourite food is jollof rice."' }));
     d.facts.forEach((f) => {
       const del = el('button', { className: 'ghost', textContent: 'Forget' });
       del.addEventListener('click', async () => { await api('/facts/' + f.id, { method: 'DELETE' }); loadFacts(); });
-      ul.append(el('li', { className: f.trusted ? '' : 'untrusted' }, el('span', { textContent: f.text }), del));
+      const tag = f.category && f.category !== 'general' ? el('em', { className: 'muted small', textContent: f.category + ' ' }) : '';
+      ul.append(el('li', { className: f.trusted ? '' : 'untrusted' }, el('span', { textContent: f.text }), tag, del));
+    });
+    const s = await api('/summaries');
+    const sl = $('summaries'); sl.replaceChildren();
+    if (!s.summaries.length) sl.append(el('li', { textContent: s.auto_learn ? 'No conversation notes yet. Eden writes one after about a dozen of your messages.' : 'Automatic learning is off (AUTO_LEARN=false).' }));
+    s.summaries.forEach((n) => {
+      const del = el('button', { className: 'ghost', textContent: 'Forget' });
+      del.addEventListener('click', async () => { await api('/summaries/' + n.id, { method: 'DELETE' }); loadFacts(); });
+      sl.append(el('li', {}, el('span', { textContent: n.text }), del));
     });
   }
 

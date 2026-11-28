@@ -70,6 +70,8 @@ class Settings:
     spotify_client_id: str = ""
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
+    auto_learn: bool = False      # learn facts and summarise conversations in the background (on via AUTO_LEARN in .env)
+    summary_every: int = 12       # summarise after this many new messages from the person
     # Local speaker check. Empty URL = feature off. The service runs on an internal Docker network.
     speaker_url: str = ""
     speaker_threshold: float = 0.6        # cosine similarity needed to count as "same voice". CALIBRATE this.
@@ -118,6 +120,8 @@ class Settings:
             spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
             builder_name=e("BUILDER_NAME", "").strip(),
             voice_max_minutes=int(e("VOICE_MAX_MINUTES", "20")),
+            auto_learn=_bool("AUTO_LEARN", True),
+            summary_every=int(e("SUMMARY_EVERY", "12")),
             speaker_url=e("SPEAKER_URL", "").strip().rstrip("/"),
             speaker_threshold=float(e("SPEAKER_THRESHOLD", "0.6")),
             speaker_check_seconds=float(e("SPEAKER_CHECK_SECONDS", "3")),

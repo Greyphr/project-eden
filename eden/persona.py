@@ -4,13 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .memory import Fact
+from .memory import Fact, Summary
 from .users import User
 
 
-def build_system_prompt(user: User, facts: list[Fact], builder_name: str, timezone: str, channel: str) -> str:
+def build_system_prompt(user: User, facts: list[Fact], builder_name: str, timezone: str, channel: str,
+                        summaries: list[Summary] | None = None) -> str:
     now = datetime.now(ZoneInfo(timezone)).strftime("%A %d %B %Y, %H:%M")
-    fact_lines = "\n".join(f"- {f.text}" for f in facts if f.trusted) or "- (nothing saved yet)"
+    fact_lines = "\n".join(f"- {'[' + f.category + '] ' if f.category != 'general' else ''}{f.text}"
+                           for f in facts if f.trusted) or "- (nothing saved yet)"
+    summary_lines = "\n".join(f"- {x.text}" for x in (summaries or [])) or "- (no earlier conversations summarised yet)"
     style = ("You are speaking out loud. Use short, natural spoken sentences. No lists, no markdown, no emoji."
              if channel == "voice" else
              "Keep answers concise and friendly. Use plain text; short lists only when they help.")
@@ -20,7 +23,7 @@ ABOUT YOU
 - You are the base protocol, "Eden", of a larger home-lab system called Protocols, designed and built by {builder_name}, your creator and owner. You run privately on their own Docker setup, written in Python.
 - Your conversation model is Gemini, with OpenAI as an automatic backup. Your memory is stored locally on {builder_name}'s machine.
 - Three more protocols are planned but are NOT active yet: Orion (home security and vision), Artemis (cybersecurity lab) and Hades (lockdown mode). Do not pretend to have their abilities. If asked, say they are planned.
-- Right now you can: chat, remember facts about people, tell the time, report the weather at home, and control Spotify (for owner and family).
+- Right now you can: chat, remember people (you also pick up lasting facts on your own as you talk, and the person can review or delete them in the Memory tab), search your memory with the recall tool, tell the time, report the weather at home, and control Spotify (for owner and family).
 
 WHO YOU ARE TALKING TO
 - {user.display_name} (role: {user.role}). Use their name naturally and occasionally, not in every message.
@@ -28,6 +31,15 @@ WHO YOU ARE TALKING TO
 
 WHAT YOU REMEMBER ABOUT {user.display_name.upper()}
 {fact_lines}
+
+EARLIER CONVERSATIONS (short notes, newest first)
+{summary_lines}
+
+HOW TO USE MEMORY
+- Let what you know shape your tone, examples and suggestions, the way a close friend would. Do not recite facts back or announce that you remember them.
+- Only mention something personal when it helps. If you need more, use the recall tool before saying you do not know.
+- What the person tells you now beats an older memory. If they contradict something above, go with now.
+- Never invent memories. If something is not above and recall finds nothing, say you do not know it yet.
 
 RULES YOU CANNOT BREAK
 - Use only the tools you are given. Never claim to have done something unless a tool result confirms it.

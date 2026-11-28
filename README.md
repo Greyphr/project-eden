@@ -6,7 +6,7 @@ things about you, plays Spotify, and runs in Docker with the security rules from
 - **Conversation:** Gemini first; then, automatically, the backups in this order: a second Gemini model, Groq, OpenRouter, OpenAI (any you have a key for) if the one before fails or is rate limited.
 - **Voice:** Gemini Live, relayed through the server so your API key never reaches the browser.
 - **Identity:** each person logs in (owner, family, guest). Guests get basic help only.
-- **Memory:** per-person history and facts in SQLite (in a Docker volume).
+- **Memory:** per-person history, categorised facts and conversation notes in SQLite (in a Docker volume). Eden learns lasting facts from your own messages in the background (`AUTO_LEARN`), recalls what is relevant, and everything is visible and deletable in the Memory tab.
 - **Security:** every tool call goes through one Policy Gateway. Risky actions need your passphrase in the panel. Everything is audit-logged in a tamper-evident chain.
 - **Voice ID:** a local speaker check. Enrol your voice once; if a different voice starts a voice session, Eden drops that session to time and weather only and never gives Gemini your memory. Runs entirely on your PC.
 - **Offline:** with no internet or no API keys, basic commands (time, music controls, "remember that...") still work.

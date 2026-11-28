@@ -10,6 +10,8 @@ from pathlib import Path
 ALLOWED_HOSTS = frozenset({
     "generativelanguage.googleapis.com",  # Gemini text + Gemini Live
     "api.openai.com",                      # OpenAI backup
+    "api.groq.com",                        # Groq backup
+    "openrouter.ai",                       # OpenRouter backup
     "api.spotify.com",
     "accounts.spotify.com",
     "api.open-meteo.com",                  # weather, no key needed
@@ -44,6 +46,8 @@ class Settings:
 
     gemini_api_key: str = ""
     openai_api_key: str = ""
+    groq_api_key: str = ""
+    openrouter_api_key: str = ""
     master_key: str = ""  # Fernet key; encrypts stored tokens
 
     gemini_model: str = "gemini-3.8-flash"
@@ -56,7 +60,9 @@ class Settings:
     )
     openai_model: str = "gpt-6-luna"
     openai_include_reasoning: bool = True
-    provider_order: tuple[str, ...] = ("gemini", "gemini-backup", "openai")
+    groq_model: str = "openai/gpt-oss-120b"        # must support tool calling
+    openrouter_model: str = "openai/gpt-oss-120b"  # must support tool calling
+    provider_order: tuple[str, ...] = ("gemini", "gemini-backup", "groq", "openrouter", "openai")
 
     timezone: str = "UTC"
     home_lat: float | None = None
@@ -94,6 +100,8 @@ class Settings:
             session_hours=int(e("SESSION_HOURS", "12")),
             gemini_api_key=read_secret("GEMINI_API_KEY"),
             openai_api_key=read_secret("OPENAI_API_KEY"),
+            groq_api_key=read_secret("GROQ_API_KEY"),
+            openrouter_api_key=read_secret("OPENROUTER_API_KEY"),
             master_key=read_secret("MASTER_KEY"),
             gemini_model=e("GEMINI_MODEL", cls.gemini_model),
             gemini_fallback_model=e("GEMINI_FALLBACK_MODEL", "").strip(),
@@ -101,7 +109,9 @@ class Settings:
             gemini_voice=e("GEMINI_VOICE", cls.gemini_voice),
             openai_model=e("OPENAI_MODEL", cls.openai_model),
             openai_include_reasoning=_bool("OPENAI_INCLUDE_REASONING", True),
-            provider_order=tuple(x.strip() for x in e("PROVIDER_ORDER", "gemini,gemini-backup,openai").split(",") if x.strip()),
+            groq_model=e("GROQ_MODEL", cls.groq_model).strip(),
+            openrouter_model=e("OPENROUTER_MODEL", cls.openrouter_model).strip(),
+            provider_order=tuple(x.strip() for x in e("PROVIDER_ORDER", "gemini,gemini-backup,groq,openrouter,openai").split(",") if x.strip()),
             timezone=e("TIMEZONE", "UTC"),
             home_lat=_float("HOME_LAT"),
             home_lon=_float("HOME_LON"),

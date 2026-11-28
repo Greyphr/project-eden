@@ -25,9 +25,11 @@ services:
       DATA_DIR: /data
       GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
       OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+      GROQ_API_KEY_FILE: /run/secrets/groq_api_key
+      OPENROUTER_API_KEY_FILE: /run/secrets/openrouter_api_key
       MASTER_KEY_FILE: /run/secrets/master_key
       SPEAKER_URL: http://speaker:9000   # the local speech + voiceprint container (remove this line to turn Voice ID off)
-    secrets: [gemini_api_key, openai_api_key, master_key]
+    secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key]
     volumes:
       - eden_data:/data
     networks: [back_net, egress_net, voice_net]   # no published ports; only the panel container can reach it
@@ -73,7 +75,7 @@ networks:
     internal: true            # eden <-> panel only, no internet
   voice_net:
     internal: true            # eden <-> speaker only, no internet
-  egress_net: {}              # only eden joins this to reach Gemini / OpenAI / Spotify (allowlisted in code)
+  egress_net: {}              # only eden joins this to reach Gemini / Groq / OpenRouter / OpenAI / Spotify (allowlisted in code)
   front_net: {}               # lets the panel publish its one port
 
 secrets:
@@ -81,6 +83,10 @@ secrets:
     file: ./secrets/gemini_api_key
   openai_api_key:
     file: ./secrets/openai_api_key
+  groq_api_key:
+    file: ./secrets/groq_api_key
+  openrouter_api_key:
+    file: ./secrets/openrouter_api_key
   master_key:
     file: ./secrets/master_key
 

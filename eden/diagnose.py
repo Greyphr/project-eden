@@ -14,6 +14,7 @@ from email.utils import parsedate_to_datetime
 from .config import Settings
 from .egress import EgressClient, EgressBlocked, check_url
 from .llm.gemini import BASE, GeminiProvider
+from .llm.openai_compat import make_groq, make_openrouter
 from .llm.openai_provider import OpenAIProvider
 from .llm.types import Message, ProviderError, api_error_text
 from .tools.base import Risk, ToolRegistry
@@ -135,7 +136,26 @@ async def run_checks(settings: Settings, registry: ToolRegistry, *, transport=No
                     "You are a connection test.", [Message(role="user", text="Reply with the single word: ok")], [])
                 out.append(Check(f"OpenAI backup '{settings.openai_model}'", True, f"replied: {c.text[:30]!r}"))
             except ProviderError as e:
-                out.append(Check(f"OpenAI backup '{settings.openai_model}'", False, str(e)))
+                hint = ""
+                if settings.openai_api_key.startswith("gsk_"):
+                    hint = " This looks like a Groq key (starts gsk_). Put it in secrets/groq_api_key instead."
+                elif settings.openai_api_key.startswith("sk-or-"):
+                    hint = " This looks like an OpenRouter key (starts sk-or-). Put it in secrets/openrouter_api_key instead."
+                out.append(Check(f"OpenAI backup '{settings.openai_model}'", False, str(e) + hint))
+
+        # ---------------- Groq and OpenRouter (optional backups; the test sends Eden's tools too)
+        for provider, key_, model in ((make_groq(settings, http), settings.groq_api_key, settings.groq_model),
+                                      (make_openrouter(settings, http), settings.openrouter_api_key, settings.openrouter_model)):
+            if not key_:
+                out.append(Check(f"{provider.label} backup", True, "not configured (optional)", warn=True))
+                continue
+            try:
+                c = await provider.complete("You are a connection test.",
+                                            [Message(role="user", text="Reply with the single word: ok")], live_tools)
+                out.append(Check(f"{provider.label} backup '{model}'", True,
+                                 f"replied: {c.text[:30]!r}" if c.text else "replied (a tool call)"))
+            except ProviderError as e:
+                out.append(Check(f"{provider.label} backup '{model}'", False, str(e)))
 
         # ---------------- local speaker service
         if settings.speaker_url and speaker_client is not None:

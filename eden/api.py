@@ -17,6 +17,7 @@ from .db import Database
 from .egress import EgressClient
 from .gateway import PolicyGateway
 from .llm.gemini import GeminiProvider
+from .llm.openai_compat import make_groq, make_openrouter
 from .llm.openai_provider import OpenAIProvider
 from .llm.router import LLMRouter
 from .memory import MemoryStore
@@ -70,7 +71,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     spotify.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
-        by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http)}
+        by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
+                   "groq": make_groq(settings, http), "openrouter": make_openrouter(settings, http)}
         if settings.gemini_fallback_model and settings.gemini_fallback_model != settings.gemini_model:
             by_name["gemini-backup"] = GeminiProvider(settings, http, settings.gemini_fallback_model, "gemini-backup")
         providers = [by_name[n] for n in settings.provider_order if n in by_name]
@@ -222,7 +224,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def status(user: Owner):
         return {"providers": router.status(),
                 "tools": [{"name": t.name, "risk": t.risk.name, "roles": sorted(t.roles)} for t in registry.all()],
-                "models": {"gemini": settings.gemini_model, "live": settings.gemini_live_model, "openai": settings.openai_model}}
+                "models": {"gemini": settings.gemini_model, "live": settings.gemini_live_model, "openai": settings.openai_model,
+                           "groq": settings.groq_model, "openrouter": settings.openrouter_model}}
 
     # ------------------------------------------------------------ spotify
     @app.post("/api/spotify/login")

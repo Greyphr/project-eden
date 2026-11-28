@@ -18,7 +18,9 @@ ask() {  # name, prompt
   printf '%s' "$value" > "secrets/$1"
 }
 ask gemini_api_key "Gemini API key"
-ask openai_api_key "OpenAI API key"
+ask openai_api_key "OpenAI API key (starts sk-)"
+ask groq_api_key "Groq API key (starts gsk_)"
+ask openrouter_api_key "OpenRouter API key (starts sk-or-)"
 
 # The container runs as a non-root user and must be able to read these files.
 # The folder itself stays 700, so only you can browse into it.

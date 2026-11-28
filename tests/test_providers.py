@@ -185,3 +185,60 @@ async def test_backup_gemini_model_uses_its_own_model_and_name(settings):
     p = GeminiProvider(settings, client(handler, settings), "gemini-lite-x", "gemini-backup")
     c = await p.complete("s", [Message(role="user", text="x")], [])
     assert seen[0].endswith("/models/gemini-lite-x:generateContent") and c.provider == "gemini-backup" and p.name == "gemini-backup"
+
+
+async def test_groq_request_parse_and_replay(settings):
+    from dataclasses import replace
+    from eden.llm.openai_compat import make_groq, to_messages
+    s = replace(settings, groq_api_key="gsk_testkey1234")
+    seen = {}
+
+    def handler(req: httpx.Request):
+        seen["url"], seen["auth"], seen["body"] = str(req.url), req.headers["authorization"], json.loads(req.content)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": None, "reasoning": "hmm",
+            "tool_calls": [{"id": "call_9", "type": "function", "function": {"name": "spotify_volume", "arguments": "{\"percent\": 30}"}}]}}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 2}})
+
+    p = make_groq(s, client(handler, s))
+    assert p.available and p.name == "groq"
+    c = await p.complete("sys", [Message(role="user", text="quieter")], TOOLS)
+    b = seen["body"]
+    assert seen["url"] == "https://api.groq.com/openai/v1/chat/completions" and seen["auth"] == "Bearer gsk_testkey1234"
+    assert b["model"] == s.groq_model and b["messages"][0] == {"role": "system", "content": "sys"}
+    assert b["tools"][0] == {"type": "function", "function": {"name": "get_time", "description": "time",
+                                                              "parameters": {"type": "object", "properties": {}}}}
+    assert c.tool_calls == [ToolCall("call_9", "spotify_volume", {"percent": 30})] and c.input_tokens == 9
+    assert "reasoning" not in c.raw                                   # only what we built is replayed
+    msgs = to_messages("sys", [Message(role="user", text="q"), Message(role="assistant", raw=c.raw, provider="groq"),
+                               Message(role="tool", call_id="call_9", data={"status": "ok"}, provider="groq")], "groq")
+    assert msgs[2]["tool_calls"][0]["id"] == "call_9" and msgs[3] == {"role": "tool", "tool_call_id": "call_9", "content": '{"status": "ok"}'}
+
+
+async def test_openrouter_text_reply_and_errors(settings):
+    from dataclasses import replace
+    from eden.llm.openai_compat import make_openrouter
+    s = replace(settings, openrouter_api_key="sk-or-v1-abcdef123456")
+    seen = {}
+
+    def ok(req: httpx.Request):
+        seen["url"], seen["title"] = str(req.url), req.headers["x-title"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": " Hello! "}}]})
+
+    c = await make_openrouter(s, client(ok, s)).complete("s", [Message(role="user", text="hi")], [])
+    assert c.text == "Hello!" and c.tool_calls == [] and c.raw is None and seen["url"].startswith("https://openrouter.ai/api/v1/")
+    assert seen["title"] == "Eden"
+    for status, retryable in ((429, True), (503, True), (401, False), (402, False)):
+        p = make_openrouter(s, client(lambda r, st=status: httpx.Response(st, json={"error": {"message": "bad sk-or-v1-abcdef123456"}}), s))
+        with pytest.raises(ProviderError) as e:
+            await p.complete("s", [Message(role="user", text="x")], [])
+        assert e.value.retryable is retryable and "abcdef123456" not in str(e.value)
+    p = make_openrouter(s, client(lambda r: httpx.Response(200, json={"error": {"message": "upstream down"}}), s))
+    with pytest.raises(ProviderError) as e:                           # OpenRouter's HTTP 200 + error body
+        await p.complete("s", [Message(role="user", text="x")], [])
+    assert "upstream down" in str(e.value)
+
+
+def test_groq_and_openrouter_hosts_are_allowed_and_unkeyed_providers_unavailable(settings):
+    from eden.llm.openai_compat import make_groq, make_openrouter
+    assert {"api.groq.com", "openrouter.ai"} <= settings.allowed_hosts
+    assert not make_groq(settings, None).available and not make_openrouter(settings, None).available

@@ -1,4 +1,4 @@
-"""One chat turn: memory in -> router (Gemini, then OpenAI) -> tool loop through the Policy Gateway
+"""One chat turn: memory in -> router (Gemini, then the backups) -> tool loop through the Policy Gateway
 -> memory out. If no language model is reachable, falls back to local rule-based commands."""
 from __future__ import annotations
 

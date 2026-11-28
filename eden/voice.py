@@ -52,17 +52,28 @@ def rms(pcm: bytes) -> float:
     return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
 
 
-def build_setup(model: str, voice: str, system: str, tools: list[dict]) -> dict:
+def build_setup(model: str, voice: str, system: str, tools: list[dict], thinking_level: str = "LOW") -> dict:
+    """First message sent to Gemini Live.
+
+    The extended-thinking Live model (name contains "thinking") REQUIRES a thinking level and
+    NON_BLOCKING tools; the plain Live model rejects a thinking config. So add both only for it.
+    thinking_level: LOW, MEDIUM or HIGH (MINIMAL is not supported by the Live thinking model).
+    """
+    thinking = "thinking" in model
+    gen = {"responseModalities": ["AUDIO"],
+           "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}
+    if thinking:
+        gen["thinkingConfig"] = {"thinkingLevel": thinking_level}
     setup = {
         "model": f"models/{model}",
-        "generationConfig": {"responseModalities": ["AUDIO"],
-                             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}},
+        "generationConfig": gen,
         "systemInstruction": {"parts": [{"text": system}]},
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
     }
     if tools:
-        setup["tools"] = [{"functionDeclarations": tools}]
+        decls = [{**t, "behavior": "NON_BLOCKING"} for t in tools] if thinking else tools
+        setup["tools"] = [{"functionDeclarations": decls}]
     return {"setup": setup}
 
 

@@ -128,5 +128,6 @@ def test_backup_gemini_model_is_wired_between_gemini_and_openai(settings):
     from dataclasses import replace
     s = replace(settings, gemini_fallback_model="gemini-lite-x")
     names = [p.name for p in create_app(s).state.router.providers]
-    assert names == ["gemini", "gemini-backup", "openai"]
-    assert [p.name for p in create_app(settings).state.router.providers] == ["gemini", "openai"]  # no backup configured
+    assert names == ["gemini", "gemini-backup", "groq", "openrouter", "openai"]
+    assert [p.name for p in create_app(settings).state.router.providers] == ["gemini", "groq", "openrouter", "openai"]  # no gemini backup configured
+    assert [p.name for p in create_app(settings).state.router.providers if p.available] == ["gemini", "openai"]  # no groq/openrouter key

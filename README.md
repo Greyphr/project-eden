@@ -3,7 +3,7 @@
 A private home assistant you can talk to by text or by voice (Gemini Live). It knows who you are, remembers
 things about you, plays Spotify, and runs in Docker with the security rules from the Protocols design doc.
 
-- **Conversation:** Gemini first; OpenAI takes over automatically if Gemini fails or is rate limited.
+- **Conversation:** Gemini first; then, automatically, the backups in this order: a second Gemini model, Groq, OpenRouter, OpenAI (any you have a key for) if the one before fails or is rate limited.
 - **Voice:** Gemini Live, relayed through the server so your API key never reaches the browser.
 - **Identity:** each person logs in (owner, family, guest). Guests get basic help only.
 - **Memory:** per-person history and facts in SQLite (in a Docker volume).
@@ -67,7 +67,7 @@ pytest
 
 ## Keys and models: common mix-ups
 
-- **OpenAI keys start with `sk-`.** A key starting `gsk_` is a *Groq* key and OpenAI will reject it (401). The OpenAI backup is optional: leave `secrets/openai_api_key` empty if you do not have one.
+- **OpenAI keys start with `sk-`.** A key starting `gsk_` is a *Groq* key and OpenAI will reject it (401). The OpenAI backup is optional: leave `secrets/openai_api_key` empty if you do not have one. Groq keys go in `secrets/groq_api_key` and OpenRouter keys (`sk-or-`) in `secrets/openrouter_api_key`; set `GROQ_MODEL` / `OPENROUTER_MODEL` in `.env` (the model must support tool calling).
 - **A Gemini model can be overloaded** (HTTP 503 "high demand"). Eden waits at most 25 seconds, then switches to the next provider. Give it a same-key backup: run `docker compose run --rm eden python -m eden.cli models` to see what your key can use, then set `GEMINI_FALLBACK_MODEL=` in `.env` to a different (ideally lighter) text model and run `docker compose up -d`. After a failure Eden skips the failed model for 45 seconds, so the next message is fast.
 
 ## If something fails: run the connection check first
@@ -94,7 +94,7 @@ It tests, one by one: your Gemini key, whether your key can use the configured m
 ## Security notes (read before exposing anything)
 
 - Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
-- Outbound traffic from Eden is limited in code to Gemini, OpenAI, Spotify and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
+- Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
 - API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.
 - See `docs/BUILD_BRIEF.md` for exactly what is and is not verified, and the next tasks.

@@ -1,4 +1,4 @@
-"""AI router: Gemini first, OpenAI as backup when Gemini fails or is rate limited.
+"""AI router: Gemini first; then the backups in PROVIDER_ORDER (Groq, OpenRouter, OpenAI) when it fails or is rate limited.
 
 After a failure a provider is skipped for a cooldown, so a rate-limited Gemini does not slow every
 message. If every provider fails, AllProvidersFailed is raised and the caller falls back to the local

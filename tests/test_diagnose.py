@@ -140,3 +140,26 @@ async def test_models_listing_filters_non_text_models():
                                "models/gemini-embedding-001": {"generateContent"}, "models/gemini-x-image": {"generateContent"},
                                "models/gemma-3": {"generateContent"}})
     assert text == ["gemini-3.8-flash"] and live == ["gemini-3.8-live"]
+
+
+async def test_groq_and_openrouter_checks_and_wrong_provider_key_hint(tmp_path, registry):
+    gem = FakeGemini(); gem.start()
+    base = rest().handler
+
+    def handler(req: httpx.Request):
+        if req.url.host == "api.groq.com":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        if req.url.host == "openrouter.ai":
+            return httpx.Response(404, json={"error": {"message": "No endpoints found that support tool use"}})
+        if req.url.host == "api.openai.com":
+            return httpx.Response(401, json={"error": {"message": "Incorrect API key provided"}})
+        return base(req)                                         # Gemini calls: the normal happy-path handler
+
+    s = settings_for(tmp_path, gem, groq_api_key="gsk_abcdef1234567890", openrouter_api_key="sk-or-v1-abcdef1234567890",
+                     openai_api_key="gsk_abcdef1234567890")
+    checks = await run_checks(s, registry, transport=httpx.MockTransport(handler))
+    by = {c.name: c for c in checks}
+    assert by["Groq backup 'openai/gpt-oss-120b'"].ok
+    assert not by["OpenRouter backup 'openai/gpt-oss-120b'"].ok and "tool use" in by["OpenRouter backup 'openai/gpt-oss-120b'"].detail
+    assert "secrets/groq_api_key" in by["OpenAI backup 'gpt-6-luna'"].detail
+    assert "gsk_abcdef" not in render(checks)

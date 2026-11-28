@@ -32,7 +32,21 @@ class ChatAgent:
         start) the most recent facts are used, and the recall tool covers the rest."""
         facts = self.s.memory.relevant_facts(user.id, query, limit=40)
         summaries = self.s.memory.list_summaries(user.id, limit=3)
-        return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries)
+        return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries,
+                                   spotify_connected=self._spotify_ready(user), web_enabled=self._web_ready(user))
+
+    def _web_ready(self, user: User) -> bool:
+        web = getattr(self.s, "web", None)
+        return bool(web and user.role in ("owner", "family") and (web.configured or web.fetch_enabled))
+
+    def _spotify_ready(self, user: User) -> bool:
+        sp = getattr(self.s, "spotify", None)
+        if not sp or user.role not in ("owner", "family"):
+            return False
+        try:
+            return bool(sp.is_connected(user.id))
+        except Exception:   # a vault problem must never stop a chat
+            return False
 
     async def handle(self, user: User, text: str, channel: str = "text") -> dict:
         mem = self.s.memory
@@ -44,6 +58,7 @@ class ChatAgent:
         tools = self.registry.declarations(user.role, max_risk=max_risk)
 
         tainted, approvals, used, provider, reply, detail = False, [], [], "none", "", ""
+        images: list = []   # pictures found by web_images this turn, shown by the panel
         try:
             for step in range(MAX_TOOL_STEPS + 1):
                 comp = await self.router.complete(system, messages, tools if step < MAX_TOOL_STEPS else [])
@@ -59,6 +74,8 @@ class ChatAgent:
                     spec = self.registry.get(call.name)
                     if spec and spec.returns_untrusted and result.status == "ok":
                         tainted = True
+                    if call.name == "web_images" and result.status == "ok" and isinstance(result.data, dict):
+                        images.extend(result.data.get("images", []))
                     if result.approval_id:
                         approvals.append({"id": result.approval_id, "tool": call.name})
                     messages.append(Message(role="tool", name=call.name, call_id=call.id,
@@ -72,7 +89,10 @@ class ChatAgent:
         mem.add_message(user.id, "assistant", reply, channel)
         if self.learner and provider not in ("none", "local"):
             self.learner.schedule(user, text, channel)   # background; never delays or breaks the reply
-        return {"reply": reply, "provider": provider, "tools_used": used, "approvals": approvals, "detail": detail}
+        out = {"reply": reply, "provider": provider, "tools_used": used, "approvals": approvals, "detail": detail}
+        if images:
+            out["images"] = images[:6]
+        return out
 
     async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list) -> tuple[str, str]:
         hit = match_intent(text)

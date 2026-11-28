@@ -77,6 +77,18 @@
     $('log').append(m); $('log').scrollTop = $('log').scrollHeight; return m;
   }
 
+  // Pictures arrive as same-origin /api/img/<id> links (Eden's server fetched them). The source link must be plain http(s).
+  function addGallery(images) {
+    const box = el('div', { className: 'gallery' });
+    images.forEach((im) => {
+      const src = typeof im.src === 'string' && /^\/api\/img\/[\w-]+$/.test(im.src) ? im.src : null; if (!src) return;
+      const img = el('img', { src, alt: String(im.title || 'Image').slice(0, 100), loading: 'lazy' });
+      let href = null; try { const u = new URL(im.page_url); if (u.protocol === 'https:' || u.protocol === 'http:') href = u.href; } catch (e) { /* no link */ }
+      box.append(href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: String(im.title || '').slice(0, 100) }, img) : img);
+    });
+    if (box.childNodes.length) { $('log').append(box); $('log').scrollTop = $('log').scrollHeight; }
+  }
+
   async function loadHistory() {
     const d = await api('/history');
     $('log').replaceChildren();
@@ -91,6 +103,7 @@
     try {
       const d = await api('/chat', { method: 'POST', body: { message: text } });
       wait.remove(); addMsg('eden', d.reply);
+      if (d.images && d.images.length) addGallery(d.images);
       if (d.provider === 'local') addMsg('note', 'Answered offline with a built-in command.');
       if (d.detail) addMsg('note', 'Why the AI did not answer: ' + d.detail);
       if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Approvals tab.'); refreshApprovals(); }
@@ -145,8 +158,12 @@
   async function refreshSpotify() {
     const d = await api('/me'); const s = d.spotify;
     $('spotify-status').textContent = !s.configured ? 'Not set up: add SPOTIFY_CLIENT_ID to .env (see README).'
-      : s.connected ? 'Connected.' : 'Not connected.';
-    $('spotify-connect').hidden = !s.configured || s.connected || !['owner', 'family'].includes(d.user.role);
+      : !s.connected ? 'Not connected.'
+      : s.needs_reconnect ? 'Connected for playback only. Press Reconnect to let Eden see your taste (top artists, history, library) and make private playlists.'
+      : 'Connected.';
+    const mayUse = ['owner', 'family'].includes(d.user.role);
+    $('spotify-connect').hidden = !s.configured || !mayUse || (s.connected && !s.needs_reconnect);
+    $('spotify-connect').textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
     $('spotify-disconnect').hidden = !s.connected;
   }
   $('spotify-connect').addEventListener('click', async () => {

@@ -20,7 +20,7 @@ Give this file to your coding agent first. It says what exists, what is verified
 - **Voice ID** (`eden/speaker.py`, `speaker/`): a voiceprint can only LOWER a voice session, never raise privileges. On mismatch (or if the check cannot run for an enrolled person) the session becomes `unverified`: only `get_time` and `get_weather`, no memory given to Gemini, transcripts not saved. The check happens BEFORE Gemini is opened. Mid-session, a changed voice ENDS the session (memory cannot be taken back out of Gemini's context).
 - The speaker container has no internet at runtime. Models are downloaded at build time and checked against SHA-256 in `speaker/models.lock.json`.
 - Voiceprints are encrypted at rest; raw recordings are never stored; replacing or deleting a voiceprint needs the passphrase.
-- Spotify needs Premium, OAuth with PKCE, redirect `http://127.0.0.1:8080/api/spotify/callback`.
+- Spotify needs Premium, OAuth with PKCE, redirect `http://127.0.0.1:8080/api/spotify/callback`. Spotify's Feb 2026 rules for development-mode apps: Premium for the app owner, at most 5 authorised users, search results capped at 10; recommendations, related artists and audio features are not available to new apps (see section 10).
 - Only the panel (Caddy) is published, on 127.0.0.1.
 - The owner's PC has an NVIDIA GPU. It is deliberately NOT used yet (speaker/STT workloads are tiny and CPU is simpler and smaller). Reserve it for a future local LLM or full local voice.
 
@@ -135,3 +135,57 @@ extraction prompt (check the Memory tab after a few chats and tune `EXTRACT_SYST
 
 **Known limits:** word-overlap ranking will miss paraphrases ("dinner" vs "jollof"); the extra model call per qualifying message adds
 provider usage; summaries cover only the person's side of the conversation by design.
+
+## 10. Spotify taste and recommendations (added after the memory upgrade): status
+
+**Why it is built this way (checked against Spotify's own Feb 2026 changelog):** `/recommendations`, related artists and audio features are
+not available to new apps, so Spotify cannot recommend anything. Eden recommends: `spotify_taste` returns a snapshot (top artists/tracks lately
+and all-time, recently played, recently saved, playlists, genres), the model proposes candidates from its own music knowledge, and every
+candidate is verified against Spotify search before it is offered. Endpoints used: `/me/top/{artists,tracks}`, `/me/player/recently-played`,
+`/me/tracks`, `/me/playlists`, `/search` (limit <= 10), `POST /me/playlists`, `POST /playlists/{id}/items`, `POST /me/player/queue`.
+
+**New tools (all LOW, owner/family, voice-capable, output marked untrusted):** `spotify_taste`, `spotify_search`, `spotify_create_playlist`
+(PRIVATE only, <= 30 songs, 3 per minute; songs are resolved first and the account is not touched if none are found; a song is accepted only
+if title AND artist match, so invented songs are reported as not found), `spotify_queue`.
+
+**Decision you may want to change:** `spotify_create_playlist` is LOW (so it works by voice) because it is private, reversible, limited to the
+person's own account and audited. To require panel approval, change its `Risk` to `MEDIUM` in `register()` (voice then cannot use it).
+
+**Rule 3 in practice:** song/artist/playlist names are written by strangers, so the taste snapshot is fetched on demand as tool data and is NOT
+stored as trusted memory or put in the system prompt. Taste the person STATES ("I love Burna Boy") is learned as normal trusted memory.
+A possible later feature: a panel button where the owner reviews and adopts taste insights as facts.
+
+**Existing logins need one reconnect:** the saved token only has the playback scopes. The panel shows "Reconnect" (`needs_reconnect`); until then
+the new tools say so instead of failing. The granted scope string is now stored with the token.
+
+**Verified here:** `tests/test_music.py` (9 tests: text cleaning, snapshot shaping, search-query safety, artist/title matching, scopes, parsing)
+passed with a stand-in for pytest; the persona renders the music block only when Spotify is connected (checked by running it).
+**NOT run:** `tests/test_spotify_music.py` (roles, tiers, rate limit, caching, reconnect, 429 retry, private/verified playlists, prompt) and the
+full existing suite: FastAPI/pydantic/pytest could not be installed. No real Spotify call has been made. First things to confirm on your machine:
+1. the request body `POST /playlists/{id}/items` accepts `{"uris": [...]}` (Spotify renamed the endpoint from `/tracks`; I assumed the body is unchanged),
+2. `genres` still appears on artist objects (the changelog removed `popularity` and `followers`, not `genres`),
+3. the top-items endpoints work for your app after reconnecting.
+
+## 11. Internet access (added after Spotify): status
+
+**Provider: Brave Search API** (chosen by the owner; checked against Brave's docs and pricing page). Auth is the `X-Subscription-Token` header; endpoints
+`/res/v1/web/search` and `/res/v1/images/search`. Pricing at the time of writing: $5 per 1,000 requests with $5 of free credit each month (prepaid).
+`BRAVE_MONTHLY_LIMIT` (default 1000) is a hard cap counted in the database (`api_usage` table); requests past it are refused before they are made.
+
+**Egress allowlist change (approved):** `api.search.brave.com` is always listed; `BRAVE_IMAGE_HOSTS` (default `imgs.search.brave.com`) is added only when a key is set.
+Reading web pages is the ONE deliberate exception to the allowlist and lives only in `eden/webfetch.py`; see its header for the rules (public addresses only,
+DNS result checked then connected to by address, manual redirects re-checked, size/time/type caps, no cookies or proxies). `WEB_FETCH=false` turns it off.
+
+**Tools (LOW, owner/family only, all output marked untrusted so a web turn cannot save trusted memories):** `web_search`, `web_images` (text chat only), `read_webpage`.
+Images: only Brave's own thumbnail is fetched, by Eden's server, and shown through `/api/img/<id>` on Eden's origin; the browser never contacts an outside host, so
+`admin/Caddyfile`'s CSP (`img-src 'self' data:`) needed no change. SVG is never served. Images are not stored in chat history (they vanish on reload).
+**Decision you may want to change:** guests cannot search (it spends your paid quota). Widen `HOUSEHOLD` to `ALL` in `eden/tools/web.py` to allow it.
+
+**Verified here:** `tests/test_webfetch.py` (URL and address rules including 27 hostile links and 17 non-public address forms, redirect re-checking, caps, text extraction, timeouts),
+`tests/test_search_helpers.py` (result shaping, image-host filtering, monthly meter). All pass with a stand-in for pytest. **NOT run:** `tests/test_web_tools.py` (tools through the gateway,
+quota, errors, image isolation, SSRF through the tool, memory-poisoning check, agent images, prompt), the full existing suite, and any real network call.
+**Untested edge:** `httpx_transport` in `eden/webfetch.py` is the only code that touches a real network. It connects to the already-verified IP and passes the site name via httpx's
+`sni_hostname` extension so TLS certificates are checked for the real name. I believe this is correct but it has never run: if HTTPS pages fail with certificate errors, that is the place to look
+(it fails closed, never insecure).
+**First things to confirm with a real key:** (1) the image thumbnail host really is `imgs.search.brave.com` (otherwise the tool tells you the host to put in `BRAVE_IMAGE_HOSTS`),
+(2) a normal search and `read_webpage` on an HTTPS site work, (3) `/api/img/<id>` shows pictures in the panel.

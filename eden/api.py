@@ -25,7 +25,7 @@ from .memory import MemoryStore
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
-from .tools import builtin, spotify
+from .tools import builtin, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
@@ -64,12 +64,14 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         users=UserStore(db, settings.session_hours, settings.max_failed_logins, settings.lockout_minutes),
         memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http)
     services.spotify = spotify.SpotifyService(services)
+    services.web = webtools.WebService(services)
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
     services.speaker = SpeakerService(settings, db, services.vault, services.audit, services.users, speaker_client)
     registry = ToolRegistry()
     builtin.register(registry)
     spotify.register(registry)
+    webtools.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -168,7 +170,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         user, csrf = session_of(request)
         sp = services.spotify
         return {"user": user.__dict__, "csrf": csrf,
-                "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id)},
+                "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
+                            "needs_reconnect": sp.needs_reconnect(user.id)},
+                "web": services.web.usage(),
                 "voice": bool(settings.gemini_api_key)}
 
     # ------------------------------------------------------------ chat + memory
@@ -180,6 +184,16 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if user.role != "owner":
             out.pop("detail", None)   # technical error text is for the owner only
         return out
+
+    @app.get("/api/img/{img_id}")
+    async def image(img_id: str, user: Authed):
+        """A picture Eden found for THIS person, served from our own origin so the browser never contacts outside hosts."""
+        got = await services.web.thumbnail(user.id, img_id)
+        if not got:
+            raise HTTPException(404, "That picture is no longer available.")
+        body, ctype = got
+        return Response(body, media_type=ctype, headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+                                                           "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.get("/api/history")
     async def history(user: Authed):

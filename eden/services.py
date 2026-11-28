@@ -24,4 +24,5 @@ class Services:
     http: EgressClient
     limiter: RateLimiter = field(default_factory=RateLimiter)
     spotify: Any = None  # set in api.py
+    web: Any = None      # WebService, set in api.py
     speaker: Any = None  # set in api.py

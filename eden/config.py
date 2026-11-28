@@ -15,6 +15,7 @@ ALLOWED_HOSTS = frozenset({
     "api.spotify.com",
     "accounts.spotify.com",
     "api.open-meteo.com",                  # weather, no key needed
+    "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)
 })
 
 
@@ -68,6 +69,10 @@ class Settings:
     home_lat: float | None = None
     home_lon: float | None = None
     spotify_client_id: str = ""
+    brave_api_key: str = ""                 # web + image search; empty = search off
+    brave_monthly_limit: int = 1000         # hard cap on search requests per month (Brave bills per request)
+    brave_image_hosts: tuple[str, ...] = ("imgs.search.brave.com",)   # where Brave serves image thumbnails
+    web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
     auto_learn: bool = False      # learn facts and summarise conversations in the background (on via AUTO_LEARN in .env)
@@ -90,7 +95,8 @@ class Settings:
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts)
+        images = frozenset(self.brave_image_hosts) if self.brave_api_key else frozenset()
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images
 
     @classmethod
     def load(cls) -> "Settings":
@@ -118,6 +124,10 @@ class Settings:
             home_lat=_float("HOME_LAT"),
             home_lon=_float("HOME_LON"),
             spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
+            brave_api_key=read_secret("BRAVE_API_KEY"),
+            brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
+            brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
+            web_fetch=_bool("WEB_FETCH", True),
             builder_name=e("BUILDER_NAME", "").strip(),
             voice_max_minutes=int(e("VOICE_MAX_MINUTES", "20")),
             auto_learn=_bool("AUTO_LEARN", True),

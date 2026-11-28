@@ -48,6 +48,23 @@ Good to know: the check can only **reduce** what a voice session can do, never i
 2. Put the Client ID in `.env` as `SPOTIFY_CLIENT_ID`, then `docker compose up -d` again.
 3. In the panel, open **Spotify** and press Connect. Playback control needs **Spotify Premium** and the Spotify app open on a device.
 
+**Music taste and playlists.** Eden reads your top artists and tracks, listening history, saved songs and playlist names, then recommends music
+from her own knowledge and checks each song exists on Spotify. Try: "Recommend something for me", "make me a playlist for a rainy evening",
+"add something like this to the queue". Playlists she makes are always private. If you connected before this feature existed, press **Reconnect**
+in the Spotify tab once to grant the extra permissions.
+
+Spotify's rules for personal (development-mode) apps: the app owner needs Premium, one app per developer, at most 5 users, and Spotify no longer
+offers recommendation or "similar artists" data to new apps, so those ideas come from Eden, not Spotify.
+
+## Internet access (search, pictures, reading pages)
+
+1. Get a key at api-dashboard.search.brave.com (Brave bills per request and includes a small free monthly credit).
+2. Put it in `.env` as `BRAVE_API_KEY`, then `docker compose up -d` again. `BRAVE_MONTHLY_LIMIT` (default 1000) is a hard stop so Eden cannot overspend.
+3. Try: "What's in the news today?", "Show me pictures of Kano's Gidan Makama", "Summarise this page: https://...".
+
+Eden decides herself when she needs to look something up. Pictures appear in the text chat only (not by voice). Reading pages can be turned off with `WEB_FETCH=false`.
+Only the owner and family can use these tools. Everything from the internet is treated as untrusted: it cannot give Eden instructions or plant memories.
+
 ## Everyday commands
 
 ```bash

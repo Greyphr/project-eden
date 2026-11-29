@@ -106,6 +106,7 @@ class Database:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")   # once per database, not on every connection
             conn.executescript(SCHEMA)
             self._migrate(conn)
 
@@ -125,7 +126,7 @@ class Database:
     def connect(self):
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
             yield conn

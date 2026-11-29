@@ -3,6 +3,7 @@
 Browsers only ever talk to the Caddy container, which proxies /api and /ws to this app. This app is not
 published to the host."""
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -35,6 +36,14 @@ log = logging.getLogger("eden.api")
 COOKIE = "eden_session"
 
 
+def configure_logging() -> None:
+    """Send eden.* lines to stderr (captured by `docker compose logs`) in one grep-friendly line each."""
+    level = logging.getLevelName(os.getenv("LOG_LEVEL", "INFO").strip().upper())
+    if not isinstance(level, int):
+        level = logging.INFO
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,6 +63,7 @@ class ApproveBody(Strict):
 
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
                speaker_client=None) -> FastAPI:
+    configure_logging()
     settings = settings or Settings.load()
     if not settings.master_key:
         raise RuntimeError("MASTER_KEY is missing. Run scripts/init_secrets.sh first.")

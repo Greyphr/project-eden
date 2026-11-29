@@ -2,6 +2,8 @@
 -> memory out. If no language model is reachable, falls back to local rule-based commands."""
 from __future__ import annotations
 
+import logging
+
 from .gateway import PolicyGateway
 from .llm.router import AllProvidersFailed, LLMRouter
 from .llm.types import Message
@@ -11,8 +13,9 @@ from .services import Services
 from .tools.base import Risk, ToolRegistry
 from .users import User
 
-MAX_TOOL_STEPS = 4
+MAX_TOOL_STEPS = 6
 HISTORY_LIMIT = 20
+log = logging.getLogger("eden.agent")
 
 
 class ChatAgent:
@@ -84,6 +87,8 @@ class ChatAgent:
                     messages.append(Message(role="tool", name=call.name, call_id=call.id,
                                             data=result.for_model(), provider=comp.provider))
             else:
+                log.info("Stopped after %d tool steps; tools used: %s", MAX_TOOL_STEPS,
+                         ", ".join(used) if used else "none")
                 reply = "I got tangled up in tool calls. Please try again."
         except AllProvidersFailed as e:
             detail = str(e)

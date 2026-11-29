@@ -118,9 +118,14 @@ class PolicyGateway:
             return ToolResult("denied", message="That request is no longer valid.")
         self.s.audit.append(actor, "approval.granted", {"id": approval_id, "tool": spec.name})
         args = spec.args_model.model_validate(json.loads(row["args_json"]))
-        result = await self._execute(requester, spec, args, "panel", tainted=False)
-        with self.s.db.tx() as c:
-            c.execute("UPDATE approvals SET status='used' WHERE id=?", (approval_id,))
+        try:
+            result = await self._execute(requester, spec, args, "panel", tainted=False)
+        except BaseException:
+            # A failed or cancelled tool still consumes the single-use approval. Never leak internals to the panel.
+            result = ToolResult("error", message="The tool failed.")
+        finally:
+            with self.s.db.tx() as c:
+                c.execute("UPDATE approvals SET status='used' WHERE id=?", (approval_id,))
         return result
 
     def deny(self, approver: User, approval_id: str) -> bool:

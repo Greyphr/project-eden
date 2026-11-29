@@ -17,6 +17,10 @@
 
 	# The API and the voice socket live in the eden container, which is not published to the host.
 	handle /api/* {
+		# Voice enrolment clips are at most 16 s of 16 kHz PCM16 (~512 KB).
+		request_body {
+			max_size 1MB
+		}
 		reverse_proxy eden:8000
 	}
 	handle /ws/* {

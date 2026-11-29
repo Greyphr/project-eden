@@ -88,6 +88,17 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+## Dependency locks
+
+`requirements.txt` pins the tested versions but does not contain hashes. Before real use, generate a hash-locked copy on a machine that can reach the Python package index:
+
+```bash
+python -m pip install pip-tools
+pip-compile --generate-hashes requirements.txt -o requirements.hashed.txt
+```
+
+Switch the Dockerfiles to the hashed file only after it has been generated and checked in. If the index is unreachable, keep the pinned versions and try again when online; do not write hashes by hand.
+
 ## Keys and models: common mix-ups
 
 - **OpenAI keys start with `sk-`.** A key starting `gsk_` is a *Groq* key and OpenAI will reject it (401). The OpenAI backup is optional: leave `secrets/openai_api_key` empty if you do not have one. Groq keys go in `secrets/groq_api_key` and OpenRouter keys (`sk-or-`) in `secrets/openrouter_api_key`; set `GROQ_MODEL` / `OPENROUTER_MODEL` in `.env` (the model must support tool calling).

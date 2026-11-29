@@ -42,11 +42,21 @@ Runs in its own container (`speaker`) with **no internet at runtime**. It uses o
 
 Good to know: the check can only **reduce** what a voice session can do, never increase it, so a wrong answer cannot give anyone extra access. It is not a lock: voices can be recorded or imitated, and the model was not tested on a large set of English voices. Your recordings are never saved, only an encrypted voiceprint, which you can delete in the same tab. To turn the feature off, delete the `SPEAKER_URL` line in `compose.yaml`. Your NVIDIA card is not needed for this (it runs on the CPU); keep it for a future local AI model.
 
+## Voice log
+
+The **Voice log** tab shows each voice session as a group: the source (panel, wake-device or wake-browser), whether the speaker check passed, transcripts, tool calls, audio replies, notices and errors. Use the filter chips to hide categories, **Pause** to hold the live feed, and **Copy log** to share the visible lines. Audio, API keys and tool arguments are never shown. Host wake-program messages appear here as `client.log`, capped at 300 characters and 20 lines a minute.
+
 ## Wake word (hands-free voice)
 
-A small program on the PC with the microphone listens for a wake word, with no button to click. Nothing leaves the PC until the wake word is heard. Then it opens a voice session, and **the wake phrase itself is used for the Voice ID check**, so you do not wait for a fresh few seconds of speech. Setup (about 10 minutes): `wake/README.md`.
+Eden can listen for a wake word **without a desktop program**. The panel's **Always listening** toggle streams microphone audio from the PC/browser to a hardened `wake` detection container; detection runs on this PC and nothing is sent to Google until the wake word is heard. On a Linux PC with a directly attached microphone you can instead run the optional `wake-audio` container (`compose.linux-audio.yaml`) so detection and replies stay on that machine. On Windows, Docker/WSL cannot reach the microphone reliably, so the host program remains an optional third choice.
 
-In short: set `WAKE_SAMPLES=3` in `.env`, restart, **re-enrol in the Voice ID tab** (it now also asks you to say the wake phrase), make a device token with `docker compose run --rm eden python -m eden.cli create-device --user YOU --name desk-pc`, and run the program on Windows. A voice that does not match, or a person who has not enrolled, only gets time and weather.
+Setup (about 10 minutes; full details in `wake/README.md`):
+
+1. Set `WAKE_SAMPLES=3` in `.env` (and `WAKE_PHRASE` if you want a different phrase), run `docker compose up -d wake`, then **re-enrol in the Voice ID tab** so Eden has a sample of you saying the wake phrase.
+2. If you use the Linux container or Windows program, make a device token: `docker compose run --rm eden python -m eden.cli create-device --user YOU --name desk-pc`. Save it as described in `wake/README.md` (`secrets/wake_device_token` for the Linux container).
+3. Choose the microphone source: the panel toggle, `docker compose -f compose.yaml -f compose.linux-audio.yaml up -d --build wake-audio` on Linux, or `python wake/eden_wake.py` on the Windows host.
+
+The wake phrase itself is used for the Voice ID check, so verification finishes about a second after the phrase. A voice that does not match, or a person who has not enrolled, only gets time and weather.
 
 ## Spotify
 
@@ -108,9 +118,14 @@ Switch the Dockerfiles to the hashed file only after it has been generated and c
 
 ```bash
 docker compose run --rm eden python -m eden.cli check
+docker compose run --rm eden python -m eden.cli selftest-tools
 ```
 
-It tests, one by one: your Gemini key, whether your key can use the configured models, a plain Gemini reply, a Gemini reply with Eden's tools, the Gemini Live voice connection, the OpenAI backup, your computer clock, and the local speaker service. Each failure says why (for example "model not found, your key can use these instead: ..."). It contains no secrets, so you can paste the whole output when asking for help. The System tab in the panel also shows the last error from each AI provider, and when the AI cannot answer, the owner sees the reason in the chat.
+`check` tests, one by one: your Gemini key, whether your key can use the configured models, a plain Gemini reply, a Gemini reply with Eden's tools, a Gemini Live session that actually calls a tool, a warning if no `GEMINI_FALLBACK_MODEL` is set, the backup providers, your computer clock, and the local speaker service. Each failure says why (for example "model not found, your key can use these instead: ...").
+
+`selftest-tools` calls every low-risk owner tool twice through the real Policy Gateway, once with valid sample arguments and once with an extra junk argument. It uses a throwaway database with all keys and integrations blanked, so no real data is changed, no Spotify/Brave traffic is generated and no money is spent. `DENY` in the junk column is the expected result.
+
+Neither command prints secrets, so you can paste the whole output when asking for help. The System tab in the panel also shows the last error from each AI provider, and when the AI cannot answer, the owner sees the reason in the chat.
 
 ## If something fails
 

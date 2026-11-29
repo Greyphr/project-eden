@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 
+_END = r"\s*[.!?]?\s*$"
+_THING = r"(?:\s+(?:the\s+)?(?:music|song|track|playback|spotify|it))?"
 RULES: list[tuple[re.Pattern, str, callable]] = [
-    (re.compile(r"\bwhat('?s| is)? the time\b|\bwhat time\b|^time$", re.I), "get_time", lambda m: {}),
-    (re.compile(r"\bweather\b", re.I), "get_weather", lambda m: {}),
-    (re.compile(r"^\s*(pause|stop)\b.*(music|song|spotify)?\s*$", re.I), "spotify_pause", lambda m: {}),
-    (re.compile(r"^\s*(resume|unpause|continue)\b", re.I), "spotify_resume", lambda m: {}),
-    (re.compile(r"^\s*(next|skip)\b", re.I), "spotify_next", lambda m: {}),
-    (re.compile(r"^\s*(previous|go back)\b", re.I), "spotify_previous", lambda m: {}),
+    (re.compile(r"^\s*(?:what(?:'?s| is)\s+(?:the\s+)?time|what time is it(?:\s+now)?|time)" + _END, re.I), "get_time", lambda m: {}),
+    (re.compile(r"^\s*(?:(?:what|how)(?:'?s| is)\s+)?(?:the\s+)?weather\b[^.?!]{0,30}" + _END, re.I), "get_weather", lambda m: {}),
+    (re.compile(r"^\s*(?:pause|stop)" + _THING + _END, re.I), "spotify_pause", lambda m: {}),
+    (re.compile(r"^\s*(?:resume|unpause|continue)" + _THING + _END, re.I), "spotify_resume", lambda m: {}),
+    (re.compile(r"^\s*(?:next|skip)(?:\s+(?:song|track|one))?" + _END, re.I), "spotify_next", lambda m: {}),
+    (re.compile(r"^\s*(?:previous|go back)(?:\s+(?:song|track|one))?" + _END, re.I), "spotify_previous", lambda m: {}),
     (re.compile(r"^\s*play\s+(?P<q>.+?)(\s+on spotify)?\s*$", re.I), "spotify_play", lambda m: {"query": m.group("q")[:120]}),
     (re.compile(r"^\s*remember( that)?\s+(?P<t>.+)$", re.I), "remember_fact", lambda m: {"text": m.group("t")[:500]}),
 ]

@@ -49,6 +49,17 @@ PROMPTS = [
 ]
 
 
+WAKE_TEMPLATES = ("{p}.", "{p}, what time is it?", "{p}, play some music.", "{p}, what is the weather?",
+                  "{p}, remember something for me.")
+
+
+def wake_prompts(phrase: str, n: int) -> list[str]:
+    """Sentences that START with the wake phrase, so the voiceprint is built from the audio the wake word will produce."""
+    phrase = " ".join(phrase.split()) or "Hey Eden"
+    picks = secrets.SystemRandom().sample(WAKE_TEMPLATES, min(max(n, 0), len(WAKE_TEMPLATES)))
+    return [t.format(p=phrase) for t in picks]
+
+
 class SpeakerUnavailable(Exception):
     pass
 
@@ -154,6 +165,9 @@ class SpeakerService:
     def enabled(self) -> bool:
         return self.client is not None
 
+    def _wake_n(self) -> int:
+        return min(max(self.s.wake_samples, 0), len(WAKE_TEMPLATES))
+
     # --- storage -------------------------------------------------------------
     def _load(self, user_id: int) -> dict | None:
         with self.db.connect() as c:
@@ -167,7 +181,7 @@ class SpeakerService:
     def status(self, user: User) -> dict:
         info = self._load(user.id) if self.enabled else None
         return {"enabled": self.enabled, "enrolled": info is not None, "samples": info["n"] if info else 0,
-                "threshold": self.s.speaker_threshold, "required_samples": self.s.speaker_samples,
+                "threshold": self.s.speaker_threshold, "required_samples": self.s.speaker_samples + self._wake_n(),
                 "genuine": info["genuine"] if info else None, "enrolling": user.id in self._pending}
 
     def delete(self, user: User, passphrase: str) -> bool:
@@ -187,7 +201,7 @@ class SpeakerService:
         if not self.users.check_passphrase(user.id, passphrase):  # replacing a voiceprint needs the passphrase
             self.audit.append(f"user:{user.name}", "speaker.enrol_refused", {})
             raise SpeakerError("Passphrase incorrect.")
-        prompts = secrets.SystemRandom().sample(PROMPTS, self.s.speaker_samples)
+        prompts = secrets.SystemRandom().sample(PROMPTS, self.s.speaker_samples) + wake_prompts(self.s.wake_phrase, self._wake_n())
         self._pending[user.id] = Pending(prompts)
         self.audit.append(f"user:{user.name}", "speaker.enrol_started", {})
         return prompts

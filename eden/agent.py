@@ -51,6 +51,9 @@ class ChatAgent:
     async def handle(self, user: User, text: str, channel: str = "text") -> dict:
         mem = self.s.memory
         mem.add_message(user.id, "user", text, channel)
+        web = getattr(self.s, "web", None)
+        if web is not None and user.role in ("owner", "family"):
+            web.allow_urls(user.id, web.extract_urls(text))   # links the person typed may be opened by read_webpage
         history = mem.recent_messages(user.id, HISTORY_LIMIT)
         messages = [Message(role=m["role"], text=m["content"]) for m in history]
         system = self.system_prompt(user, channel, text)

@@ -83,6 +83,16 @@ class Settings:
     speaker_check_seconds: float = 3.0    # seconds of speech needed before the check
     speaker_recheck_seconds: float = 30.0  # re-check during a session after this much more speech
     speaker_samples: int = 5              # recordings needed to enrol
+    # Wake word (a native program on your PC, see wake/README.md). Defaults match the stock "hey jarvis" model.
+    wake_phrase: str = "Hey Jarvis"       # what you say; also read aloud during Voice ID enrolment. Must match the model.
+    wake_samples: int = 0                 # extra enrolment recordings of the wake phrase (3 is good; .env.example sets it)
+    wake_check_seconds: float = 2.0       # seconds of speech (the wake phrase counts) wanted for the voice check
+    wake_min_seconds: float = 1.0         # least speech accepted once the grace time has passed
+    wake_grace_seconds: float = 3.0       # after this long, check with whatever speech there is (if >= min)
+    wake_verify_timeout: float = 8.0      # give up if there is still not enough speech
+    wake_mismatch: str = "limited"        # "limited": other voices get time + weather. "ignore": no session at all.
+    wake_max_per_hour: int = 40           # sessions one device may open per hour (each one uses Gemini Live)
+    wake_idle_seconds: float = 45.0       # server-side backstop: end a wake session that sends no audio this long
     extra_allowed_hosts: tuple[str, ...] = ()  # tests only
 
     @property
@@ -136,4 +146,13 @@ class Settings:
             speaker_threshold=float(e("SPEAKER_THRESHOLD", "0.6")),
             speaker_check_seconds=float(e("SPEAKER_CHECK_SECONDS", "3")),
             speaker_recheck_seconds=float(e("SPEAKER_RECHECK_SECONDS", "30")),
+            wake_phrase=e("WAKE_PHRASE", cls.wake_phrase).strip() or cls.wake_phrase,
+            wake_samples=max(0, min(5, int(e("WAKE_SAMPLES", "0")))),
+            wake_check_seconds=float(e("WAKE_CHECK_SECONDS", "2")),
+            wake_min_seconds=float(e("WAKE_MIN_SECONDS", "1")),
+            wake_grace_seconds=float(e("WAKE_GRACE_SECONDS", "3")),
+            wake_verify_timeout=float(e("WAKE_VERIFY_TIMEOUT", "8")),
+            wake_mismatch="ignore" if e("WAKE_MISMATCH", "limited").strip().lower() == "ignore" else "limited",
+            wake_max_per_hour=int(e("WAKE_MAX_PER_HOUR", "40")),
+            wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "45")),
         )

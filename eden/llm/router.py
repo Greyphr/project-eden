@@ -62,7 +62,8 @@ class LLMRouter:
                     self._stats[p.name]["fail"] += 1
                     self._stats[p.name]["last_error"] = str(e)
                     log.warning("provider %s failed: %s", p.name, e)
-                    self._down_until[p.name] = time.monotonic() + self.cooldown_s
+                    if e.cooldown:
+                        self._down_until[p.name] = time.monotonic() + self.cooldown_s
                     if e.retryable and attempt == 1:
                         await asyncio.sleep(self.retry_delay)
                         continue

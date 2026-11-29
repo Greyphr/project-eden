@@ -45,11 +45,13 @@ class UserStore:
             row = c.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
         return _user(row)
 
-    def set_passphrase(self, name: str, passphrase: str) -> None:
+    def set_passphrase(self, name: str, passphrase: str) -> bool:
+        """Returns False (and changes nothing) if there is no such user."""
         h = hash_passphrase(passphrase)
         with self.db.tx() as c:
-            c.execute("UPDATE users SET pass_hash=?, failed_count=0, locked_until=0 WHERE name=?", (h, name))
+            changed = c.execute("UPDATE users SET pass_hash=?, failed_count=0, locked_until=0 WHERE name=?", (h, name)).rowcount
             c.execute("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE name=?)", (name,))
+        return changed > 0
 
     def get(self, user_id: int) -> User | None:
         with self.db.connect() as c:
@@ -66,25 +68,25 @@ class UserStore:
             return [_user(r) for r in c.execute("SELECT * FROM users ORDER BY id")]
 
     def authenticate(self, name: str, passphrase: str) -> User:
+        """The (slow) argon2 check runs OUTSIDE any write transaction, so a flood of login attempts cannot hold the
+        database write lock. Only the short counter update takes it, and it re-reads the counter inside the lock."""
         now = time.time()
-        user: User | None = None
-        with self.db.tx() as c:  # decide inside the transaction, raise AFTER it commits (a raise would roll back the counter)
+        with self.db.connect() as c:
             row = c.execute("SELECT * FROM users WHERE name=?", (name.strip(),)).fetchone()
-            if row and row["locked_until"] > now:
-                verify_passphrase(None, passphrase)  # keep timing similar
-            else:
-                ok = verify_passphrase(row["pass_hash"] if row else None, passphrase)
-                if ok:
-                    c.execute("UPDATE users SET failed_count=0, locked_until=0 WHERE id=?", (row["id"],))
-                    user = _user(row)
-                elif row:
-                    failed = row["failed_count"] + 1
-                    locked = now + self.lockout_seconds if failed >= self.max_failed else 0
-                    c.execute("UPDATE users SET failed_count=?, locked_until=? WHERE id=?",
-                              (0 if locked else failed, locked, row["id"]))
-        if user is None:
-            raise AuthError("Invalid credentials or account temporarily locked.")
-        return user
+        locked = bool(row and row["locked_until"] > now)
+        # A locked or unknown account still costs one argon2 verification, to keep timing similar.
+        ok = verify_passphrase(None if (locked or not row) else row["pass_hash"], passphrase)
+        if ok:
+            with self.db.tx() as c:
+                c.execute("UPDATE users SET failed_count=0, locked_until=0 WHERE id=?", (row["id"],))
+            return _user(row)
+        if row and not locked:
+            with self.db.tx() as c:
+                failed = (c.execute("SELECT failed_count FROM users WHERE id=?", (row["id"],)).fetchone()[0] or 0) + 1
+                lock_until = now + self.lockout_seconds if failed >= self.max_failed else 0
+                c.execute("UPDATE users SET failed_count=?, locked_until=? WHERE id=?",
+                          (0 if lock_until else failed, lock_until, row["id"]))
+        raise AuthError("Invalid credentials or account temporarily locked.")
 
     def check_passphrase(self, user_id: int, passphrase: str) -> bool:
         """Step-up check used to approve risky actions. Counts toward lockout like a login."""

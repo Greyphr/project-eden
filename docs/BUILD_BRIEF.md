@@ -100,7 +100,7 @@ Therefore: `SPEAKER_THRESHOLD=0.6` is a placeholder. Do the calibration in secti
 3. **Passkeys:** WebAuthn registration and login (`py_webauthn`); approvals accept a passkey; RP ID is `127.0.0.1` for now.
 4. **Memory upgrade: BUILT, partly verified (see section 9).** Still open: embedding-based semantic recall (current ranking is word overlap + recency), a periodic profile synthesis, and fact-confidence/decay.
 5. **Voice approvals:** voice may *request* a risky action; the panel shows it; voice still cannot approve.
-6. **Wake word** as a native Windows program (openWakeWord), opening a Gemini Live session only after the wake word and a passed speaker check.
+6. **Wake word: BUILT, not run end to end (see section 12).** Still open: a trained "Hey Eden" model, calibrating the shorter voice check, one device for several people.
 7. **Optional local conversation mode:** the `speaker` service already has `/transcribe`; add local TTS (Piper) and a mode that sends only text to the router. Consider the NVIDIA GPU here.
 8. **HTTPS:** Caddy local certificate, `COOKIE_SECURE=true`, update `PUBLIC_ORIGIN`.
 9. **Supply chain:** hash-locked requirements, `pip-audit`, `bandit`, `gitleaks` in CI, pin base images by digest.
@@ -189,3 +189,21 @@ quota, errors, image isolation, SSRF through the tool, memory-poisoning check, a
 (it fails closed, never insecure).
 **First things to confirm with a real key:** (1) the image thumbnail host really is `imgs.search.brave.com` (otherwise the tool tells you the host to put in `BRAVE_IMAGE_HOSTS`),
 (2) a normal search and `read_webpage` on an HTTPS site work, (3) `/api/img/<id>` shows pictures in the panel.
+
+## 12. Wake word (added after internet access): status
+
+**What it is.** `wake/` is a native program for the PC with the microphone (Windows). It listens with openWakeWord, keeps 2 s of audio in memory, and on the wake word opens `ws://127.0.0.1:8080/ws/wake` with a device token. The first frames it sends (the pre-roll) hold the wake phrase, and the server uses them for the voice check, so the check no longer waits for fresh speech. The pre-roll is not replayed to Gemini. Server code: `eden/wake.py` (reading the opening message, collecting speech), `eden/devices.py` (tokens), `_wake_check` in `eden/voice.py`, `/ws/wake` in `eden/api.py`, `create-device`, `list-devices`, `revoke-device` in the CLI.
+
+**Decisions to confirm (they touch rule 6).**
+- A device token belongs to one owner or family member and works only for `/ws/wake`. It is stored as a hash, shown once, and revocable. It cannot log in to the panel or approve anything. A browser cannot use it (the endpoint refuses any request that has an `Origin` header).
+- The token is the credential that lets a wake session exist, equivalent to a logged-in voice session of that person (LOW tools only). The voiceprint then only LOWERS it: no enrolled voiceprint, no match, or no speaker service gives the `unverified` session. So the voiceprint never raises anything above what the token already allows. This is stricter than the browser path, where an unenrolled person gets the full session.
+- `WAKE_MISMATCH=ignore` opens no Gemini session at all for other voices.
+- Hourly session cap per device (`WAKE_MAX_PER_HOUR`), one voice session per person at a time.
+- Enrolment can include the wake phrase (`WAKE_SAMPLES`), so the voiceprint is built from audio like the wake word produces.
+- Not done: one device identifying which household member is speaking (that would be a voiceprint GRANTING access, against rule 6).
+
+**Verified here.** `tests/test_wake_core.py` (client logic: pre-roll, trigger, mute-while-talking, idle end, a whole session against a fake server) and `tests/test_wake_server.py` (opening message, voice-check audio including quiet microphones and wake-word-only speech, devices, settings, enrolment phrases). They pass with stand-ins for pytest and argon2.
+**NOT run:** `tests/test_wake_voice.py` (the full `/ws/wake` flow against the fake Gemini and speaker: needs FastAPI and websockets), the existing suite after these changes, and ANYTHING with a real microphone, openWakeWord, sounddevice or the real websockets client.
+**Untested and worth checking first.** (1) The openWakeWord calls in `wake/eden_wake.py` (`Model(wakeword_models=[...])`, `predict`, `download_models`) are from memory of version 0.6 and may differ in yours. (2) Windows audio: 16 kHz capture and 24 kHz playback through PortAudio. (3) False wakes and misses at `--threshold 0.5`. (4) Real timing: the voice-check message reports `ms` and `seconds`, and the audit log records them. (5) Accuracy of the voice check on about 2 s of speech: it is shorter than the 3 s the threshold was meant for, and Voice ID is still uncalibrated (section 5). Expect more rejections of the right voice; raise `WAKE_CHECK_SECONDS` before lowering the threshold.
+**Echo.** The microphone is muted while Eden talks (half duplex), so speakers cannot feed Eden's voice back in. This means you cannot interrupt Eden unless you use `--allow-barge-in` with headphones.
+**Possible speed-up, not done:** open the Gemini connection while the voice check runs, and send the setup only after it passes. It saves the connection time and still gives Gemini nothing before the check. Measure the `ms` numbers first.

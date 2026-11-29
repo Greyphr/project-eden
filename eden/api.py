@@ -14,6 +14,7 @@ from .agent import ChatAgent
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
+from .devices import DeviceStore
 from .egress import EgressClient
 from .gateway import PolicyGateway
 from .llm.gemini import GeminiProvider
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.web = webtools.WebService(services)
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
+    services.devices = DeviceStore(db)
     services.speaker = SpeakerService(settings, db, services.vault, services.audit, services.users, speaker_client)
     registry = ToolRegistry()
     builtin.register(registry)
@@ -362,14 +364,58 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if user.id in active_voice:
             await ws.close(code=4409)
             return
-        await ws.accept()
-        active_voice.add(user.id)
+        active_voice.add(user.id)   # reserved BEFORE any await, so two quick connections cannot both get in
         try:
+            await ws.accept()
             await run_voice_session(ws, user, services, registry, gateway, agent, services.speaker)
         except VoiceError as e:
             await ws.send_json({"type": "error", "text": str(e)})
         except Exception as e:
             log.warning("voice session error: %s", type(e).__name__)
+        finally:
+            active_voice.discard(user.id)
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    @app.websocket("/ws/wake")
+    async def wake(ws: WebSocket):
+        """Voice sessions for the wake-word program on this PC. It signs in with a device token (Authorization: Bearer),
+        which a web page cannot send, and it must not send an Origin header, which every browser does."""
+        if ws.headers.get("origin") is not None:
+            await ws.close(code=4403)
+            return
+        ip = ws.client.host if ws.client else "?"
+        if not limiter.allow(f"wake-auth:{ip}", 20, 60):
+            await ws.close(code=4429)
+            return
+        auth = ws.headers.get("authorization", "")
+        device = services.devices.authenticate(auth[7:].strip() if auth[:7].lower() == "bearer " else "")
+        user = services.users.get(device.user_id) if device else None
+        if not device or not user or user.role not in ("owner", "family"):
+            await ws.close(code=4401)
+            return
+        if not limiter.allow(f"wake-session:{device.id}", settings.wake_max_per_hour, 3600):
+            services.audit.append(f"device:{device.name}", "wake.rate_limited", {})
+            await ws.accept()
+            await ws.send_json({"type": "error", "text": "Too many wake sessions this hour."})
+            await ws.close(code=4429)
+            return
+        if user.id in active_voice:
+            await ws.accept()
+            await ws.send_json({"type": "error", "text": "A voice session is already running for this person."})
+            await ws.close(code=4409)
+            return
+        active_voice.add(user.id)   # reserved before the first await
+        try:
+            await ws.accept()
+            await run_voice_session(ws, user, services, registry, gateway, agent, services.speaker,
+                                    wake=True, device_name=device.name)
+        except VoiceError as e:
+            await ws.send_json({"type": "error", "text": str(e)})
+        except Exception as e:
+            log.warning("wake session error: %s", type(e).__name__)
         finally:
             active_voice.discard(user.id)
             try:

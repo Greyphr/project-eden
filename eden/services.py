@@ -26,3 +26,4 @@ class Services:
     spotify: Any = None  # set in api.py
     web: Any = None      # WebService, set in api.py
     speaker: Any = None  # set in api.py
+    devices: Any = None  # DeviceStore (wake-word devices), set in api.py

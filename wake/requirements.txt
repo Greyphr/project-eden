@@ -1,0 +1,5 @@
+# Install on the PC that has the microphone (Windows):  py -m pip install -r requirements.txt
+numpy>=1.26
+sounddevice>=0.5
+websockets>=14
+openwakeword>=0.6

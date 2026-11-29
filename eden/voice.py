@@ -18,15 +18,14 @@ import base64
 import contextlib
 import json
 import logging
-import math
 import time
-from array import array
 
 from fastapi import WebSocket
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .agent import ChatAgent
+from .audio import rms  # noqa: F401  (also used by tests as voice.rms)
 from .egress import check_url
 from .gateway import PolicyGateway
 from .llm.types import scrub
@@ -34,6 +33,7 @@ from .persona import build_unverified_prompt
 from .services import Services
 from .tools.base import Risk, ToolRegistry
 from .users import User
+from .wake import WakeProtocolError, collect_wake_speech, read_wake_hello, skip_frames
 
 log = logging.getLogger("eden.voice")
 MAX_AUDIO_FRAME = 64 * 1024
@@ -44,12 +44,6 @@ BYTES_PER_SECOND = 32000
 
 class VoiceError(Exception):
     pass
-
-
-def rms(pcm: bytes) -> float:
-    a = array("h")
-    a.frombytes(pcm[: len(pcm) // 2 * 2])
-    return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
 
 
 def build_setup(model: str, voice: str, system: str, tools: list[dict], thinking_level: str = "LOW") -> dict:
@@ -116,8 +110,58 @@ async def _collect_speech(ws: WebSocket, need_seconds: float, timeout_s: float):
     return frames, bytes(speech)
 
 
+async def _wake_check(ws: WebSocket, user: User, services: Services, speaker, actor: str, device: str):
+    """The voice check for a wake-word session. It uses the audio the wake client sends, which starts with the wake
+    phrase itself, so there is no wait for a fresh 3 seconds of speech.
+
+    Returns (verified, frames_to_replay, recheck_later), or None when the session must end now (the client left,
+    not enough speech, or the voice was refused and WAKE_MISMATCH=ignore).
+
+    Privilege: the device token is what lets this session exist at all. The voiceprint can only lower what the
+    session gets. No enrolled voiceprint, or no match, or no speaker service: the session is the unverified one
+    (time and weather only), never the person's own."""
+    s = services.settings
+    try:
+        preroll_n = await read_wake_hello(ws.receive)
+    except WakeProtocolError as e:
+        raise VoiceError(str(e)) from None
+    if preroll_n is None:
+        return None
+    on = speaker is not None and speaker.enabled
+    if not (on and speaker.is_enrolled(user.id)):
+        if not await skip_frames(ws.receive, preroll_n):
+            return None
+        status = "not_enrolled" if on else "disabled"
+        services.audit.append(actor, "voice.speaker_check", {"status": status, "wake": True, "device": device})
+        await ws.send_json({"type": "speaker", "status": status})
+        await ws.send_json({"type": "notice", "text": "Your voice is not enrolled, so I can only do time and weather here. "
+                            "Enrol it in the Voice ID tab."})
+        return None if s.wake_mismatch == "ignore" else (False, [], False)
+    t0 = time.monotonic()
+    try:
+        got = await collect_wake_speech(ws.receive, preroll_n, need_s=s.wake_check_seconds, min_s=s.wake_min_seconds,
+                                        grace_s=s.wake_grace_seconds, timeout_s=s.wake_verify_timeout)
+    except asyncio.TimeoutError:
+        await ws.send_json({"type": "notice", "text": "I heard the wake word but not enough speech to check your voice."})
+        return None
+    if got is None:
+        return None
+    check = await speaker.verify(user, got.speech)
+    ms = int((time.monotonic() - t0) * 1000)
+    verified = check.status == "match"
+    services.audit.append(actor, "voice.speaker_check", {"status": check.status, "score": check.score, "wake": True,
+                                                         "device": device, "speech_s": round(got.seconds, 2), "ms": ms})
+    await ws.send_json({"type": "speaker", "status": check.status, "score": check.score, "threshold": check.threshold,
+                        "seconds": round(got.seconds, 2), "ms": ms})
+    if not verified and s.wake_mismatch == "ignore":
+        await ws.send_json({"type": "notice", "text": "Voice not recognised."})
+        return None
+    return verified, got.live_frames, verified
+
+
 async def run_voice_session(ws: WebSocket, user: User, services: Services, registry: ToolRegistry,
-                            gateway: PolicyGateway, agent: ChatAgent, speaker=None) -> None:
+                            gateway: PolicyGateway, agent: ChatAgent, speaker=None, *,
+                            wake: bool = False, device_name: str = "") -> None:
     s = services.settings
     if not s.gemini_api_key:
         raise VoiceError("Voice needs a Gemini API key.")
@@ -127,7 +171,12 @@ async def run_voice_session(ws: WebSocket, user: User, services: Services, regis
     # ---- 1-2. local speaker check, BEFORE Gemini sees anything --------------------------------
     verified, buffered = True, []
     do_recheck = False
-    if speaker is not None and speaker.enabled:
+    if wake:
+        res = await _wake_check(ws, user, services, speaker, actor, device_name)
+        if res is None:
+            return
+        verified, buffered, do_recheck = res
+    elif speaker is not None and speaker.enabled:
         if speaker.is_enrolled(user.id):
             try:
                 got = await _collect_speech(ws, s.speaker_check_seconds, VERIFY_TIMEOUT_S)
@@ -191,7 +240,11 @@ async def run_voice_session(ws: WebSocket, user: User, services: Services, regis
         window, since = bytearray(), 0.0
         keep = int(s.speaker_check_seconds * 2 * BYTES_PER_SECOND)
         while True:
-            msg = await ws.receive()
+            try:
+                msg = await (ws.receive() if not wake else asyncio.wait_for(ws.receive(), s.wake_idle_seconds))
+            except asyncio.TimeoutError:
+                await ws.send_json({"type": "notice", "text": "No audio from the wake device, so I ended the session."})
+                return
             if msg["type"] == "websocket.disconnect":
                 return
             if msg.get("bytes"):
@@ -286,7 +339,8 @@ async def run_voice_session(ws: WebSocket, user: User, services: Services, regis
 
     try:
         await up.send(json.dumps(build_setup(s.gemini_live_model, s.gemini_voice, system, tools)))
-        services.audit.append(actor, "voice.start", {"model": s.gemini_live_model, "tools": len(tools), "verified": verified})
+        services.audit.append(actor, "voice.start", {"model": s.gemini_live_model, "tools": len(tools), "verified": verified,
+                                                   "wake": wake, "device": device_name})
         tasks = [asyncio.create_task(c()) for c in (client_to_up, up_to_client, deadline, terminate.wait)]
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in pending:

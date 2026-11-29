@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 
 from .db import Database
@@ -18,11 +19,13 @@ from .db import Database
 MAX_MESSAGE_CHARS = 4000
 MAX_FACT_CHARS = 500
 MAX_FACTS_PER_USER = 1000
+MAX_UNTRUSTED_FACTS = 100   # facts saved after web content was read; capped so an injected page cannot fill the quota
 MAX_SUMMARY_CHARS = 1200
 
 CATEGORIES = ("general", "preference", "person", "project", "habit", "experience", "goal", "music", "personality")
 
-_WORD = re.compile(r"[a-z0-9]+")
+# Unicode letters and digits plus combining marks, so Hausa (ɗ ƙ), Yoruba (ọ ẹ̀), Arabic and Chinese text survive.
+_WORD = re.compile(r"[\w\u0300-\u036f]+")
 _STOP = frozenset(
     "the and for are but not you your yours with that this have has had was were been will would could should "
     "can its his her their them they then than from into about what when where which who whom how why just "
@@ -32,8 +35,8 @@ _STOP = frozenset(
 def tokens(text: str) -> set[str]:
     """Lower-case content words with a crude plural/-ing strip, so 'listening' matches 'listen'."""
     out = set()
-    for w in _WORD.findall(text.lower().replace("'", "")):
-        if len(w) < 3 or w in _STOP:
+    for w in _WORD.findall(_fold(text).replace("'", "")):
+        if (len(w) < 3 and w.isascii()) or w in _STOP:
             continue
         for suf in ("ing", "s"):
             if w.endswith(suf) and not w.endswith("ss") and len(w) - len(suf) >= 3:
@@ -43,8 +46,12 @@ def tokens(text: str) -> set[str]:
     return out
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).lower()
+
+
 def _norm(text: str) -> str:
-    return " ".join(_WORD.findall(text.lower()))
+    return " ".join(_WORD.findall(_fold(text)))
 
 
 @dataclass
@@ -95,10 +102,13 @@ class MemoryStore:
                              (user_id,)).fetchall()
             norm = _norm(text)
             for r in rows:
-                if bool(r["trusted"]) == trusted and _norm(r["text"]) == norm:
+                # An empty normal form (text with no letters or digits) never counts as a duplicate.
+                if norm and bool(r["trusted"]) == trusted and _norm(r["text"]) == norm:
                     return r["id"]
             if len(rows) >= MAX_FACTS_PER_USER:
                 raise ValueError("Fact limit reached. Delete some facts first.")
+            if not trusted and sum(1 for r in rows if not r["trusted"]) >= MAX_UNTRUSTED_FACTS:
+                raise ValueError("Too many unverified facts. Delete some in the Memory tab.")
             cur = c.execute("INSERT INTO facts (user_id, text, source, trusted, created_at, category, updated_at) "
                             "VALUES (?,?,?,?,?,?,?)", (user_id, text, source, int(trusted), now, category, now))
             new_id = cur.lastrowid
@@ -148,12 +158,17 @@ class MemoryStore:
         return [f for _, f in scored[:limit]]
 
     def delete_fact(self, user_id: int, fact_id: int) -> bool:
-        """Delete a fact AND the older facts it replaced, so deleting never leaves hidden residue behind."""
+        """Delete a fact AND every older fact it replaced, however long the chain (A replaced by B replaced by C),
+        so deleting never leaves hidden residue behind."""
         with self.db.tx() as c:
-            ok = c.execute("DELETE FROM facts WHERE id=? AND user_id=?", (fact_id, user_id)).rowcount > 0
-            if ok:
-                c.execute("DELETE FROM facts WHERE superseded_by=? AND user_id=?", (fact_id, user_id))
-            return ok
+            if not c.execute("SELECT 1 FROM facts WHERE id=? AND user_id=?", (fact_id, user_id)).fetchone():
+                return False
+            c.execute("WITH RECURSIVE chain(id) AS ("
+                      " SELECT id FROM facts WHERE id=? AND user_id=?"
+                      " UNION SELECT f.id FROM facts f JOIN chain ON f.superseded_by = chain.id WHERE f.user_id=?)"
+                      "DELETE FROM facts WHERE id IN (SELECT id FROM chain) AND user_id=?",
+                      (fact_id, user_id, user_id, user_id))
+            return True
 
     def delete_all_facts(self, user_id: int) -> int:
         """Erase every fact (including hidden replaced ones) and every conversation summary."""

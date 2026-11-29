@@ -42,6 +42,12 @@ Runs in its own container (`speaker`) with **no internet at runtime**. It uses o
 
 Good to know: the check can only **reduce** what a voice session can do, never increase it, so a wrong answer cannot give anyone extra access. It is not a lock: voices can be recorded or imitated, and the model was not tested on a large set of English voices. Your recordings are never saved, only an encrypted voiceprint, which you can delete in the same tab. To turn the feature off, delete the `SPEAKER_URL` line in `compose.yaml`. Your NVIDIA card is not needed for this (it runs on the CPU); keep it for a future local AI model.
 
+## Wake word (hands-free voice)
+
+A small program on the PC with the microphone listens for a wake word, with no button to click. Nothing leaves the PC until the wake word is heard. Then it opens a voice session, and **the wake phrase itself is used for the Voice ID check**, so you do not wait for a fresh few seconds of speech. Setup (about 10 minutes): `wake/README.md`.
+
+In short: set `WAKE_SAMPLES=3` in `.env`, restart, **re-enrol in the Voice ID tab** (it now also asks you to say the wake phrase), make a device token with `docker compose run --rm eden python -m eden.cli create-device --user YOU --name desk-pc`, and run the program on Windows. A voice that does not match, or a person who has not enrolled, only gets time and weather.
+
 ## Spotify
 
 1. Create a free app at developer.spotify.com. Add the redirect URI `http://127.0.0.1:8080/api/spotify/callback`.
@@ -113,5 +119,6 @@ It tests, one by one: your Gemini key, whether your key can use the configured m
 - Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
 - Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
+- The wake word program signs in with a device token (shown once, stored only as a hash). It can open voice sessions for one person and nothing else. Revoke it any time with `python -m eden.cli revoke-device --name NAME`. A wake session only gets your memory and tools if the voice check passes. Without enrolment, or on a mismatch, it is the time-and-weather session.
 - API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.
 - See `docs/BUILD_BRIEF.md` for exactly what is and is not verified, and the next tasks.

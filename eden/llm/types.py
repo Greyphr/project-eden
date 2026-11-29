@@ -35,9 +35,10 @@ class Completion:
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, retryable: bool = False):
+    def __init__(self, message: str, retryable: bool = False, cooldown: bool = True):
         super().__init__(message)
         self.retryable = retryable
+        self.cooldown = cooldown   # False: this one request failed (for example a blocked prompt), the provider itself is fine
 
 
 class Provider(Protocol):

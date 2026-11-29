@@ -65,7 +65,7 @@ class GeminiProvider:
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:
-            raise ProviderError("Gemini returned no candidates (blocked or empty).")
+            raise ProviderError("Gemini returned no candidates (blocked or empty).", cooldown=False)
         parts = (cands[0].get("content") or {}).get("parts") or []
         text = "".join(p["text"] for p in parts if "text" in p and not p.get("thought"))
         calls = [ToolCall(id=fc.get("id") or uuid.uuid4().hex[:12], name=fc["name"], args=fc.get("args") or {})

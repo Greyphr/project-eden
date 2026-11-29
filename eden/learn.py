@@ -82,6 +82,7 @@ class Learner:
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[int, asyncio.Lock] = {}
         self._gate = asyncio.Semaphore(2)   # never more than two background model calls at once
+        self._rejected_upto: dict[int, int] = {}   # user id -> last message id of a batch whose summary was refused
 
     # ---------------------------------------------------------------- entry points
     def schedule(self, user: User, text: str, channel: str = "text") -> None:
@@ -150,6 +151,9 @@ class Learner:
         msgs = mem.messages_after(user.id, after, role="user", limit=60)
         if len(msgs) < self.summary_every:
             return False
+        refused = self._rejected_upto.get(user.id, 0)
+        if refused and sum(1 for m in msgs if m["id"] > refused) < self.summary_every:
+            return False   # that batch was refused already; wait for a fresh batch instead of paying for the same call again
         # Only the person's own messages go in, so replies that mention web content cannot become memory.
         body = "\n".join(f"- {m['content'][:300]}" for m in msgs)
         try:
@@ -158,7 +162,9 @@ class Learner:
             return False
         note = (comp.text or "").strip()
         if len(note) < 10 or not safe_to_store(note):
+            self._rejected_upto[user.id] = msgs[-1]["id"]
             return False
+        self._rejected_upto.pop(user.id, None)
         mem.add_summary(user.id, note, msgs[0]["id"], msgs[-1]["id"])
         return True
 

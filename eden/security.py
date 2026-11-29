@@ -61,9 +61,19 @@ class RateLimiter:
 
     def __init__(self):
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._calls, self._max_window = 0, 0.0
+
+    def _sweep(self, now: float) -> None:
+        """Forget keys whose every hit has expired (login keys come from attacker-chosen names)."""
+        for k in [k for k, h in self._hits.items() if not h or h[-1] <= now - self._max_window]:
+            del self._hits[k]
 
     def allow(self, key: str, limit: int, window_s: float, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
+        self._max_window = max(self._max_window, window_s)
+        self._calls += 1
+        if self._calls % 500 == 0:
+            self._sweep(now)
         hits = self._hits[key]
         while hits and hits[0] <= now - window_s:
             hits.popleft()

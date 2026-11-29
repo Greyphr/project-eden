@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# Linux direct-audio image. Docker Desktop on Windows cannot pass a microphone into a container;
+# use wake/eden_wake.py on the Windows host instead (see wake/README.md).
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MODEL_DIR=/models WAKE_MODEL=/models/hey_jarvis.onnx \
+    PIP_DEFAULT_TIMEOUT=15 PIP_RETRIES=50
+# PortAudio is the system library sounddevice uses to reach /dev/snd.
+RUN apt-get update && apt-get install -y --no-install-recommends libportaudio2 \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin wake \
+    && (getent group audio >/dev/null || groupadd --gid 29 audio)
+WORKDIR /app
+COPY requirements-audio.txt .
+COPY wheelhouse/ /wheels/
+# A local wheelhouse avoids slow/flaky downloads; pip still falls back to the index for a clean checkout.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    if ls /wheels/*.whl >/dev/null 2>&1; then \
+      pip install --no-index --find-links /wheels --timeout 15 --retries 50 -r requirements-audio.txt; \
+    else \
+      pip install --find-links /wheels --timeout 15 --retries 50 -r requirements-audio.txt; \
+    fi
+# openWakeWord's Linux metadata pulls tflite-runtime (no Python 3.12 wheel). We use ONNX only,
+# so install the package without that unused dependency; every module it imports is pinned above.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    if ls /wheels/*.whl >/dev/null 2>&1; then \
+      pip install --no-index --find-links /wheels --timeout 15 --retries 50 --no-deps openwakeword==0.6.0; \
+    else \
+      pip install --find-links /wheels --timeout 15 --retries 50 --no-deps openwakeword==0.6.0; \
+    fi
+# Download and checksum the models NOW, at build time. The running container has no internet.
+COPY models.lock.json fetch_models.py ./
+RUN python fetch_models.py /models && chmod -R a+rX /models
+COPY wake_core.py eden_wake.py linux_audio.py ./
+USER 10001
+CMD ["python", "linux_audio.py"]

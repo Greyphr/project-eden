@@ -58,7 +58,10 @@ class LLMRouter:
             for attempt in (1, 2):
                 try:
                     c = await p.complete(system, msgs, tools)
-                except ProviderError as e:
+                except Exception as e:
+                    # CancelledError is a BaseException, so a caller cancelling this task still propagates.
+                    if not isinstance(e, ProviderError):
+                        e = ProviderError(f"{p.name}: unexpected {type(e).__name__}", retryable=False)
                     self._stats[p.name]["fail"] += 1
                     self._stats[p.name]["last_error"] = str(e)
                     log.warning("provider %s failed: %s", p.name, e)

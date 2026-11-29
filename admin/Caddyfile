@@ -4,7 +4,11 @@
 }
 
 :8080 {
-	encode gzip
+	# SSE must arrive uncompressed and unbufferred; gzip here would hold events until the buffer filled.
+	@not_voice_stream {
+		not path /api/voice/stream
+	}
+	encode @not_voice_stream gzip
 
 	header {
 		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:8080 wss://127.0.0.1:8080; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -16,6 +20,11 @@
 	}
 
 	# The API and the voice socket live in the eden container, which is not published to the host.
+	handle /api/voice/stream {
+		reverse_proxy eden:8000 {
+			flush_interval -1
+		}
+	}
 	handle /api/* {
 		# Voice enrolment clips are at most 16 s of 16 kHz PCM16 (~512 KB).
 		request_body {

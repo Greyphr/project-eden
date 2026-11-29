@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 *.sqlite3*
 .venv/
+wake/wheelhouse/*.whl

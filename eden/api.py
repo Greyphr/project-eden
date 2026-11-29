@@ -2,13 +2,15 @@
 
 Browsers only ever talk to the Caddy container, which proxies /api and /ws to this app. This app is not
 published to the host."""
+import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent import ChatAgent
@@ -17,6 +19,7 @@ from .config import Settings
 from .db import Database
 from .devices import DeviceStore
 from .egress import EgressClient
+from .events import EventBus
 from .gateway import PolicyGateway
 from .llm.gemini import GeminiProvider
 from .llm.openai_compat import make_groq, make_openrouter
@@ -31,9 +34,12 @@ from .tools import builtin, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
+from .voice_events import configure as configure_voice_events
+from .wake_hub import WakeHub
 
 log = logging.getLogger("eden.api")
 COOKIE = "eden_session"
+SSE_HEARTBEAT_S = 15
 
 
 def configure_logging() -> None:
@@ -70,10 +76,12 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
 
     db = Database(settings.db_path)
     http = EgressClient(settings.allowed_hosts, transport=transport)
+    events = EventBus(db, retention_days=settings.voice_log_days)
     services = Services(
         settings=settings, db=db,
         users=UserStore(db, settings.session_hours, settings.max_failed_logins, settings.lockout_minutes),
-        memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http)
+        memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http, events=events)
+    configure_voice_events(events)
     services.spotify = spotify.SpotifyService(services)
     services.web = webtools.WebService(services)
     if speaker_client is None and settings.speaker_url:
@@ -99,13 +107,18 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
 
     @asynccontextmanager
     async def lifespan(_app):
-        yield
-        await http.aclose()
-        if speaker_client is not None:
-            await speaker_client.aclose()
+        events.start()
+        try:
+            yield
+        finally:
+            events.stop()
+            await http.aclose()
+            if speaker_client is not None:
+                await speaker_client.aclose()
 
     app = FastAPI(title="Eden", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.services, app.state.agent, app.state.router, app.state.gateway = services, agent, router, gateway
+    app.state.events = events
 
     # ------------------------------------------------------------ guards
     @app.middleware("http")
@@ -124,6 +137,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     def client_ip(request: Request) -> str:
         fwd = request.headers.get("x-forwarded-for", "")
         return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+
+    def websocket_client_ip(ws: WebSocket) -> str:
+        # Caddy is the only peer WebSockets see, so use the first forwarded address like client_ip() does.
+        fwd = ws.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() or (ws.client.host if ws.client else "?")
 
     def session_of(request: Request) -> tuple[User, str]:
         res = services.users.get_session(request.cookies.get(COOKIE))
@@ -185,7 +203,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
                             "needs_reconnect": sp.needs_reconnect(user.id)},
                 "web": services.web.usage(),
-                "voice": bool(settings.gemini_api_key)}
+                "voice": bool(settings.gemini_api_key),
+                "wake_available": settings.wake_available}
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")
@@ -360,6 +379,51 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(400, "Passphrase incorrect.")
         return {"ok": True}
 
+    # ------------------------------------------------------------ voice events (admin panel feed)
+    def visible_event(event: dict, viewer: User) -> bool:
+        """Owners see every session, including wake-device ones; everyone else only sees their own."""
+        return viewer.role == "owner" or event.get("user_id") == viewer.id
+
+    def sse_packet(event: dict) -> str:
+        data = json.dumps(event, separators=(",", ":"), ensure_ascii=True)
+        return f"id: {event['id']}\nevent: {event['kind']}\ndata: {data}\n\n"
+
+    @app.get("/api/voice/events")
+    async def voice_events(user: Authed, since: int = 0, limit: int = 100):
+        rows = services.events.history(since, min(max(limit, 1), 200),
+                                       user_id=None if user.role == "owner" else user.id)
+        return {"events": rows}
+
+    @app.get("/api/voice/stream")
+    async def voice_stream(request: Request, user: Authed):
+        raw_since = request.headers.get("last-event-id") or request.query_params.get("since", "0")
+        try:
+            since = max(0, int(raw_since))
+        except (TypeError, ValueError):
+            since = 0
+
+        async def packets():
+            queue, backlog = await services.events.subscribe(since)
+            try:
+                for event in backlog:
+                    if visible_event(event, user):
+                        yield sse_packet(event)
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=SSE_HEARTBEAT_S)
+                    except asyncio.TimeoutError:
+                        yield ": heartbeat\n\n"
+                        continue
+                    if visible_event(event, user):
+                        yield sse_packet(event)
+            finally:
+                services.events.unsubscribe(queue)
+
+        return StreamingResponse(packets(), media_type="text/event-stream", headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        })
+
     # ------------------------------------------------------------ voice
     @app.websocket("/ws/voice")
     async def voice(ws: WebSocket):
@@ -389,6 +453,59 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             except Exception:
                 pass
 
+    @app.websocket("/ws/wake-live")
+    async def wake_live(ws: WebSocket):
+        """Panel tab as microphone/speaker for always-listening sessions. The voice slot is reserved only on a wake."""
+        if ws.headers.get("origin") != settings.public_origin:
+            await ws.close(code=4403)
+            return
+        ip = websocket_client_ip(ws)
+        if not limiter.allow(f"wake-auth:{ip}", 20, 60):
+            await ws.close(code=4429)
+            return
+        res = services.users.get_session(ws.cookies.get(COOKIE))
+        if not res:
+            await ws.close(code=4401)
+            return
+        user = res[0]
+        if user.role not in ("owner", "family"):
+            await ws.close(code=4401)
+            return
+        token = settings.wake_token()
+        if not settings.wake_available or not token:
+            await ws.close(code=4404)
+            return
+        await ws.accept()
+        reserved = False
+
+        def try_reserve() -> bool:
+            nonlocal reserved
+            if user.id in active_voice:
+                return False
+            active_voice.add(user.id)   # atomic in the event loop, so two wakes cannot both get in
+            reserved = True
+            return True
+
+        def release() -> None:
+            nonlocal reserved
+            if reserved:
+                active_voice.discard(user.id)
+                reserved = False
+
+        hub = WakeHub(browser=ws, user=user, services=services, registry=registry, gateway=gateway,
+                      agent=agent, speaker=services.speaker, token=token,
+                      url=settings.wake_service_url, try_reserve=try_reserve, release=release)
+        try:
+            await hub.run()
+        except Exception as exc:
+            log.warning("wake-live session error: %s", type(exc).__name__)
+        finally:
+            release()
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
     @app.websocket("/ws/wake")
     async def wake(ws: WebSocket):
         """Voice sessions for the wake-word program on this PC. It signs in with a device token (Authorization: Bearer),
@@ -396,7 +513,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if ws.headers.get("origin") is not None:
             await ws.close(code=4403)
             return
-        ip = ws.client.host if ws.client else "?"
+        ip = websocket_client_ip(ws)
         if not limiter.allow(f"wake-auth:{ip}", 20, 60):
             await ws.close(code=4429)
             return
@@ -421,7 +538,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         try:
             await ws.accept()
             await run_voice_session(ws, user, services, registry, gateway, agent, services.speaker,
-                                    wake=True, device_name=device.name)
+                                    wake=True, device_name=device.name, source="wake-device")
         except VoiceError as e:
             await ws.send_json({"type": "error", "text": str(e)})
         except Exception as e:

@@ -29,12 +29,37 @@ services:
       OPENROUTER_API_KEY_FILE: /run/secrets/openrouter_api_key
       MASTER_KEY_FILE: /run/secrets/master_key
       SPEAKER_URL: http://speaker:9000   # the local speech + voiceprint container (remove this line to turn Voice ID off)
-    secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key]
+      WAKE_SERVICE_URL: http://wake:9100  # local wake-word detection; empty in Settings = feature off
+      WAKE_TOKEN_FILE: /run/secrets/wake_internal_token
+    secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key, wake_internal_token]
     volumes:
       - eden_data:/data
     networks: [back_net, egress_net, voice_net]   # no published ports; only the panel container can reach it
+    depends_on:
+      wake:
+        condition: service_started            # Eden boots even if detection never becomes healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  wake:                       # LOCAL wake-word detection. No internet, no microphone, no audio stored.
+    <<: *hardened
+    build:
+      context: ./wake
+      dockerfile: Dockerfile
+    mem_limit: 512m
+    cpus: 1.0
+    # To use your own model, add a read-only volume and set WAKE_MODEL=/models/custom.onnx:
+    #   volumes:
+    #     - ./my_models/hey_eden.onnx:/models/custom.onnx:ro
+    environment:
+      WAKE_TOKEN_FILE: /run/secrets/wake_internal_token
+    secrets: [wake_internal_token]
+    networks: [voice_net]     # internal only: no egress, no published port
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/health', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -74,7 +99,7 @@ networks:
   back_net:
     internal: true            # eden <-> panel only, no internet
   voice_net:
-    internal: true            # eden <-> speaker only, no internet
+    internal: true            # eden <-> speaker/wake only, no internet
   egress_net: {}              # only eden joins this to reach Gemini / Groq / OpenRouter / OpenAI / Spotify (allowlisted in code)
   front_net: {}               # lets the panel publish its one port
 
@@ -89,6 +114,8 @@ secrets:
     file: ./secrets/openrouter_api_key
   master_key:
     file: ./secrets/master_key
+  wake_internal_token:
+    file: ./secrets/wake_internal_token
 
 volumes:
   eden_data:

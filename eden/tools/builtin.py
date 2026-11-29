@@ -5,9 +5,10 @@ from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import httpx
 from pydantic import Field
 
-from .base import Risk, ToolArgs, ToolContext, ToolRegistry, ToolSpec
+from .base import Risk, ToolArgs, ToolContext, ToolError, ToolRegistry, ToolSpec
 
 ALL = frozenset({"owner", "family", "guest"})
 HOUSEHOLD = frozenset({"owner", "family"})
@@ -34,6 +35,11 @@ class ForgetArgs(ToolArgs):
     fact_id: int = Field(ge=1, description="Id of the fact to forget.")
 
 
+class WeatherArgs(ToolArgs):
+    place: str | None = Field(None, max_length=80,
+                              description="A place name such as Lagos; leave empty for home.")
+
+
 async def get_time(ctx: ToolContext, args: NoArgs) -> dict:
     now = datetime.now(ZoneInfo(ctx.services.settings.timezone))
     return {"iso": now.isoformat(timespec="seconds"), "weekday": now.strftime("%A"), "timezone": ctx.services.settings.timezone}
@@ -44,17 +50,41 @@ WEATHER_CODES = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast
                  81: "rain showers", 82: "violent showers", 95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
 
 
-async def get_weather(ctx: ToolContext, args: NoArgs) -> dict:
+def weather_enabled(services) -> bool:
+    s = services.settings
+    return s.home_lat is not None and s.home_lon is not None
+
+
+async def _weather_get(ctx: ToolContext, url: str, params: dict) -> httpx.Response:
+    """One quick try, then one retry; a second timeout reaches the gateway as a service timeout."""
+    try:
+        return await ctx.services.http.get(url, params=params, timeout=8.0)
+    except httpx.TimeoutException:
+        return await ctx.services.http.get(url, params=params, timeout=8.0)
+
+
+async def get_weather(ctx: ToolContext, args: WeatherArgs) -> dict:
     s = ctx.services.settings
     if s.home_lat is None or s.home_lon is None:
-        return {"error": "Home location is not set. Set HOME_LAT and HOME_LON in .env."}
-    r = await ctx.services.http.get(
-        "https://api.open-meteo.com/v1/forecast",
-        params={"latitude": s.home_lat, "longitude": s.home_lon, "timezone": "auto",
-                "current": "temperature_2m,weather_code,wind_speed_10m,precipitation"})
-    r.raise_for_status()
+        raise ToolError("Home location is not set. Add HOME_LAT and HOME_LON to .env.")
+    lat, lon = s.home_lat, s.home_lon
+    if args.place:
+        geo = await _weather_get(ctx, "https://geocoding-api.open-meteo.com/v1/search",
+                                 {"name": args.place, "count": 1})
+        if geo.status_code != 200:
+            raise ToolError(f"The place lookup returned HTTP {geo.status_code}.")
+        hits = geo.json().get("results") or []
+        if not hits:
+            raise ToolError("I could not find that place.")
+        lat, lon = hits[0]["latitude"], hits[0]["longitude"]
+    r = await _weather_get(ctx, "https://api.open-meteo.com/v1/forecast",
+                           {"latitude": lat, "longitude": lon, "timezone": "auto",
+                            "current": "temperature_2m,weather_code,wind_speed_10m,precipitation"})
+    if r.status_code != 200:
+        raise ToolError(f"The weather service returned HTTP {r.status_code}.")
     cur = r.json()["current"]
-    return {"temperature_c": cur["temperature_2m"], "conditions": WEATHER_CODES.get(cur["weather_code"], "unknown"),
+    return {"time": cur["time"], "temperature_c": cur["temperature_2m"],
+            "conditions": WEATHER_CODES.get(cur["weather_code"], "unknown"),
             "wind_kmh": cur["wind_speed_10m"], "precipitation_mm": cur["precipitation"]}
 
 
@@ -90,7 +120,8 @@ async def forget_all_facts(ctx: ToolContext, args: NoArgs) -> dict:
 
 def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("get_time", "Get the current local date and time.", NoArgs, Risk.LOW, ANYONE, get_time))
-    reg.register(ToolSpec("get_weather", "Get the current weather at home.", NoArgs, Risk.LOW, ANYONE, get_weather))
+    reg.register(ToolSpec("get_weather", "Get the current weather at home or at a named place.", WeatherArgs,
+                          Risk.LOW, ANYONE, get_weather, enabled=weather_enabled))
     reg.register(ToolSpec("remember_fact", "Save a fact about the person you are talking to so you remember it later. "
                           "Only when they ask you to remember something.", RememberArgs, Risk.LOW, ALL, remember_fact))
     reg.register(ToolSpec("recall", "Search your memory of the person you are talking to (facts and notes from earlier conversations). "

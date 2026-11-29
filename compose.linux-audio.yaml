@@ -1,0 +1,32 @@
+# Linux only. Use with: docker compose -f compose.yaml -f compose.linux-audio.yaml up -d wake-audio
+# Docker Desktop on Windows cannot pass a microphone into a container; run wake/eden_wake.py on the Windows host instead.
+services:
+  wake-audio:                 # microphone/speaker on the Linux host; local detection, then /ws/wake to eden
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 200
+    restart: unless-stopped
+    tmpfs:
+      - /tmp
+    build:
+      context: ./wake
+      dockerfile: Dockerfile.audio
+    mem_limit: 512m
+    cpus: 1.0
+    devices: ["/dev/snd:/dev/snd"]
+    group_add: ["audio"]      # change to the host's numeric audio GID if /dev/snd is owned by a different group
+    environment:
+      WAKE_URL: ws://eden:8000/ws/wake
+      WAKE_DEVICE_TOKEN_FILE: /run/secrets/wake_device_token
+    secrets: [wake_device_token]
+    networks: [voice_net]     # reaches eden, has no internet and publishes no port
+    depends_on:
+      eden:
+        condition: service_started
+
+secrets:
+  wake_device_token:
+    file: ./secrets/wake_device_token

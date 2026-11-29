@@ -36,11 +36,16 @@ class ChatAgent:
         facts = self.s.memory.relevant_facts(user.id, query, limit=40)
         summaries = self.s.memory.list_summaries(user.id, limit=3)
         return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries,
-                                   spotify_connected=self._spotify_ready(user), web_enabled=self._web_ready(user))
+                                   spotify_connected=self._spotify_ready(user), web_enabled=self._web_ready(user),
+                                   weather_enabled=self._weather_ready())
 
     def _web_ready(self, user: User) -> bool:
         web = getattr(self.s, "web", None)
         return bool(web and user.role in ("owner", "family") and (web.configured or web.fetch_enabled))
+
+    def _weather_ready(self) -> bool:
+        s = self.s.settings
+        return s.home_lat is not None and s.home_lon is not None
 
     def _spotify_ready(self, user: User) -> bool:
         sp = getattr(self.s, "spotify", None)
@@ -61,7 +66,7 @@ class ChatAgent:
         messages = [Message(role=m["role"], text=m["content"]) for m in history]
         system = self.system_prompt(user, channel, text)
         max_risk = Risk.DESTRUCTIVE if channel == "text" else Risk.LOW
-        tools = self.registry.declarations(user.role, max_risk=max_risk)
+        tools = self.registry.declarations(user.role, max_risk=max_risk, services=self.s)
 
         tainted, approvals, used, provider, reply, detail = False, [], [], "none", "", ""
         images: list = []   # pictures found by web_images this turn, shown by the panel

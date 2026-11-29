@@ -16,6 +16,12 @@ def auth(token):
     return {"authorization": f"Bearer {token}"}
 
 
+def client_logs(s):
+    with s.db.connect() as c:
+        return [(r["kind"], json.loads(r["data"])) for r in c.execute(
+            "SELECT kind, data FROM voice_events WHERE kind='client.log' ORDER BY id")]
+
+
 def send_wake(ws, voice_id, preroll=25, seconds=3.0):
     """What the wake program sends: a hello, then 20 ms frames (the first `preroll` of them are the audio before the wake word)."""
     ws.send_json({"type": "wake", "preroll_frames": preroll})
@@ -35,6 +41,45 @@ def enrolled(env):
     c, s, gem, fake, token = env
     asyncio.run(enrol_owner(s, fake))
     return c, s, gem, fake, token
+
+
+def test_client_logs_are_published_with_the_device_name_and_rate_limited(env):
+    c, s, gem, fake, token = env
+    with c.websocket_connect("/ws/wake", headers=auth(token)) as ws:
+        ws.send_json({"type": "wake", "preroll_frames": 2})
+        for i in range(25):
+            ws.send_json({"type": "log", "text": f"line {i}"})
+        ws.send_json({"type": "log", "text": "x" * 301})            # oversized: ignored, not an error
+        for _ in range(2):
+            ws.send_bytes(b"\x00\x00" * (FRAME // 2))
+        seen = drain(ws, lambda j: j["type"] == "ready")
+    assert seen[-1] == {"type": "ready", "verified": False}          # the audio loop kept working
+    logs = [data for _, data in client_logs(s)]
+    assert len(logs) == 20                                           # 20 per minute per device
+    assert all(data["device"] == "desk-pc" and data["source"] == "wake-device" for data in logs)
+    assert [data["text"] for data in logs] == [f"line {i}" for i in range(20)]
+
+
+def test_a_log_before_the_hello_is_published_and_does_not_break_the_handshake(env):
+    c, s, gem, fake, token = env
+    with c.websocket_connect("/ws/wake", headers=auth(token)) as ws:
+        ws.send_json({"type": "log", "text": "client starting"})
+        ws.send_json({"type": "wake", "preroll_frames": 5})
+        for _ in range(5):
+            ws.send_bytes(b"\x00\x00" * (FRAME // 2))
+        assert drain(ws, lambda j: j["type"] == "ready")[-1]["type"] == "ready"
+        ws.send_json({"type": "stop"})
+    assert any(data.get("text") == "client starting" for _, data in client_logs(s))
+
+
+def test_a_log_after_ready_is_accepted_without_stopping_the_session(env):
+    c, s, gem, fake, token = env
+    with c.websocket_connect("/ws/wake", headers=auth(token)) as ws:
+        send_wake(ws, 1, preroll=5, seconds=1.0)
+        assert drain(ws, lambda j: j["type"] == "ready")[-1]["type"] == "ready"
+        ws.send_json({"type": "log", "text": "after ready"})
+        ws.send_json({"type": "stop"})
+    assert any(data.get("text") == "after ready" for _, data in client_logs(s))
 
 
 def test_matching_voice_gets_the_full_session_and_the_preroll_is_not_replayed(enrolled):
@@ -63,7 +108,7 @@ def test_another_voice_gets_the_unverified_session(enrolled):
     assert seen[-1] == {"type": "ready", "verified": False}
     prompt = setup_msg(gem)["systemInstruction"]["parts"][0]["text"]
     assert "jollof" not in prompt
-    assert {d["name"] for d in setup_msg(gem)["tools"][0]["functionDeclarations"]} == {"get_time", "get_weather"}
+    assert {d["name"] for d in setup_msg(gem)["tools"][0]["functionDeclarations"]} == {"get_time"}  # no home coordinates set
 
 
 def test_mismatch_can_be_set_to_ignore_and_then_gemini_is_never_opened(tmp_path):

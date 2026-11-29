@@ -2,6 +2,7 @@
 import asyncio
 import json
 from array import array
+from pathlib import Path
 
 import pytest
 
@@ -226,3 +227,42 @@ async def test_a_closed_microphone_ends_the_session():
     ws, mic = FakeWS(), asyncio.Queue()
     mic.put_nowait(None)
     assert await asyncio.wait_for(session(ws, mic).run(), 2) == "microphone closed"
+
+
+async def test_log_forwarder_caps_lines_and_limits_them_per_minute():
+    ws, local, clock = FakeWS(), [], Clock()
+    forwarder = w.LogForwarder(ws, log=local.append, clock=clock)
+    forwarder("x" * 400)
+    for i in range(25):
+        forwarder(f"line {i}")
+    await asyncio.sleep(0)                            # let the scheduled sends run
+    assert len(ws.sent) == w.LOG_MAX_PER_MINUTE
+    assert json.loads(ws.sent[0]) == {"type": "log", "text": "x" * w.LOG_MAX_CHARS}
+    assert local[0] == "x" * 400                      # the full line is still printed locally
+
+    clock.t = w.LOG_WINDOW_S
+    forwarder("later")
+    await asyncio.sleep(0)
+    assert json.loads(ws.sent[-1]) == {"type": "log", "text": "later"}
+    await forwarder.drain()
+    forwarder("after the session")
+    await asyncio.sleep(0)
+    assert len(ws.sent) == w.LOG_MAX_PER_MINUTE + 1   # nothing is forwarded once the session ended
+
+
+async def test_a_failing_log_send_never_raises_into_the_session():
+    class BrokenWS:
+        async def send(self, data):
+            raise RuntimeError("socket gone")
+
+    forwarder = w.LogForwarder(BrokenWS(), log=lambda _m: None, clock=Clock())
+    forwarder("this send will fail")
+    await forwarder.drain()                           # no exception: logging cannot end the voice session
+
+
+def test_host_client_bounds_the_queue_and_scores_off_the_event_loop():
+    src = (Path(w.__file__).with_name("eden_wake.py")).read_text(encoding="utf-8")
+    assert "asyncio.Queue(maxsize=100)" in src
+    assert "mic.get_nowait()" in src                  # oldest frame dropped, audio callback never blocked
+    assert "run_in_executor(None, detector.score, chunk)" in src
+    assert "LogForwarder(ws, log=log)" in src and "await forwarder.drain()" in src

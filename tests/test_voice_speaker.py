@@ -106,7 +106,7 @@ def test_wrong_voice_is_dropped_to_unverified(enrolled):
     setup = setup_msg(gem)
     prompt = setup["systemInstruction"]["parts"][0]["text"]
     assert "jollof" not in prompt and "did NOT match" in prompt                  # Gemini never receives the owner's memory
-    assert {d["name"] for d in setup["tools"][0]["functionDeclarations"]} == {"get_time", "get_weather"}
+    assert {d["name"] for d in setup["tools"][0]["functionDeclarations"]} == {"get_time"}  # no home coordinates set
     results = {r["id"]: r["response"]["result"]["status"]
                for m in gem.received if "toolResponse" in m for r in m["toolResponse"]["functionResponses"]}
     assert results == {"t1": "ok", "t2": "denied", "t3": "denied"}               # even if Gemini asks, the gateway refuses

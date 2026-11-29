@@ -4,32 +4,65 @@ Policy Gateway (and refused for risky/unknown tools), and auth/origin checks on 
 import asyncio
 import base64
 import json
+import logging
 import threading
 
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 
 from eden.api import create_app
 from eden.config import Settings
+from eden.voice import build_live_tool_response, connect_live
 from tests.conftest import PASS, FakeProvider
 from tests.helpers import FakeGemini
 
 ORIGIN = "http://127.0.0.1:8080"
 
 
-@pytest.fixture
-def voice_env(tmp_path):
-    fake = FakeGemini()
+def make_voice_env(folder, *, settings_overrides=None, **fake_kwargs):
+    fake = FakeGemini(**fake_kwargs)
     fake.start()
-    settings = Settings(data_dir=tmp_path, master_key=Fernet.generate_key().decode(), gemini_api_key="g-key",
-                        live_ws_url=f"ws://127.0.0.1:{fake.port}/live", extra_allowed_hosts=("127.0.0.1",))
+    options = dict(data_dir=folder, master_key=Fernet.generate_key().decode(), gemini_api_key="g-key",
+                   live_ws_url=f"ws://127.0.0.1:{fake.port}/live", extra_allowed_hosts=("127.0.0.1",))
+    options.update(settings_overrides or {})
+    settings = Settings(**options)
     app = create_app(settings, providers=[FakeProvider("gemini", [])])
     s = app.state.services
     s.users.create_user("ada", "Ada", "owner", PASS)
     s.users.create_user("gue", "Guest", "guest", PASS)
     return TestClient(app, base_url=ORIGIN), s, fake
+
+
+@pytest.fixture
+def voice_env(tmp_path):
+    return make_voice_env(tmp_path)
+
+
+async def _close_on_message(ws):
+    await ws.recv()
+    await ws.close()
+
+
+def start_live_server(process_request=None):
+    """Small fake upstream for handshake-level auth tests."""
+    started, box = threading.Event(), {}
+
+    def run():
+        async def main():
+            async with serve(_close_on_message, "127.0.0.1", 0, process_request=process_request) as srv:
+                box["port"] = srv.sockets[0].getsockname()[1]
+                started.set()
+                await asyncio.Future()
+        asyncio.run(main())
+
+    threading.Thread(target=run, daemon=True).start()
+    started.wait(5)
+    return f"ws://127.0.0.1:{box['port']}/live"
 
 
 def login(c, name="ada"):
@@ -97,6 +130,73 @@ def test_full_voice_turn(voice_env):
     assert s.memory.list_facts(1) == [] and c.app.state.gateway.list_pending(s.users.get(1)) == []
 
 
+def test_live_tool_response_scheduling_follows_non_blocking_docs():
+    body = {"status": "ok"}
+    plain = build_live_tool_response("c1", "get_time", body, "gemini-3.8-live")
+    thinking = build_live_tool_response("c1", "get_time", body, "gemini-3.8-live-thinking-preview")
+    assert plain == {"id": "c1", "name": "get_time", "response": {"result": body}}
+    assert thinking["response"] == {"result": body, "scheduling": "INTERRUPT"}
+
+
+def test_thinking_live_tool_response_is_sent_with_scheduling(tmp_path):
+    c, _, fake = make_voice_env(tmp_path / "thinking", calls=[("t1", "get_time")],
+                                settings_overrides={"gemini_live_model": "gemini-3.8-live-thinking-preview"})
+    login(c)
+    with c.websocket_connect("/ws/voice", headers=headers(c)) as ws:
+        assert ws.receive_json() == {"type": "ready", "verified": True}
+        ws.send_bytes(b"\x00\x01" * 160)
+        while True:
+            m = ws.receive()
+            if m.get("text") and json.loads(m["text"])["type"] == "turn_complete":
+                break
+        ws.send_json({"type": "stop"})
+    resp = next(m for m in fake.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
+    assert resp[0]["response"]["scheduling"] == "INTERRUPT"
+
+
+def test_live_key_is_sent_in_a_header_not_the_url(voice_env):
+    c, _, fake = voice_env
+    login(c)
+    with c.websocket_connect("/ws/voice", headers=headers(c)) as ws:
+        assert ws.receive_json() == {"type": "ready", "verified": True}
+        ws.send_json({"type": "stop"})
+    request = fake.requests[0]
+    assert "key=" not in request["path"]
+    assert request["headers"]["x-goog-api-key"] == "g-key"
+
+
+async def test_live_auth_falls_back_to_query_only_on_auth_rejection(caplog):
+    seen = []
+
+    def process_request(conn, request):
+        seen.append(request.path)
+        if "x-goog-api-key" in request.headers:
+            return Response(401, "Unauthorized", Headers())
+        return None
+
+    with caplog.at_level(logging.DEBUG):
+        ws = await connect_live(start_live_server(process_request), "LIVEKEY123", open_timeout=5)
+        try:
+            assert "key=" not in seen[0]
+            assert seen[1].endswith("key=LIVEKEY123")
+            assert not any("LIVEKEY123" in r.getMessage() for r in caplog.records if r.name == "websockets.client")
+        finally:
+            await ws.close()
+
+
+async def test_live_auth_does_not_fall_back_on_other_rejection():
+    seen = []
+
+    def process_request(conn, request):
+        seen.append(request.path)
+        return Response(404, "Not Found", Headers())
+
+    with pytest.raises(InvalidStatus) as e:
+        await connect_live(start_live_server(process_request), "LIVEKEY123", open_timeout=5)
+    assert e.value.response.status_code == 404
+    assert len(seen) == 1
+
+
 def test_voice_failure_reasons_reach_the_panel(tmp_path):
     import asyncio, threading
     from websockets.asyncio.server import serve
@@ -132,3 +232,75 @@ def test_voice_failure_reasons_reach_the_panel(tmp_path):
     closed = connect_and_read(box["port"])
     assert "1008" in closed and "not found" in closed                                                    # Gemini closed it with a reason
     assert "Could not reach Gemini Live" in connect_and_read(1)                                         # nothing listening at all
+
+
+def test_a_failing_tool_still_sends_a_tool_response(tmp_path, monkeypatch, caplog):
+    c, s, fake = make_voice_env(tmp_path / "raise", calls=[("t1", "get_time")])
+    login(c)
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("secret internal detail")
+
+    monkeypatch.setattr(c.app.state.gateway, "invoke", boom)
+    events = []
+    monkeypatch.setattr("eden.voice.emit", lambda kind, **data: events.append((kind, data)))
+    with caplog.at_level(logging.INFO, logger="eden.voice"):
+        with c.websocket_connect("/ws/voice", headers=headers(c)) as ws:
+            assert ws.receive_json() == {"type": "ready", "verified": True}
+            ws.send_bytes(b"\x00\x01" * 160)
+            while True:
+                m = ws.receive()
+                if m.get("text") and json.loads(m["text"])["type"] == "turn_complete":
+                    break
+            ws.send_json({"type": "stop"})
+
+    resp = next(m for m in fake.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
+    assert resp[0]["id"] == "t1"
+    result = resp[0]["response"]["result"]
+    assert result["status"] == "error" and result["message"] == "That action failed."
+    assert "secret internal detail" not in json.dumps(resp) and "secret internal detail" not in caplog.text
+    tool_events = [data for kind, data in events if kind == "tool.call"]  # session/notice events also emit now
+    assert tool_events and tool_events[0]["name"] == "get_time" and tool_events[0]["status"] == "error"
+    assert isinstance(tool_events[0]["ms"], int)
+    assert any("tool=get_time" in r.getMessage() and "status=error" in r.getMessage()
+               for r in caplog.records if r.name == "eden.voice")
+
+
+def test_cancellation_stops_the_pending_tool_without_a_response(tmp_path, monkeypatch):
+    c, s, fake = make_voice_env(tmp_path / "cancel", calls=[("t1", "get_time")],
+                                cancel_ids=["t1"], cancel_delay=0.2)
+    login(c)
+    started, cancelled = threading.Event(), threading.Event()
+
+    async def blocked(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(c.app.state.gateway, "invoke", blocked)
+    with c.websocket_connect("/ws/voice", headers=headers(c)) as ws:
+        assert ws.receive_json() == {"type": "ready", "verified": True}
+        ws.send_bytes(b"\x00\x01" * 160)
+        assert started.wait(5) and cancelled.wait(5)
+        assert not any("toolResponse" in m for m in fake.received)
+        ws.send_json({"type": "stop"})
+
+
+def test_a_closed_upstream_does_not_break_the_session(tmp_path):
+    c, s, fake = make_voice_env(tmp_path / "closed", calls=[("t1", "get_time")], close_after_calls=True)
+    login(c)
+    with c.websocket_connect("/ws/voice", headers=headers(c)) as ws:
+        assert ws.receive_json() == {"type": "ready", "verified": True}
+        ws.send_bytes(b"\x00\x01" * 160)
+        for _ in range(10):                       # a closed upstream ends the session cleanly
+            if ws.receive().get("type") == "websocket.close":
+                break
+    import time
+    for _ in range(40):
+        if any(e["action"] == "voice.end" for e in s.audit.tail()):
+            break
+        time.sleep(0.05)
+    assert any(e["action"] == "voice.end" for e in s.audit.tail())

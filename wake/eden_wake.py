@@ -14,8 +14,8 @@ import os
 import sys
 import time
 
-from wake_core import (FRAME_BYTES, FRAME_SAMPLES, PLAY_RATE, SAMPLE_RATE, Batcher, IdleTracker, PlaybackBuffer, PreRoll,
-                       Session, Trigger, load_token)
+from wake_core import (FRAME_BYTES, FRAME_SAMPLES, PLAY_RATE, SAMPLE_RATE, Batcher, IdleTracker, LogForwarder,
+                       PlaybackBuffer, PreRoll, Session, Trigger, load_token)
 
 
 def log(msg: str) -> None:
@@ -75,13 +75,20 @@ async def main_async(args) -> int:
     token = load_token(os.environ, args.token_file)
     detector = OpenWakeWordDetector(args.model)
     loop = asyncio.get_running_loop()
-    mic: asyncio.Queue = asyncio.Queue()
+    mic: asyncio.Queue = asyncio.Queue(maxsize=100)   # ~2 s; the newest audio is more useful than a stalled old queue
     player = PlaybackBuffer()
     preroll, batcher = PreRoll(args.preroll), Batcher()
     trigger = Trigger(args.threshold, args.hits)
 
     def on_mic(indata, frames, t, status):
-        loop.call_soon_threadsafe(mic.put_nowait, bytes(indata))
+        frame = bytes(indata)
+
+        def push():
+            if mic.full():
+                mic.get_nowait()                 # drop the oldest frame, never block the audio callback
+            mic.put_nowait(frame)
+
+        loop.call_soon_threadsafe(push)
 
     def on_speaker(outdata, frames, t, status):
         outdata[:] = player.pull(len(outdata))
@@ -97,15 +104,22 @@ async def main_async(args) -> int:
                 continue
             preroll.push(frame)
             chunk = batcher.push(frame)
-            if chunk is None or not trigger.update(detector.score(chunk)):
+            if chunk is None:
+                continue
+            score = await loop.run_in_executor(None, detector.score, chunk)
+            if not trigger.update(score):
                 continue
             log("Wake word heard.")
             try:
                 async with connect(args.url, additional_headers={"Authorization": f"Bearer {token}"},
                                    max_size=2 ** 22, open_timeout=10) as ws:
-                    session = Session(ws, mic, preroll.frames(), player, allow_barge_in=args.allow_barge_in, log=log,
-                                      idle=IdleTracker(args.no_speech_seconds, args.idle_seconds))
-                    reason = await session.run()
+                    forwarder = LogForwarder(ws, log=log)
+                    session = Session(ws, mic, preroll.frames(), player, allow_barge_in=args.allow_barge_in,
+                                      log=forwarder, idle=IdleTracker(args.no_speech_seconds, args.idle_seconds))
+                    try:
+                        reason = await session.run()
+                    finally:
+                        await forwarder.drain()
                 log(f"Session ended ({reason}). Listening for the wake word again.")
             except websockets.exceptions.InvalidStatus as e:
                 code = e.response.status_code

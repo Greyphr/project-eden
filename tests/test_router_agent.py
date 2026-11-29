@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from eden.agent import ChatAgent
@@ -20,6 +22,27 @@ async def test_retryable_error_retries_once_then_falls_back():
     o = FakeProvider("openai", [text("openai", "ok")])
     c = await LLMRouter([g, o], retry_delay=0).complete("s", [Message(role="user", text="x")], [])
     assert len(g.calls) == 2 and c.provider == "openai"
+
+
+async def test_unexpected_provider_exception_falls_back_and_is_recorded(caplog):
+    g = FakeProvider("gemini", [KeyError("name")])
+    o = FakeProvider("openai", [text("openai", "ok")])
+    r = LLMRouter([g, o], retry_delay=0)
+    with caplog.at_level(logging.WARNING, logger="eden.router"):
+        c = await r.complete("s", [Message(role="user", text="hi")], [])
+    assert c.provider == "openai" and len(g.calls) == 1
+    st = r.status()[0]
+    assert st["fail"] == 1 and st["last_error"] == "gemini: unexpected KeyError"
+    assert st["cooldown_s"] > 0
+    assert "gemini: unexpected KeyError" in caplog.text
+
+
+async def test_unexpected_provider_exceptions_raise_all_providers_failed():
+    g = FakeProvider("gemini", [KeyError("name")])
+    o = FakeProvider("openai", [ValueError("call_id")])
+    with pytest.raises(AllProvidersFailed) as e:
+        await LLMRouter([g, o], retry_delay=0).complete("s", [Message(role="user", text="hi")], [])
+    assert "gemini: unexpected KeyError" in str(e.value) and "openai: unexpected ValueError" in str(e.value)
 
 
 async def test_cooldown_skips_failed_provider_next_time():

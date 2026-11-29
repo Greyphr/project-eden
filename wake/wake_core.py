@@ -22,6 +22,9 @@ FRAME_SAMPLES = 320                    # 20 ms
 FRAME_BYTES = FRAME_SAMPLES * 2
 DETECT_FRAMES = 4                      # the wake word model wants 80 ms (1280 samples) at a time
 PLAY_RATE = 24000
+LOG_MAX_CHARS = 300                    # each log line sent to Eden is capped
+LOG_MAX_PER_MINUTE = 20                # client-side rate limit, independent of audio
+LOG_WINDOW_S = 60.0
 
 
 def rms(pcm: bytes) -> float:
@@ -151,6 +154,49 @@ class IdleTracker:
         if busy:
             return False
         return self.clock() - self.last > (self.idle_s if self.engaged else self.no_speech_s)
+
+
+class LogForwarder:
+    """Print a client log line locally and, while a session is open, mirror it to Eden.
+
+    `log` stays synchronous so Session's existing callback contract does not change. Sends are scheduled on the
+    running loop; lines are capped and rate limited before they ever reach the socket, and `drain()` stops
+    forwarding when the session ends.
+    """
+
+    def __init__(self, ws, log: Callable[[str], None] = print, clock: Callable[[], float] = time.monotonic):
+        self.ws, self.log, self.clock = ws, log, clock
+        self._sent: deque[float] = deque()
+        self._pending: set[asyncio.Task] = set()
+        self._active = True
+
+    def __call__(self, message: str) -> None:
+        text = str(message)
+        self.log(text)
+        if not self._active:
+            return
+        now = self.clock()
+        while self._sent and self._sent[0] <= now - LOG_WINDOW_S:
+            self._sent.popleft()
+        if len(self._sent) >= LOG_MAX_PER_MINUTE:
+            return
+        self._sent.append(now)
+        task = asyncio.create_task(self._send(text[:LOG_MAX_CHARS]))
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+
+    async def _send(self, text: str) -> None:
+        try:
+            await self.ws.send(json.dumps({"type": "log", "text": text}))
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass                            # a log can never end the voice session
+
+    async def drain(self) -> None:
+        self._active = False
+        if self._pending:
+            await asyncio.gather(*list(self._pending), return_exceptions=True)
 
 
 def load_token(env: Mapping[str, str], path: str | None = None) -> str:

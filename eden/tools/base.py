@@ -22,6 +22,14 @@ class ToolArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")  # unknown fields are rejected, not ignored
 
 
+class ToolError(Exception):
+    """A tool failure whose message is safe to show to the model and the person.
+
+    Raise this with a short, plain explanation (no tracebacks, tokens or private data); str(e) is what the
+    gateway passes back. Other exceptions are reported generically instead.
+    """
+
+
 @dataclass
 class ToolContext:
     user: User
@@ -41,6 +49,7 @@ class ToolSpec:
     rate_limit_per_min: int = 20
     timeout_s: float = 20.0
     returns_untrusted: bool = False  # tool output may contain text written by strangers
+    enabled: Callable[[Services], bool] | None = None  # optional feature gate for declarations
 
 
 KEEP_KEYS = {"type", "description", "properties", "required", "enum", "items"}
@@ -80,10 +89,17 @@ class ToolRegistry:
     def all(self) -> list[ToolSpec]:
         return list(self._tools.values())
 
-    def declarations(self, role: str, max_risk: Risk = Risk.DESTRUCTIVE) -> list[dict]:
-        """What the model is told it can call. The gateway still re-checks every call."""
+    def declarations(self, role: str, max_risk: Risk = Risk.DESTRUCTIVE,
+                     services: Services | None = None) -> list[dict]:
+        """What the model is told it can call. The gateway still re-checks every call.
+
+        A tool with an `enabled` gate is only advertised when the gate passes. Without a Services object
+        there is no way to check, so gated tools are left out rather than promised to the model.
+        """
         out = []
         for spec in self._tools.values():
+            if spec.enabled is not None and (services is None or not spec.enabled(services)):
+                continue
             if role in spec.roles and spec.risk <= max_risk:
                 params = clean_schema(spec.args_model.model_json_schema())
                 decl = {"name": spec.name, "description": spec.description}

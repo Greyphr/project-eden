@@ -10,7 +10,8 @@ from eden.config import Settings
 from eden.db import Database
 from eden.devices import DeviceStore
 from eden.speaker import WAKE_TEMPLATES, wake_prompts
-from eden.wake import (MAX_AUDIO_FRAME, WakeProtocolError, collect_wake_speech, read_wake_hello, skip_frames)
+from eden.wake import (MAX_AUDIO_FRAME, WakeProtocolError, collect_wake_speech, consume_wake_log, read_wake_hello,
+                       skip_frames)
 
 FRAME = 640
 
@@ -93,11 +94,48 @@ async def test_no_hello_at_all_times_out():
         await read_wake_hello(never, timeout_s=0.05)
 
 
+async def test_logs_before_the_hello_are_skipped_not_refused():
+    seen = []
+    msgs = [text_msg({"type": "log", "text": "starting"}),
+            text_msg({"type": "log", "text": "x" * 301}),
+            text_msg({"type": "wake", "preroll_frames": 7})]
+    assert await read_wake_hello(Feed(msgs).receive, on_log=seen.append) == 7
+    assert seen == ["starting"]
+    # The same lines are harmless even when no event sink is attached.
+    msgs = [text_msg({"type": "log", "text": "starting"}), text_msg({"type": "wake", "preroll_frames": 7})]
+    assert await read_wake_hello(Feed(msgs).receive) == 7
+
+
 async def test_skip_frames_discards_the_preroll():
     f = Feed([audio_msg(1)] * 3 + [audio_msg(2)])
     assert await skip_frames(f.receive, 3) is True
     assert len(f.msgs) == 1
     assert await skip_frames(Feed([audio_msg(1), BYE]).receive, 3) is False
+
+
+async def test_log_lines_do_not_count_as_audio_or_end_the_session():
+    seen = []
+    msgs = [text_msg({"type": "log", "text": "wake heard"}), audio_msg(1),
+            text_msg({"type": "log", "text": "x" * 301}), audio_msg(2), audio_msg(3),
+            text_msg({"type": "log", "text": 42}), audio_msg(4)]
+    assert await skip_frames(Feed(msgs).receive, 3, on_log=seen.append) is True
+    assert seen == ["wake heard"]                 # oversized and non-string lines are ignored, not fatal
+    assert consume_wake_log(text_msg({"type": "log", "text": "no sink"})["text"]) is True
+    assert consume_wake_log("not json", seen.append) is False
+
+
+async def test_log_lines_never_break_the_speech_loop():
+    seen = []
+    msgs = [text_msg({"type": "log", "text": "checking"})] + [audio_msg(3000)] * 120
+    got = await collect(Feed(msgs), preroll=0, on_log=seen.append)
+    assert seen == ["checking"] and got.seconds >= 2.0
+
+    def broken(_text):
+        raise RuntimeError("publisher down")
+
+    got = await collect(Feed([text_msg({"type": "log", "text": "still fine"})] + [audio_msg(3000)] * 120),
+                        preroll=0, on_log=broken)
+    assert got.seconds >= 2.0                     # a failing event sink cannot stop the audio check
 
 
 # ---------------------------------------------------------------- the voice check audio

@@ -12,6 +12,19 @@ if [ ! -s secrets/master_key ]; then
   echo "Generated secrets/master_key"
 fi
 
+# Shared secret between Eden and the local wake detection container. Never printed.
+if [ ! -s secrets/wake_internal_token ]; then
+  python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())" > secrets/wake_internal_token
+  echo "Generated secrets/wake_internal_token"
+fi
+
+# The optional Linux audio container reads a per-device token created in Eden and shown once.
+# Leave a placeholder so the override can be composed; replace it before starting wake-audio.
+if [ ! -e secrets/wake_device_token ]; then
+  : > secrets/wake_device_token
+  echo "Created empty secrets/wake_device_token; replace it with the token from 'create-device' (see wake/README.md)."
+fi
+
 ask() {  # name, prompt
   if [ -s "secrets/$1" ]; then echo "secrets/$1 already set (delete the file to change it)."; return; fi
   read -r -s -p "$2 (press Enter to skip): " value; echo
@@ -25,4 +38,5 @@ ask openrouter_api_key "OpenRouter API key (starts sk-or-)"
 # The container runs as a non-root user and must be able to read these files.
 # The folder itself stays 700, so only you can browse into it.
 chmod 644 secrets/*
+chmod 600 secrets/wake_device_token
 echo "Done. Next: docker compose build"

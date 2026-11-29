@@ -6,8 +6,9 @@ import httpx
 import pytest
 from websockets.asyncio.server import serve
 
+from eden.cli import main
 from eden.config import Settings
-from eden.diagnose import render, run_checks
+from eden.diagnose import (diagnostic_registry, render, render_tool_selftest, run_checks, run_tool_selftest)
 from eden.tools import builtin, spotify
 from eden.tools.base import ToolRegistry
 from tests.helpers import FakeGemini, FakeSpeaker
@@ -48,6 +49,21 @@ def settings_for(tmp_path, gem, **kw):
                     extra_allowed_hosts=("127.0.0.1",), **kw)
 
 
+def start_live_server(handler):
+    started, box = threading.Event(), {}
+
+    def run():
+        async def main():
+            async with serve(handler, "127.0.0.1", 0) as srv:
+                box["port"] = srv.sockets[0].getsockname()[1]
+                started.set()
+                await asyncio.Future()
+        asyncio.run(main())
+    threading.Thread(target=run, daemon=True).start()
+    started.wait(5)
+    return box["port"]
+
+
 async def test_everything_good(tmp_path, registry):
     gem = FakeGemini(); gem.start()
     checks = await run_checks(settings_for(tmp_path, gem, speaker_url="http://speaker:9000"), registry,
@@ -56,6 +72,15 @@ async def test_everything_good(tmp_path, registry):
     names = [c.name for c in checks]
     assert "Gemini accepts Eden's tools" in names and "Gemini Live voice connects" in names
     assert "Everything checked out." in render(checks)
+    request = gem.requests[0]
+    assert "key=" not in request["path"] and request["headers"]["x-goog-api-key"] == KEY
+
+
+async def test_missing_fallback_model_is_a_warning(tmp_path, registry):
+    gem = FakeGemini(); gem.start()
+    report = render(await run_checks(settings_for(tmp_path, gem), registry, transport=rest()))
+    line = next(line for line in report.splitlines() if line.startswith("[WARN]") and "fallback" in line.lower())
+    assert "single Gemini model" in line and "503 overload falls straight through to the other providers" in line
 
 
 async def test_wrong_model_names_get_suggestions(tmp_path, registry):
@@ -163,3 +188,128 @@ async def test_groq_and_openrouter_checks_and_wrong_provider_key_hint(tmp_path, 
     assert not by["OpenRouter backup 'openai/gpt-oss-120b'"].ok and "tool use" in by["OpenRouter backup 'openai/gpt-oss-120b'"].detail
     assert "secrets/groq_api_key" in by["OpenAI backup 'gpt-6-luna'"].detail
     assert "gsk_abcdef" not in render(checks)
+
+
+async def test_live_tool_call_check_uses_the_real_gateway(tmp_path, registry):
+    gem = FakeGemini(calls=[("c1", "get_time"), ("c2", "not_a_tool")])
+    gem.start()
+    checks = await run_checks(settings_for(tmp_path, gem), registry, transport=rest())
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert tool.ok, tool.detail
+    responses = next(m for m in gem.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
+    assert [r["id"] for r in responses] == ["c1", "c2"]
+    assert responses[0]["response"]["result"]["status"] == "ok"
+    assert responses[1]["response"]["result"]["status"] == "denied"   # the gateway, not the model, refused it
+    assert "scheduling" not in responses[0]["response"]                # a plain Live model uses blocking tools
+    assert KEY not in render(checks)
+
+
+async def test_live_tool_call_sends_non_blocking_scheduling(tmp_path, registry):
+    gem = FakeGemini(calls=[("c1", "get_time")])
+    gem.start()
+    s = settings_for(tmp_path, gem, gemini_live_model="gemini-3.8-live-thinking-preview")
+    checks = await run_checks(s, registry, transport=rest())
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert tool.ok, tool.detail
+    responses = next(m for m in gem.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
+    assert responses[0]["response"]["scheduling"] == "INTERRUPT"        # build_setup marked the tool NON_BLOCKING
+
+
+async def test_live_tool_call_reports_no_tool_call(tmp_path, registry, monkeypatch):
+    import eden.diagnose as diagnose
+    monkeypatch.setattr(diagnose, "LIVE_WAIT_S", 0.2)
+
+    async def silent(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"setupComplete": {}}))
+        async for _ in ws:
+            pass
+
+    s = Settings(data_dir=tmp_path, gemini_api_key=KEY, live_ws_url=f"ws://127.0.0.1:{start_live_server(silent)}/live",
+                 extra_allowed_hosts=("127.0.0.1",))
+    checks = await run_checks(s, registry, transport=rest())
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert not tool.ok and "no toolCall" in tool.detail
+
+
+async def test_live_tool_call_reports_close_code(tmp_path, registry):
+    async def close_early(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"setupComplete": {}}))
+        await ws.close(code=1008, reason="tool path unavailable")
+
+    s = Settings(data_dir=tmp_path, gemini_api_key=KEY,
+                 live_ws_url=f"ws://127.0.0.1:{start_live_server(close_early)}/live", extra_allowed_hosts=("127.0.0.1",))
+    checks = await run_checks(s, registry, transport=rest())
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert not tool.ok and "1008" in tool.detail and "toolCall" in tool.detail
+
+
+async def test_live_tool_call_reports_missing_turn_complete(tmp_path, registry, monkeypatch):
+    import eden.diagnose as diagnose
+    monkeypatch.setattr(diagnose, "LIVE_WAIT_S", 0.2)
+
+    async def no_turn(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"setupComplete": {}}))
+        await ws.recv()
+        await ws.send(json.dumps({"toolCall": {"functionCalls": [{"id": "c1", "name": "get_time", "args": {}}]}}))
+        await ws.recv()
+        async for _ in ws:
+            pass
+
+    s = Settings(data_dir=tmp_path, gemini_api_key=KEY,
+                 live_ws_url=f"ws://127.0.0.1:{start_live_server(no_turn)}/live", extra_allowed_hosts=("127.0.0.1",))
+    checks = await run_checks(s, registry, transport=rest())
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert not tool.ok and "turnComplete" in tool.detail
+
+
+async def test_1007_bisect_finds_first_working_setup(tmp_path, registry):
+    async def reject_thinking(ws):
+        setup = json.loads(await ws.recv())["setup"]
+        if "thinkingConfig" in setup.get("generationConfig", {}):
+            await ws.close(code=1007, reason="thinkingConfig is not accepted")
+            return
+        await ws.send(json.dumps({"setupComplete": {}}))
+        async for _ in ws:
+            pass
+
+    s = Settings(data_dir=tmp_path, gemini_api_key=KEY,
+                 live_ws_url=f"ws://127.0.0.1:{start_live_server(reject_thinking)}/live",
+                 extra_allowed_hosts=("127.0.0.1",), gemini_live_model="gemini-3.8-live-thinking-preview")
+    checks = await run_checks(s, registry, transport=rest())
+    setup = next(c for c in checks if c.name == "Gemini Live voice connects")
+    bisect = next(c for c in checks if c.name == "Gemini Live setup 1007 bisect")
+    assert not setup.ok and "1007" in setup.detail
+    assert bisect.ok and bisect.warn and "no thinkingConfig" in bisect.detail
+    assert "Suggested edit" in bisect.detail and "no tools: " in bisect.detail
+    from eden.diagnose import _setup_variants
+    labels = [label for label, _, _ in _setup_variants({"setup": {"generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}}}})]
+    assert labels == ["no tools", "tools without behavior", "no thinkingConfig", "thinkingConfig at session root"]
+    tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
+    assert not tool.ok and "not run" in tool.detail
+    assert KEY not in render(checks)
+
+
+async def test_tool_selftest_covers_low_owner_tools_without_side_effects():
+    rows = await run_tool_selftest()
+    by = {r.tool: r for r in rows}
+    assert {"get_time", "get_weather", "remember_fact", "recall", "list_facts", "forget_fact",
+            "spotify_play", "web_search", "web_images", "read_webpage"} <= set(by)
+    assert "forget_all_facts" not in by                      # MEDIUM tools are not part of the selftest
+    assert by["get_time"].valid == "OK" and by["get_time"].junk == "OK"
+    assert by["remember_fact"].junk == "DENY"                # extra arguments are rejected, not ignored
+    assert by["get_weather"].valid == "SKIP"
+    assert by["spotify_play"].valid == "SKIP" and "not configured" in by["spotify_play"].valid_message
+    assert by["web_search"].valid == "SKIP" and "not configured" in by["web_search"].valid_message
+    assert all(r.valid != "FAIL" and r.junk != "FAIL" for r in rows)
+    out = render_tool_selftest(rows)
+    assert "no real actions were taken" in out and "DENY" in out
+
+
+def test_cli_selftest_tools_prints_the_table(capsys):
+    main(["selftest-tools"])
+    out = capsys.readouterr().out
+    assert "TOOL" in out and "get_time" in out and "spotify_play" in out
+    assert "not configured" in out and "no real actions were taken" in out

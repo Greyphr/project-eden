@@ -40,24 +40,28 @@ def main(argv: list[str] | None = None) -> None:
     rd.add_argument("--name", required=True)
     sub.add_parser("verify-audit")
     sub.add_parser("check", help="test every connection Eden needs and explain any failure")
+    sub.add_parser("selftest-tools", help="call every low-risk owner tool through the Policy Gateway with safe test data")
     sub.add_parser("models", help="list the Gemini models your key can use")
     args = ap.parse_args(argv)
 
     if args.cmd == "check":
         import asyncio
 
-        from .diagnose import render, run_checks
+        from .diagnose import diagnostic_registry, render, run_checks
         from .speaker import SpeakerClient
-        from .tools import builtin, spotify
-        from .tools.base import ToolRegistry
         settings = Settings.load()
-        registry = ToolRegistry()
-        builtin.register(registry)
-        spotify.register(registry)
+        registry = diagnostic_registry()
         client = SpeakerClient(settings.speaker_url) if settings.speaker_url else None
         results = asyncio.run(run_checks(settings, registry, speaker_client=client))
         print(render(results))
         sys.exit(0 if all(c.ok for c in results) else 1)
+
+    if args.cmd == "selftest-tools":
+        import asyncio
+
+        from .diagnose import render_tool_selftest, run_tool_selftest
+        print(render_tool_selftest(asyncio.run(run_tool_selftest())))
+        return
 
     if args.cmd == "models":
         import asyncio

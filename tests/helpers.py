@@ -46,22 +46,30 @@ class FakeSpeaker:
 
 
 class FakeGemini:
-    def __init__(self, calls=None):
+    def __init__(self, calls=None, cancel_ids=None, cancel_delay=0.0, close_after_calls=False):
         self.received, self.port, self._ready, self.calls = [], None, threading.Event(), calls or DEFAULT_CALLS
-        self._sent = False
+        self._sent, self.cancel_ids, self.cancel_delay = False, cancel_ids, cancel_delay
+        self.close_after_calls, self.requests = close_after_calls, []
 
     async def handler(self, ws):
+        self.requests.append({"path": ws.request.path, "headers": dict(ws.request.headers)})
         async for raw in ws:
             msg = json.loads(raw)
             self.received.append(msg)
             if "setup" in msg:
                 await ws.send(json.dumps({"setupComplete": {}}))
-            elif "realtimeInput" in msg and "audio" in msg["realtimeInput"]:
+            elif "realtimeInput" in msg and ("audio" in msg["realtimeInput"] or "text" in msg["realtimeInput"]):
                 if not self._sent:
                     self._sent = True
                     await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "what time is it"}}}))
                     await ws.send(json.dumps({"toolCall": {"functionCalls": [
                         {"id": cid, "name": name, "args": {}} for cid, name in self.calls]}}))
+                    if self.cancel_ids is not None:
+                        if self.cancel_delay:
+                            await asyncio.sleep(self.cancel_delay)
+                        await ws.send(json.dumps({"toolCallCancellation": {"ids": self.cancel_ids}}))
+                    if self.close_after_calls:
+                        await ws.close()
             elif "toolResponse" in msg:
                 await ws.send(json.dumps({"serverContent": {
                     "modelTurn": {"parts": [{"inlineData": {"mimeType": "audio/pcm;rate=24000",

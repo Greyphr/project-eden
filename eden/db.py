@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at REAL NOT NULL,
     last_seen REAL
 );
+CREATE TABLE IF NOT EXISTS voice_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    session_id TEXT,
+    user_id INTEGER,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_events_user ON voice_events(user_id, id);
 CREATE TABLE IF NOT EXISTS audit_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,

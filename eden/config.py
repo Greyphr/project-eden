@@ -1,9 +1,12 @@
 """Settings. Secrets come from Docker secret files (NAME_FILE) or, for local dev only, plain env vars."""
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+log = logging.getLogger("eden.config")
 
 # Every outbound host Eden may talk to. Anything else is blocked in code (see egress.py).
 # On a Linux server, mirror this list in the host firewall as a second layer.
@@ -15,6 +18,7 @@ ALLOWED_HOSTS = frozenset({
     "api.spotify.com",
     "accounts.spotify.com",
     "api.open-meteo.com",                  # weather, no key needed
+    "geocoding-api.open-meteo.com",        # weather for a named place, no key needed
     "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)
 })
 
@@ -32,7 +36,13 @@ def _bool(name: str, default: bool) -> bool:
 
 def _float(name: str) -> float | None:
     raw = os.environ.get(name, "").strip()
-    return float(raw) if raw else None
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        log.warning("%s=%r is not a number; leaving it unset.", name, raw)
+        return None
 
 
 @dataclass(frozen=True)
@@ -75,6 +85,7 @@ class Settings:
     web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
+    voice_log_days: int = 7       # how long voice-session events stay in the database
     auto_learn: bool = False      # learn facts and summarise conversations in the background (on via AUTO_LEARN in .env)
     summary_every: int = 12       # summarise after this many new messages from the person
     # Local speaker check. Empty URL = feature off. The service runs on an internal Docker network.
@@ -93,6 +104,8 @@ class Settings:
     wake_mismatch: str = "limited"        # "limited": other voices get time + weather. "ignore": no session at all.
     wake_max_per_hour: int = 40           # sessions one device may open per hour (each one uses Gemini Live)
     wake_idle_seconds: float = 45.0       # server-side backstop: end a wake session that sends no audio this long
+    wake_service_url: str = ""            # local detection container; empty = feature off
+    wake_token_file: str = ""             # shared secret for the local detection container
     extra_allowed_hosts: tuple[str, ...] = ()  # tests only
 
     @property
@@ -102,6 +115,19 @@ class Settings:
     @property
     def spotify_redirect_uri(self) -> str:
         return f"{self.public_origin}/api/spotify/callback"
+
+    @property
+    def wake_available(self) -> bool:
+        return bool(self.wake_service_url and self.wake_token_file and Path(self.wake_token_file).is_file())
+
+    def wake_token(self) -> str:
+        """Read the internal wake secret. Never log its value."""
+        if not self.wake_token_file:
+            return ""
+        try:
+            return Path(self.wake_token_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
@@ -140,6 +166,7 @@ class Settings:
             web_fetch=_bool("WEB_FETCH", True),
             builder_name=e("BUILDER_NAME", "").strip(),
             voice_max_minutes=int(e("VOICE_MAX_MINUTES", "20")),
+            voice_log_days=max(0, int(e("VOICE_LOG_DAYS", "7"))),
             auto_learn=_bool("AUTO_LEARN", True),
             summary_every=int(e("SUMMARY_EVERY", "12")),
             speaker_url=e("SPEAKER_URL", "").strip().rstrip("/"),
@@ -155,4 +182,6 @@ class Settings:
             wake_mismatch="ignore" if e("WAKE_MISMATCH", "limited").strip().lower() == "ignore" else "limited",
             wake_max_per_hour=int(e("WAKE_MAX_PER_HOUR", "40")),
             wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "45")),
+            wake_service_url=e("WAKE_SERVICE_URL", "").strip().rstrip("/"),
+            wake_token_file=e("WAKE_TOKEN_FILE", "").strip(),
         )

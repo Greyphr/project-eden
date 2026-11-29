@@ -29,6 +29,7 @@
       <button data-tab="memory">Memory</button>
       <button data-tab="approvals">Approvals <span id="badge" class="badge" hidden>0</span></button>
       <button data-tab="voiceid">Voice ID</button>
+      <button data-tab="voicelog">Voice log</button>
       <button data-tab="spotify">Spotify</button>
       <button data-tab="owner" id="owner-tab" hidden>System</button>
     </nav>
@@ -41,7 +42,12 @@
         <button type="button" id="voice-btn" class="ghost">Start voice</button>
       </form>
       <p id="voice-status" class="muted"></p>
+      <p id="wake-row" hidden>
+        <label><input type="checkbox" id="wake-toggle"> Always listening</label>
+        <span id="wake-state" class="muted small">Off</span>
+      </p>
       <p class="muted small">Voice sends your microphone audio to Google (Gemini Live) only while it is on. Use headphones to avoid echo.</p>
+      <p id="wake-note" class="muted small" hidden>Always listening keeps microphone audio on this PC until the wake word is heard. Nothing is sent to Google before that.</p>
     </section>
 
     <section id="tab-memory" class="tab card" hidden>
@@ -76,6 +82,18 @@
       <hr>
       <p><button id="vid-test" class="ghost">Test my voice (4 seconds)</button> <span id="vid-test-result"></span></p>
       <p><button id="vid-delete" class="ghost danger">Delete my voiceprint</button> <span class="muted small">(needs your passphrase above)</span></p>
+    </section>
+
+    <section id="tab-voicelog" class="tab card" hidden>
+      <h2>Voice log</h2>
+      <p class="muted small">A live record of voice sessions, including sessions started by a wake-word device. Audio and tool arguments are never shown.</p>
+      <div class="row voicelog-controls">
+        <button id="voicelog-pause" type="button" class="ghost" aria-pressed="false">Pause</button>
+        <button id="voicelog-copy" type="button" class="ghost">Copy log</button>
+        <span id="voicelog-status" class="muted small"></span>
+      </div>
+      <div id="voicelog-filters" class="filters" aria-label="Filter voice events"></div>
+      <div id="voicelog-lines" class="voice-log" aria-live="polite"></div>
     </section>
 
     <section id="tab-spotify" class="tab card" hidden>

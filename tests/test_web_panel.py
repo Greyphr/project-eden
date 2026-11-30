@@ -76,8 +76,9 @@ def test_badge_styles_exist_for_every_filter():
 def test_app_js_passes_node_check():
     node = shutil.which("node")
     assert node is not None, "node is required for the panel syntax check"
-    result = subprocess.run([node, "--check", str(WEB / "app.js")], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+    for name in ("app.js", "orb.js"):
+        result = subprocess.run([node, "--check", str(WEB / name)], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
 
 
 def test_remake_has_home_first_and_every_tab_button():
@@ -91,19 +92,22 @@ def test_remake_has_home_first_and_every_tab_button():
 
 
 def test_orb_has_every_voice_state_and_the_js_drives_them():
+    # The orb is now the Mercury Three.js orb (web/orb.js); its states come from data-state, which app.js still sets.
     css = (WEB / "style.css").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
+    orb = (WEB / "orb.js").read_text(encoding="utf-8")
     for state in ("armed", "listening", "thinking", "speaking"):
-        assert f'.orb[data-state="{state}"]' in css
         assert f"'{state}'" in js
-    assert "prefers-reduced-motion" in css
+        assert f"{state}:" in orb.split("EDEN_TO_MERCURY = ")[1].split("};")[0]
+    assert "prefers-reduced-motion" in css and "prefers-reduced-motion: reduce" in orb
 
 
 def test_player_and_dial_use_only_the_new_spotify_endpoints():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     for call in ("'/spotify/player'", "'/spotify/control'", "'/spotify/play'", "'/spotify/seek'", "'/spotify/recent'", "'/spotify/search?q='"):
         assert call in js
-    assert "/api/spotify/art/" in js and "ART_RE = /^[0-9a-f]{40}$/" in js     # art only ever by 40-hex id, from our own origin
+    assert "/api/spotify/art/" in js and "ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/" in js
+    # art references are validated to Spotify's own 40-hex album ids or m<size>:<hex> playlist mosaics
     assert "HOUSEHOLD = ['owner', 'family']" in js
 
 
@@ -221,12 +225,24 @@ def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label
     assert "#tabs button:hover .lbl, .shell.collapsed" not in css and "left: calc(100% + 16px)" not in css   # tooltip removed
 
 
-def test_orb_has_particles_and_a_louder_speaking_state():
+def test_orb_is_the_mercury_three_orb_and_loads_under_the_strict_csp():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    orb = (WEB / "orb.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    for needle in (".orb .sparks i", "@keyframes orbit", ".orb .swirl", '.orb[data-state="speaking"] .core', "@keyframes hue"):
-        assert needle in css
-    assert "className: 'sparks'" in js and "n < 16" in js
+    # Same-origin scripts only, in order (three, then the orb, then the app); the library is vendored, never a CDN.
+    order = [html.index(f'<script src="{src}" defer></script>') for src in ("/vendor/three.min.js", "/orb.js", "/app.js")]
+    assert order == sorted(order)
+    assert (WEB / "vendor" / "three.min.js").stat().st_size > 100_000 and (WEB / "vendor" / "three.LICENSE.txt").is_file()
+    remote = orb.replace("http://www.w3.org/2000/svg", "")                         # the SVG namespace is an identifier, not a request
+    assert "http://" not in remote and "https://" not in remote
+    code = "\n".join(line for line in orb.splitlines() if not line.lstrip().startswith("//"))
+    assert "innerHTML" not in code and "insertAdjacentHTML" not in code and "setAttribute('style'" not in code and "cssText" not in code
+    # Particles, stars, halo, shell shader and a louder speaking state are all there.
+    for needle in ("THREE.ShaderMaterial", "THREE.Sprite(", "N = 300", "400 * 3", "speaking: [1.7, 0.14, 0.3"):
+        assert needle in orb
+    assert ".orb-canvas" in css and ".orb:not(.live)" in css                      # canvas placement and the no-WebGL fallback
+    assert "className: 'sparks'" not in js and "className: 'swirl'" not in js    # the old CSS orb is gone
 
 
 def test_spotify_page_has_every_section_and_a_player_bar():

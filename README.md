@@ -58,6 +58,8 @@ Setup (about 10 minutes; full details in `wake/README.md`):
 
 The wake phrase itself is used for the Voice ID check, so verification finishes about a second after the phrase. A voice that does not match, or a person who has not enrolled, only gets time and weather.
 
+After each answer Eden keeps that wake session open for **3 minutes** (`WAKE_IDLE_SECONDS`) so you can ask follow-ups without saying the wake word again. Speaking during that window restarts the timer; verified sessions keep re-checking the voice.
+
 ## Spotify
 
 1. Create a free app at developer.spotify.com. Add the redirect URI `http://127.0.0.1:8080/api/spotify/callback`.
@@ -143,7 +145,7 @@ Neither command prints secrets, so you can paste the whole output when asking fo
 ## Security notes (read before exposing anything)
 
 - Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
-- Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify (including its album-art host, `i.scdn.co`, fetched by the server so the browser never contacts it) and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
+- Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify (including its image hosts `i.scdn.co` and `mosaic.scdn.co`, fetched by the server so the browser never contacts them) and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
 - The wake word program signs in with a device token (shown once, stored only as a hash). It can open voice sessions for one person and nothing else. Revoke it any time with `python -m eden.cli revoke-device --name NAME`. A wake session only gets your memory and tools if the voice check passes. Without enrolment, or on a mismatch, it is the time-and-weather session.
 - API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.

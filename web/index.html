@@ -13,7 +13,7 @@
 
   <main id="login" class="login" hidden>
     <section class="login-card glass">
-      <span class="orb xl" data-state="idle" aria-hidden="true"><span class="halo"></span><span class="ring"></span><span class="core"></span></span>
+      <span class="orb xl" data-state="armed" aria-hidden="true"></span>
       <h1>Eden</h1>
       <p class="muted">Sign in to your assistant.</p>
       <form id="login-form" autocomplete="on">
@@ -93,10 +93,10 @@
         <!-- ============================ Home -->
         <section id="tab-home" class="tab home">
           <article class="hero glass">
-            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"><span class="halo"></span><span class="ring"></span><span class="core"></span></span>
+            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"></span>
             <div class="hero-text">
               <h1 id="hello">Hello</h1>
-              <p class="muted" data-orb-text>Listening for the wake word</p>
+              <p class="muted" data-orb-text>Listening for Eden</p>
             </div>
           </article>
 
@@ -151,9 +151,9 @@
             </form>
           </div>
           <aside class="voice-dock">
-            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"><span class="halo"></span><span class="ring"></span><span class="core"></span></span>
-            <p class="orb-caption" data-orb-text>Listening for the wake word</p>
-            <p class="muted small">Just say the wake word. Microphone audio stays on this PC until the wake word is heard, and goes to Google (Gemini Live) only while a session is live. Use headphones to avoid echo.</p>
+            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"></span>
+            <p class="orb-caption" data-orb-text>Listening for Eden</p>
+            <p class="muted small">Just say Eden. Microphone audio stays on this PC until Eden is heard, and goes to Google (Gemini Live) only while a session is live. Use headphones to avoid echo.</p>
           </aside>
         </section>
 
@@ -360,6 +360,8 @@
 
   <div id="dial" class="dial-wrap" role="dialog" aria-modal="true" aria-label="Quick launch" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/vendor/three.min.js" defer></script>
+  <script src="/orb.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

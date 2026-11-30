@@ -83,22 +83,50 @@ class SessionFeed:
 
 
 class _SessionSocket:
-    """The only voice-session boundary: feed it queued wake audio, forward replies to the browser."""
+    """The only voice-session boundary: feed it queued wake audio, forward replies to the browser.
+
+    A completed answer starts a follow-up window instead of ending the session, so the person can ask
+    another question without saying the wake word again. New audio cancels the pending stop.
+    """
 
     def __init__(self, hub: "WakeHub", feed: SessionFeed):
         self._hub, self._feed, self._stop_queued = hub, feed, False
+        self._followup: asyncio.Task | None = None
+
+    def _cancel_followup(self) -> None:
+        if self._followup is not None and not self._followup.done():
+            self._followup.cancel()
+        self._followup = None
+
+    def close(self) -> None:
+        """Called when the session ends for any reason, so no timer outlives it."""
+        self._cancel_followup()
+
+    def _schedule_stop(self) -> None:
+        self._cancel_followup()
+        delay = max(0.0, float(self._hub.services.settings.wake_idle_seconds))
+
+        async def stop_soon() -> None:
+            try:
+                await asyncio.sleep(delay)
+                if not self._stop_queued:
+                    self._stop_queued = True
+                    self._feed.put(_text_msg({"type": "stop"}))
+            except asyncio.CancelledError:
+                pass   # the person spoke again, or the session ended
+
+        self._followup = asyncio.create_task(stop_soon())
 
     async def receive(self) -> dict:
         return await self._feed.receive()
 
     async def send_json(self, payload: dict) -> None:
         if payload.get("type") == "turn_complete" and not self._stop_queued:
-            # A wake session is one question and one answer. Ending it here re-arms the detector.
-            self._stop_queued = True
-            self._feed.put(_text_msg({"type": "stop"}))
+            self._schedule_stop()
         await self._hub._send_json(payload)
 
     async def send_bytes(self, data: bytes) -> None:
+        self._cancel_followup()   # a new question restarts the follow-up window
         await self._hub._send_bytes(data)
 
 
@@ -276,7 +304,7 @@ class WakeHub:
         feed = SessionFeed()
         self.session = feed
         feed.put(_text_msg({"type": "wake", "preroll_frames": preroll_n}))
-        started = False
+        started, sock = False, None
         try:
             for _ in range(preroll_n):
                 if self.stop.is_set():
@@ -300,14 +328,17 @@ class WakeHub:
                 self.emit("notice", text=text)
                 return
             started = True
+            sock = _SessionSocket(self, feed)
             await run_voice_session(
-                _SessionSocket(self, feed), self.user, self.services, self.registry, self.gateway, self.agent,
+                sock, self.user, self.services, self.registry, self.gateway, self.agent,
                 self.speaker, wake=True, device_name="panel", source="wake-browser")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("wake voice session ended: %s", type(exc).__name__)
         finally:
+            if sock is not None:
+                sock.close()
             if started:
                 self.release()
             self.session = None

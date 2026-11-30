@@ -93,7 +93,7 @@ run `python eden_wake.py --model C:\path\hey_eden.onnx`, set `WAKE_PHRASE=Hey Ed
 | Your right voice is rejected | enrol again in the real room; `WAKE_CHECK_SECONDS=3` in `.env` (a longer sample is more accurate); then, only after testing other people, `SPEAKER_THRESHOLD` |
 | Eden talks over itself or wakes on its own voice | use headphones, or keep the default (microphone muted while Eden talks) |
 | You want to interrupt Eden | `--allow-barge-in` (headphones only) |
-| It ends too soon or too late after you stop talking | `--idle-seconds` (default 8) and `--no-speech-seconds` (default 10) |
+| It ends too soon or too late after you stop talking | `--idle-seconds` (default 180, the follow-up window after a reply) and `--no-speech-seconds` (default 10, if only the wake word was said) |
 
 ## Security
 

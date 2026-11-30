@@ -18,6 +18,7 @@ ALLOWED_HOSTS = frozenset({
     "api.spotify.com",
     "accounts.spotify.com",
     "i.scdn.co",                           # Spotify album art, fetched by the server for the panel's player card
+    "mosaic.scdn.co",                      # Spotify playlist mosaics, fetched for the panel's playlist cards
     "api.open-meteo.com",                  # weather, no key needed
     "geocoding-api.open-meteo.com",        # weather for a named place, no key needed
     "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)
@@ -104,7 +105,7 @@ class Settings:
     wake_verify_timeout: float = 8.0      # give up if there is still not enough speech
     wake_mismatch: str = "limited"        # "limited": other voices get time + weather. "ignore": no session at all.
     wake_max_per_hour: int = 40           # sessions one device may open per hour (each one uses Gemini Live)
-    wake_idle_seconds: float = 45.0       # server-side backstop: end a wake session that sends no audio this long
+    wake_idle_seconds: float = 180.0      # follow-up window after an answer, and backstop with no audio at all
     wake_service_url: str = ""            # local detection container; empty = feature off
     wake_token_file: str = ""             # shared secret for the local detection container
     extra_allowed_hosts: tuple[str, ...] = ()  # tests only
@@ -182,7 +183,7 @@ class Settings:
             wake_verify_timeout=float(e("WAKE_VERIFY_TIMEOUT", "8")),
             wake_mismatch="ignore" if e("WAKE_MISMATCH", "limited").strip().lower() == "ignore" else "limited",
             wake_max_per_hour=int(e("WAKE_MAX_PER_HOUR", "40")),
-            wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "45")),
+            wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "180")),
             wake_service_url=e("WAKE_SERVICE_URL", "").strip().rstrip("/"),
             wake_token_file=e("WAKE_TOKEN_FILE", "").strip(),
         )

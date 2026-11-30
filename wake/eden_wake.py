@@ -53,7 +53,7 @@ def parse_args(argv=None):
     ap.add_argument("--threshold", type=float, default=0.5, help="0-1. Higher = fewer false wakes, more missed ones")
     ap.add_argument("--hits", type=int, default=1, help="how many 80 ms chunks in a row must score above the threshold")
     ap.add_argument("--preroll", type=float, default=2.0, help="seconds of audio before the wake word sent for the voice check")
-    ap.add_argument("--idle-seconds", type=float, default=8.0, help="quiet time after a reply before going back to listening")
+    ap.add_argument("--idle-seconds", type=float, default=180.0, help="quiet time after a reply before going back to listening")
     ap.add_argument("--no-speech-seconds", type=float, default=10.0, help="how long to wait if only the wake word was said")
     ap.add_argument("--cooldown", type=float, default=2.0, help="seconds to ignore the wake word after a session")
     ap.add_argument("--allow-barge-in", action="store_true", help="keep the microphone open while Eden talks (use headphones)")

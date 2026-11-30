@@ -737,7 +737,7 @@
   function orbText(state) {
     if (!me || !me.wake_available) return 'The wake word service is not set up';
     if (state === 'idle') return wake.enabled ? 'Getting ready to listen' : 'Always listening is off. Turn it on in Settings.';
-    return { armed: 'Listening for the wake word', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
+    return { armed: 'Listening for Eden', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
   }
   function setOrb(state) {
     orbState = state;
@@ -913,10 +913,13 @@
     setTimeout(pollPlayer, 6000);
   }
   const HOUSEHOLD = ['owner', 'family'];
-  const ART_RE = /^[0-9a-f]{40}$/;
+  const ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/;
   const sp = { allowed: false, connected: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0, volume: null,
-    device: null, timer: null, tick: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
-  const artUrl = (id) => (typeof id === 'string' && ART_RE.test(id) ? '/api/spotify/art/' + id : '');
+    device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
+  const SP_ART_REFRESH_MS = 60 * 1000;   // playlist art is background-refreshed every minute while Spotify is connected
+  let spArtStamp = Date.now();   // bumped by the background refresh so browser-cached covers are refetched
+  const artUrl = (id) => (typeof id === 'string' && ART_RE.test(id)
+    ? '/api/spotify/art/' + id + '?v=' + spArtStamp : '');
   const fmt = (ms) => { const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
   function startPlayer() {
@@ -927,9 +930,11 @@
     pollPlayer();
     sp.timer = setInterval(() => { if (!document.hidden) pollPlayer(); }, 5000);
     sp.tick = setInterval(tickProgress, 500);
+    sp.artTimer = setInterval(refreshPlaylistArt, SP_ART_REFRESH_MS);
   }
   function stopSpotify() {
-    clearInterval(sp.timer); clearInterval(sp.tick); sp.timer = sp.tick = null;
+    clearInterval(sp.timer); clearInterval(sp.tick); clearInterval(sp.artTimer);
+    sp.timer = sp.tick = sp.artTimer = null;
   }
   async function pollPlayer() {
     if (sp.busy || !sp.allowed) return;
@@ -1048,9 +1053,9 @@
   const SP_STALE_MS = 60000;
   const note = (box, text) => box.replaceChildren(el('p', { className: 'empty', textContent: text }));
 
-  async function spFetch(key, path) {
+  async function spFetch(key, path, force = false) {
     const hit = spView.data[key];
-    if (hit && Date.now() - spView.at[key] < SP_STALE_MS) return hit;
+    if (!force && hit && Date.now() - spView.at[key] < SP_STALE_MS) return hit;
     const d = await api(path);
     if (!d.error) { spView.data[key] = d; spView.at[key] = Date.now(); }
     return d;
@@ -1116,14 +1121,19 @@
     return card;
   }
 
-  async function loadPlaylists(boxId, limit) {
+  async function loadPlaylists(boxId, limit, force = false) {
     const box = $(boxId);
     try {
-      const d = await spFetch('playlists', '/spotify/playlists');
+      const d = await spFetch('playlists', '/spotify/playlists', force);
       if (d.error) { note(box, d.error); return; }
       if (!d.playlists.length) { note(box, 'No playlists yet. Ask Eden to make one, for example: "Make me a playlist of Afrobeats for the gym."'); return; }
       box.replaceChildren(...d.playlists.slice(0, limit).map(playlistCard));
     } catch (err) { note(box, err.message); }
+  }
+  async function refreshPlaylistArt() {
+    if (!sp.allowed || !sp.connected) return;   // nothing to refresh while Spotify is off
+    spArtStamp = Date.now();   // a new query string forces the browser past its cached covers
+    await Promise.all([loadPlaylists('sp-playlists-row', 6, true), loadPlaylists('sp-playlists', 30, true)]);
   }
   async function loadTop(boxId, range, limit) {
     const box = $(boxId);
@@ -1340,12 +1350,6 @@
     const stored = pref.get('nav');
     setCollapsed(stored ? stored === 'min' : window.innerWidth < 1180, false);
     document.querySelectorAll('[data-player] [data-f="toggle"]').forEach((b) => { b.dataset.icon = 'play'; });
-    document.querySelectorAll('.orb').forEach((o) => {
-      o.append(el('span', { className: 'swirl' }));
-      const sparks = el('span', { className: 'sparks' });
-      for (let n = 0; n < 16; n++) { const i = el('i'); i.style.setProperty('--a', (n * 22.5) + 'deg'); sparks.append(i); }
-      o.append(sparks);
-    });
     setOrb('idle');
   }
 

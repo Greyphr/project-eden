@@ -118,7 +118,7 @@ def make_env(folder, *, with_wake=True, with_token=True, wake_url=None, trigger_
     options = dict(data_dir=folder, master_key=Fernet.generate_key().decode(), gemini_api_key="g-key",
                    live_ws_url=f"ws://127.0.0.1:{gemini.port}/live", extra_allowed_hosts=("127.0.0.1",),
                    wake_token_file=str(token_file), wake_check_seconds=0.2, wake_min_seconds=0.1,
-                   wake_grace_seconds=0.2, wake_verify_timeout=2)
+                   wake_grace_seconds=0.2, wake_verify_timeout=2, wake_idle_seconds=0.5)
     if wake_url is not None:
         options["wake_service_url"] = wake_url
     elif with_wake:

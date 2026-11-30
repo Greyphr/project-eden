@@ -450,15 +450,20 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         items = r.json().get("items", []) if isinstance(r.json().get("items"), list) else []
         return {"tracks": [v for i in items if (v := music.shape_track_view(i)) and v["uri"]]}
 
-    @app.get("/api/spotify/art/{art}")
-    async def spotify_art(art: str, user: Authed):
-        """Album art, fetched by the server so the browser never contacts Spotify's image host."""
+    @app.get("/api/spotify/art/{ref:path}")
+    async def spotify_art(ref: str, user: Authed):
+        """Spotify cover art, fetched by the server so the browser never contacts Spotify's image hosts."""
         household(user)
-        if not music.ART_ID.match(art):
+        mosaic = music.MOSAIC_REF.fullmatch(ref)
+        if music.ART_ID.fullmatch(ref):
+            url = f"https://i.scdn.co/image/{ref}"
+        elif mosaic:
+            url = f"https://mosaic.scdn.co/{mosaic.group(1)}/{mosaic.group(2)}"
+        else:
             raise HTTPException(404, "No such picture.")
         view_limit(user, "art", 120)
         try:
-            r = await services.http.get(f"https://i.scdn.co/image/{art}")
+            r = await services.http.get(url)
         except Exception:
             raise HTTPException(404, "Picture unavailable.")
         ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()

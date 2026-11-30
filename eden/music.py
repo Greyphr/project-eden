@@ -159,27 +159,38 @@ def parse_track_ref(text: str) -> tuple[str, str]:
 
 # ------------------------------------------------------------------ panel player view
 # Shaped for the admin panel's Spotify card (not for the model). Every outside string is cleaned and length-limited,
-# and album art is reduced to a 40-character hex id: the server rebuilds the https://i.scdn.co URL itself, so a
-# hostile response can never make Eden fetch an arbitrary address.
+# and cover art is reduced to a safe reference: the server rebuilds Spotify's image URL itself, so a hostile
+# response can never make Eden fetch an arbitrary address. Album covers are a bare 40-hex id; playlist mosaics
+# are "m<size>:<hex>" because Spotify serves them from mosaic.scdn.co/<size>/<hex>.
 ART_ID = re.compile(r"^[0-9a-f]{40}$")
+MOSAIC_SIZES = ("60", "300", "640")
+MOSAIC_ID = re.compile(r"^(?:[0-9a-f]{40}){1,16}$")
+MOSAIC_REF = re.compile(r"^m(60|300|640):((?:[0-9a-f]{40}){1,16})$")
 TRACK_URI = re.compile(r"^spotify:track:[A-Za-z0-9]{22}$")
 CONTEXT_URI = re.compile(r"^spotify:(playlist|album|artist):[A-Za-z0-9]{22}$")
 
 
 def art_id(images) -> str | None:
-    """The hex id of the cover image closest to 300 px wide, or None."""
+    """A safe cover reference closest to 300 px wide, or None if Spotify gave us no usable image."""
     best, best_gap = None, None
     for im in images if isinstance(images, list) else []:
         if not isinstance(im, dict) or not isinstance(im.get("url"), str):
             continue
         parts = urlsplit(im["url"])
-        tail = parts.path.rsplit("/", 1)[-1]
-        if parts.scheme != "https" or parts.hostname != "i.scdn.co" or not ART_ID.match(tail):
+        segments = [p for p in parts.path.split("/") if p]
+        ref = None
+        if parts.scheme == "https" and parts.hostname == "i.scdn.co" \
+                and len(segments) == 2 and segments[0] == "image" and ART_ID.match(segments[1]):
+            ref = segments[1]
+        elif parts.scheme == "https" and parts.hostname == "mosaic.scdn.co" \
+                and len(segments) == 2 and segments[0] in MOSAIC_SIZES and MOSAIC_ID.match(segments[1]):
+            ref = "m" + segments[0] + ":" + segments[1]
+        if ref is None:
             continue
         width = im.get("width") if isinstance(im.get("width"), int) else 300
         gap = abs(width - 300)
         if best_gap is None or gap < best_gap:
-            best, best_gap = tail, gap
+            best, best_gap = ref, gap
     return best
 
 
@@ -224,7 +235,7 @@ def shape_recent(raw, limit: int = 12) -> list[dict]:
 
 
 def shape_playlist(p) -> dict | None:
-    """One of the person's playlists as the panel's cards show it. Cover art only survives if it is on i.scdn.co."""
+    """One of the person's playlists as the panel's cards show it. Covers only survive from Spotify's own hosts."""
     if not isinstance(p, dict):
         return None
     name, uri = clean(p.get("name"), 80), p.get("uri")

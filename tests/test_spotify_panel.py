@@ -9,10 +9,12 @@ from fastapi.testclient import TestClient
 
 from eden import music
 from eden.api import create_app
+from eden.config import ALLOWED_HOSTS
 from tests.conftest import PASS, FakeProvider
 
 ORIGIN = "http://127.0.0.1:8080"
 HASH = "ab67616d0000b273" + "0123456789abcdef0123456789abcdef"[:24]   # 16 + 24 = 40 hex chars
+MOSAIC = ("ab67616d00001e02" + "0" * 24) * 4   # Spotify mosaics concatenate 40-hex cover ids
 URI = "spotify:track:" + "A" * 22
 
 
@@ -30,7 +32,7 @@ class FakeSpotify:
     def __call__(self, req: httpx.Request):
         body = json.loads(req.content) if req.content else None
         self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), body))
-        if req.url.host == "i.scdn.co":
+        if req.url.host in {"i.scdn.co", "mosaic.scdn.co"}:
             return httpx.Response(200, content=b"\xff\xd8jpeg", headers={"content-type": self.art_type})
         if req.url.path == "/v1/me/player" and req.method == "GET":
             if self.idle:
@@ -46,7 +48,9 @@ class FakeSpotify:
                 {"name": "Gym <b>", "uri": "spotify:playlist:" + "P" * 22, "tracks": {"total": 13}, "owner": {"display_name": "Ada"},
                  "images": [{"url": f"https://i.scdn.co/image/{HASH}", "width": 640}]},
                 {"name": "Mosaic", "uri": "spotify:playlist:" + "Q" * 22, "items": {"total": 4},
-                 "images": [{"url": "https://mosaic.scdn.co/640/abc"}]},
+                 "images": [{"url": f"https://mosaic.scdn.co/300/{MOSAIC}", "width": 300}]},
+                {"name": "Foreign", "uri": "spotify:playlist:" + "R" * 22,
+                 "images": [{"url": "https://evil.example/x.png", "width": 300}]},
                 None, {"name": "bad uri", "uri": "https://evil.example"}]})
         if req.url.path == "/v1/me/top/tracks":
             return httpx.Response(200, json={"items": [spotify_track(), {"name": "No uri"}]})
@@ -162,15 +166,26 @@ def test_recent_is_deduplicated_and_search_drops_items_without_a_uri(panel):
     assert c.get("/api/spotify/search", params={"q": "  "}).json() == {"tracks": []}
 
 
-def test_art_is_served_from_our_origin_for_a_hex_id_only(panel):
+def test_art_is_served_from_our_origin_for_valid_spotify_ids_only(panel):
     c, _, fake = panel(); login(c)
+    assert "mosaic.scdn.co" in ALLOWED_HOSTS   # the proxy may reach this extra Spotify host, and no other
+
     r = c.get("/api/spotify/art/" + HASH)
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.headers["x-content-type-options"] == "nosniff"
     assert [e[1:3] for e in fake.log if e[1] == "i.scdn.co"] == [("i.scdn.co", "/image/" + HASH)]
-    for bad in ("../../etc/passwd", "zz" * 20, HASH + "0", HASH.upper()):
-        assert c.get("/api/spotify/art/" + bad).status_code == 404
+    assert c.get("/api/spotify/art/" + HASH, params={"v": "1"}).status_code == 200   # panel cache-bust query
+
+    mosaic = c.get("/api/spotify/art/m300:" + MOSAIC)
+    assert mosaic.status_code == 200 and mosaic.headers["content-type"] == "image/jpeg"
+    assert [e[1:3] for e in fake.log if e[1] == "mosaic.scdn.co"] == [("mosaic.scdn.co", "/300/" + MOSAIC)]
+    assert c.get("/api/spotify/art/m300:" + MOSAIC, params={"v": "2"}).status_code == 200
+
+    for bad in ("../../etc/passwd", "zz" * 20, HASH + "0", HASH.upper(),
+                "m300:zz", "m999:" + MOSAIC, "m300:" + "a" * 39, "m300:" + MOSAIC + "/etc"):
+        assert c.get("/api/spotify/art/" + bad).status_code == 404, bad
     c2, _, _ = panel(FakeSpotify(art_type="text/html")); login(c2)
     assert c2.get("/api/spotify/art/" + HASH).status_code == 404
+    assert c2.get("/api/spotify/art/m300:" + MOSAIC).status_code == 404
 
 
 def test_art_id_prefers_the_closest_size_and_rejects_other_hosts():
@@ -181,18 +196,28 @@ def test_art_id_prefers_the_closest_size_and_rejects_other_hosts():
     assert music.art_id([{"url": f"https://evil.example/image/{a}", "width": 300}, {"url": f"http://i.scdn.co/image/{a}"}]) is None
     assert music.art_id("nope") is None and music.art_id([{"url": "https://i.scdn.co/image/short"}]) is None
 
+    mosaics = [{"url": f"https://mosaic.scdn.co/640/{MOSAIC}", "width": 640},
+               {"url": f"https://mosaic.scdn.co/300/{MOSAIC}", "width": 300}]
+    assert music.art_id(mosaics) == "m300:" + MOSAIC
+    assert music.art_id([{"url": f"https://mosaic.scdn.co/300/{a}", "width": 300}]) == "m300:" + a
+    for bad in (f"https://mosaic.scdn.co/999/{MOSAIC}", f"https://mosaic.scdn.co/300/{'z' * 40}",
+                f"https://mosaic.scdn.co/300/{'a' * 39}", f"http://mosaic.scdn.co/300/{MOSAIC}",
+                f"https://mosaic.example/300/{MOSAIC}"):
+        assert music.art_id([{"url": bad, "width": 300}]) is None
+
 
 def test_outside_text_is_cleaned_before_it_reaches_the_panel():
     v = music.shape_track_view({"name": "Hi\x00\n<script>", "uri": "spotify:track:" + "A" * 22, "artists": [{"name": "X" * 500}]})
     assert "\x00" not in v["title"] and "\n" not in v["title"] and len(v["artist"]) <= 60
 
 
-def test_playlists_are_shaped_and_only_i_scdn_cover_art_survives(panel):
+def test_playlists_are_shaped_and_only_spotify_cover_art_survives(panel):
     c, _, _ = panel(); login(c)
     d = c.get("/api/spotify/playlists").json()["playlists"]
-    assert [p["name"] for p in d] == ["Gym <b>", "Mosaic"]                     # null and bad-URI entries dropped
+    assert [p["name"] for p in d] == ["Gym <b>", "Mosaic", "Foreign"]          # null and bad-URI entries dropped
     assert d[0]["tracks"] == 13 and d[0]["owner"] == "Ada" and d[0]["art"] == HASH
-    assert d[1]["tracks"] == 4 and d[1]["art"] is None                         # "items" count and a foreign image host
+    assert d[1]["tracks"] == 4 and d[1]["art"] == "m300:" + MOSAIC             # mosaic covers now show up too
+    assert d[2]["art"] is None                                                 # a foreign image host is still refused
 
 
 def test_top_tracks_follow_the_chosen_range_and_reject_anything_else(panel):

@@ -99,52 +99,37 @@ input[type=search]::-webkit-search-cancel-button { filter: invert(.8); }
 .chip.active { color: #fff; background: var(--v-wash); border-color: rgba(168,85,247,.8); box-shadow: 0 0 16px rgba(168,85,247,.3); }
 
 /* ------------------------------------------------------------------ the orb */
-.orb { --s: 160px; position: relative; display: inline-grid; place-items: center; width: var(--s); height: var(--s); padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; flex: none; isolation: isolate; }
-.orb { cursor: default; }
-.orb.lg { --s: 168px; } .orb.xl { --s: 128px; cursor: default; }
-.orb .halo { position: absolute; inset: -42%; z-index: -1; border-radius: 50%; background: radial-gradient(circle, rgba(168,85,247,.6), rgba(124,58,237,.2) 46%, transparent 68%); filter: blur(12px); opacity: .55; animation: breathe 6s ease-in-out infinite; }
-.orb .ring { position: absolute; inset: -5%; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 52%, rgba(216,180,254,.95) 80%, transparent 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px)); opacity: .45; animation: spin 14s linear infinite; }
-.orb .core { position: absolute; inset: 8%; border-radius: 50%; background: radial-gradient(circle at 34% 26%, #f5eaff 0, #c58cff 17%, #8d3ef2 46%, #3a1480 78%, #12062b 100%); box-shadow: inset 0 -12px 26px rgba(0,0,0,.5), inset 0 6px 18px rgba(255,255,255,.35), 0 0 46px rgba(168,85,247,.6); animation: breathe 6s ease-in-out infinite; transition: filter .5s; }
-.orb::before, .orb::after { content: ""; position: absolute; inset: 8%; border-radius: 50%; border: 1.5px solid rgba(216,180,254,.75); opacity: 0; pointer-events: none; }
-.orb[data-state="armed"] .halo { opacity: .3; } .orb[data-state="armed"] .core { filter: saturate(.6) brightness(.78); }
-.orb[data-state="armed"] .ring { opacity: .3; animation-duration: 20s; }
-.orb[data-state="listening"] .halo { opacity: .85; animation-duration: 2.4s; }
-.orb[data-state="listening"] .ring { opacity: .95; animation-duration: 3s; }
-.orb[data-state="listening"] .core { animation: pulse 1.5s ease-in-out infinite; }
-.orb[data-state="listening"]::before, .orb[data-state="listening"]::after { animation: ripple 2.4s ease-out infinite; }
-.orb[data-state="listening"]::after { animation-delay: 1.2s; }
-.orb[data-state="thinking"] .ring { opacity: 1; animation-duration: .9s; }
-.orb[data-state="thinking"] .core { filter: hue-rotate(-14deg) brightness(.82); animation: pulse 1s ease-in-out infinite; }
-.orb[data-state="speaking"] .halo { opacity: 1; animation-duration: 1.2s; }
-.orb[data-state="speaking"] .ring { opacity: .8; animation-duration: 5s; }
-.orb[data-state="speaking"] .core { animation: talk .55s ease-in-out infinite alternate; }
-.orb[data-state="speaking"]::before, .orb[data-state="speaking"]::after { animation: ripple 1.3s ease-out infinite; }
-.orb[data-state="speaking"]::after { animation-delay: .65s; }
-.orb .swirl { position: absolute; inset: 8%; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 16%, rgba(255,255,255,.4) 30%, transparent 44%, rgba(216,180,254,.34) 68%, transparent 86%); mix-blend-mode: screen; filter: blur(3px); animation: spin 7s linear infinite; pointer-events: none; }
-.orb .sparks { position: absolute; inset: 0; pointer-events: none; transition: opacity .4s; }
-.orb .sparks i { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #f3e8ff; box-shadow: 0 0 9px 1px rgba(168,85,247,.95); --k: .6; --t: 9s; animation: orbit var(--t) linear infinite, twinkle 1.8s ease-in-out infinite alternate; }
-.orb .sparks i:nth-child(4n+1) { --k: .56; --t: 8s; } .orb .sparks i:nth-child(4n+2) { --k: .66; --t: 12s; width: 3px; height: 3px; }
-.orb .sparks i:nth-child(4n+3) { --k: .76; --t: 15s; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; } .orb .sparks i:nth-child(4n) { --k: .62; --t: 6.5s; }
-.orb .sparks i:nth-child(even) { animation-direction: reverse, alternate; } .orb .sparks i:nth-child(3n) { animation-delay: -2s, -.6s; }
-.orb[data-state="armed"] .sparks { opacity: .4; }
-.orb[data-state="listening"] .sparks i { animation-duration: calc(var(--t) * .6), 1.2s; }
-.orb[data-state="thinking"] .sparks i { animation-duration: calc(var(--t) * .3), .5s; }
-.orb[data-state="thinking"] .swirl { animation-duration: 1.6s; }
-.orb[data-state="speaking"] .sparks { --boost: 1.32; }
-.orb[data-state="speaking"] .sparks i { animation-duration: calc(var(--t) * .4), .3s; }
-.orb[data-state="speaking"] .swirl { animation-duration: 2.4s; }
-.orb[data-state="speaking"] .core { animation: talk .55s ease-in-out infinite alternate, hue 1.6s ease-in-out infinite; }
-.orb[data-state="speaking"] .halo { transform: scale(1.18); }
-@keyframes orbit { from { transform: rotate(var(--a, 0deg)) translateX(calc(var(--s) * var(--k) * var(--boost, 1))); } to { transform: rotate(calc(var(--a, 0deg) + 360deg)) translateX(calc(var(--s) * var(--k) * var(--boost, 1))); } }
-@keyframes twinkle { from { opacity: .35; } to { opacity: 1; } }
-@keyframes hue { 0%, 100% { filter: hue-rotate(0deg) brightness(1); } 50% { filter: hue-rotate(42deg) brightness(1.28); } }
+/* The orb is drawn by /orb.js (Three.js); this file only sizes it, places the canvas and styles the symbol in the middle. */
+.orb { --s: 160px; --u: 1; position: relative; display: inline-grid; place-items: center; width: var(--s); height: var(--s); padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; flex: none; isolation: isolate; cursor: default; }
+.orb.lg { --s: 168px; } .orb.xl { --s: 128px; }
+.orb:not(.live) { background: radial-gradient(circle at 34% 26%, #f5eaff 0, #c58cff 17%, #8d3ef2 46%, #3a1480 78%, #12062b 100%); box-shadow: 0 0 46px rgba(168,85,247,.6); } /* no WebGL: a plain glow */
+.orb-canvas { position: absolute; inset: -60%; pointer-events: none; -webkit-mask: radial-gradient(ellipse 70% 70% at 50% 50%, #000 65%, transparent 100%); mask: radial-gradient(ellipse 70% 70% at 50% 50%, #000 65%, transparent 100%); }
+.orb-canvas canvas { display: block; width: 100%; height: 100%; }
+.orb-icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.orb-icon-inner { display: flex; align-items: center; justify-content: center; transform: scale(var(--u)); animation: orb-icon-in .25s ease-out; }
+.orb-svg { width: 34px; height: 34px; }
+.oi-pause { display: flex; gap: 7px; }
+.oi-pause span { width: 7px; height: 30px; border-radius: 3px; background: rgba(235,232,245,.92); box-shadow: 0 0 8px rgba(180,160,255,.6); animation: oi-breathe 2.6s ease-in-out infinite; }
+.oi-pause span:nth-child(2) { animation-delay: .3s; }
+.oi-ripple { position: relative; width: 40px; height: 40px; }
+.oi-ripple .ring { position: absolute; inset: 0; border: 2px solid rgba(232,212,255,.8); border-radius: 50%; animation: oi-ripple 1.6s ease-out infinite; }
+.oi-ripple .ring:nth-child(2) { animation-delay: .5s; } .oi-ripple .ring:nth-child(3) { animation-delay: 1s; }
+.oi-bars { display: flex; align-items: center; gap: 5px; height: 34px; }
+.oi-bars span { width: 5px; border-radius: 3px; background: rgba(235,240,255,.95); box-shadow: 0 0 8px rgba(120,200,255,.7); }
+.oi-listen span { height: 12px; animation: oi-listen 1.1s ease-in-out infinite; }
+.oi-talk span { height: 14px; animation: oi-talk .5s ease-in-out infinite; }
+.oi-bars span:nth-child(2), .oi-bars span:nth-child(4) { animation-delay: .12s; } .oi-bars span:nth-child(3) { animation-delay: .24s; }
+.oi-dots { display: flex; gap: 6px; }
+.oi-dots span { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,215,140,.9); box-shadow: 0 0 8px rgba(255,200,100,.5); animation: oi-think 1.4s ease-in-out infinite; }
+.oi-dots span:nth-child(2) { animation-delay: .25s; } .oi-dots span:nth-child(3) { animation-delay: .5s; }
+@keyframes orb-icon-in { from { opacity: 0; scale: .85; } to { opacity: 1; scale: 1; } }
+@keyframes oi-breathe { 0%, 100% { transform: scaleY(1); opacity: .85; } 50% { transform: scaleY(.82); opacity: 1; } }
+@keyframes oi-ripple { from { transform: scale(.4); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes oi-listen { 0%, 100% { height: 8px; } 50% { height: 22px; } }
+@keyframes oi-talk { 0%, 100% { height: 8px; } 50% { height: 30px; } }
+@keyframes oi-think { 0%, 100% { transform: scale(.7); opacity: .4; } 50% { transform: scale(1.3); opacity: 1; } }
 .orb-caption { font-size: 15px; color: var(--text); min-height: 1.5em; }
 
-@keyframes breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045); } }
-@keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
-@keyframes talk { from { transform: scale(.96); } to { transform: scale(1.1); } }
-@keyframes ripple { from { transform: scale(1); opacity: .8; } to { transform: scale(1.75); opacity: 0; } }
-@keyframes spin { to { transform: rotate(360deg); } }
 @keyframes drift { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(6vmax, 4vmax, 0) scale(1.15); } }
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
@@ -476,7 +461,6 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
   .card { padding: 16px; } .chat-tab { padding: 16px; } .log { max-height: calc(100dvh - 380px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
-  .orb .core, .orb .halo { animation: none !important; }
+  :not(.orb, .orb *), :not(.orb, .orb *)::before, :not(.orb, .orb *)::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
   [data-player][data-state="playing"] .viz i { transform: scaleY(.55); }
 }

@@ -19,6 +19,12 @@ ALLOWED_HOSTS = frozenset({
     "accounts.spotify.com",
     "i.scdn.co",                           # Spotify album art, fetched by the server for the panel's player card
     "mosaic.scdn.co",                      # Spotify playlist mosaics, fetched for the panel's playlist cards
+    # Spotify's other playlist cover servers (must match music.COVER_HOSTS)
+    "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com", "pickasso.spotifycdn.com",
+    "seed-mix-image.spotifycdn.com", "thisis-images.spotifycdn.com", "blend-playlist-covers.spotifycdn.com",
+    "daylist.spotifycdn.com", "mixed-media-images.spotifycdn.com", "wrapped-images.spotifycdn.com",
+    "thisis-images.scdn.co", "charts-images.scdn.co", "daily-mix.scdn.co", "dailymix-images.scdn.co",
+    "newjams-images.scdn.co", "lineup-images.scdn.co", "seeded-session-images.scdn.co",
     "api.open-meteo.com",                  # weather, no key needed
     "geocoding-api.open-meteo.com",        # weather for a named place, no key needed
     "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)
@@ -84,6 +90,7 @@ class Settings:
     brave_api_key: str = ""                 # web + image search; empty = search off
     brave_monthly_limit: int = 1000         # hard cap on search requests per month (Brave bills per request)
     brave_image_hosts: tuple[str, ...] = ("imgs.search.brave.com",)   # where Brave serves image thumbnails
+    youtube_api_key: str = ""               # finds the music video for the full screen player; empty = no video
     web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
@@ -134,7 +141,8 @@ class Settings:
     @property
     def allowed_hosts(self) -> frozenset[str]:
         images = frozenset(self.brave_image_hosts) if self.brave_api_key else frozenset()
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images
+        video = frozenset({"www.googleapis.com"}) if self.youtube_api_key else frozenset()
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video
 
     @classmethod
     def load(cls) -> "Settings":
@@ -163,6 +171,7 @@ class Settings:
             home_lon=_float("HOME_LON"),
             spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
             brave_api_key=read_secret("BRAVE_API_KEY"),
+            youtube_api_key=read_secret("YOUTUBE_API_KEY"),
             brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
             brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
             web_fetch=_bool("WEB_FETCH", True),

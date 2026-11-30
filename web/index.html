@@ -93,6 +93,7 @@
         <!-- ============================ Home -->
         <section id="tab-home" class="tab home">
           <article class="hero glass">
+            <div class="face-clock"><time id="face-time"></time><span id="face-date" class="muted"></span></div>
             <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"></span>
             <div class="hero-text">
               <h1 id="hello">Hello</h1>
@@ -108,7 +109,6 @@
                 <div class="p-meta">
                   <h3 data-f="title">Spotify is not connected</h3>
                   <p class="muted" data-f="artist"></p>
-                  <div class="viz" aria-hidden="true"></div>
                 </div>
               </div>
               <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
@@ -246,15 +246,16 @@
                       <h3 data-f="title">Nothing playing</h3>
                       <p class="sp-artist" data-f="artist"></p>
                       <p class="muted small" data-f="album"></p>
-                      <div class="viz" aria-hidden="true"></div>
                       <div class="hero-actions">
+                        <button type="button" class="ghost" data-sp="prev" data-show="active" aria-label="Previous"><i class="ico" data-icon="prev"></i><span>Previous</span></button>
                         <button type="button" class="listen" data-sp="toggle" data-f="toggle" data-show="active" aria-label="Play"><i class="ico" data-icon="play"></i><span data-f="toggle-text">Listen now</span></button>
                         <button type="button" class="listen" data-act="play-top" data-show="idle"><i class="ico" data-icon="play"></i><span>Play my top tracks</span></button>
-                        <button type="button" class="ghost" data-sp="next" data-show="active"><i class="ico" data-icon="next"></i><span>Next</span></button>
+                        <button type="button" class="ghost" data-sp="next" data-show="active" aria-label="Next"><i class="ico" data-icon="next"></i><span>Next</span></button>
                       </div>
                       <p class="muted small p-msg"><span data-f="device"></span> <span data-f="msg"></span></p>
                     </div>
                     <div class="p-stage"><div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div></div>
+                    <button type="button" id="np-expand" class="icon-btn ghost sm" aria-label="Full screen" aria-haspopup="dialog"><i class="ico" data-icon="expand"></i></button>
                   </article>
 
                   <div class="sp-block">
@@ -356,6 +357,29 @@
         </section>
       </div>
     </div>
+  </div>
+
+  <div id="npfull" class="npf" data-player data-backdrop data-state="off" role="dialog" aria-modal="true" aria-label="Now playing, full screen" hidden>
+    <div id="npf-video" class="npf-video" aria-hidden="true"></div>
+    <header class="npf-top">
+      <button type="button" id="npf-back" class="ghost npf-back"><i class="ico" data-icon="chevron-left"></i><span>Back</span></button>
+    </header>
+    <footer class="npf-foot">
+      <div class="npf-song">
+        <div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div>
+        <div class="npf-meta">
+          <h2 data-f="title">Nothing playing</h2>
+          <p data-f="artist"></p>
+          <p id="npf-note" class="muted small" role="status"></p>
+        </div>
+      </div>
+      <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
+      <div class="npf-ctrl">
+        <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
+        <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
+        <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+      </div>
+    </footer>
   </div>
 
   <div id="dial" class="dial-wrap" role="dialog" aria-modal="true" aria-label="Quick launch" hidden></div>

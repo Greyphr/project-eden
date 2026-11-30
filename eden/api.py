@@ -37,6 +37,7 @@ from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
 from .voice_events import configure as configure_voice_events
 from .wake_hub import WakeHub
+from .youtube import YouTubeError, YouTubeVideos
 
 log = logging.getLogger("eden.api")
 COOKIE = "eden_session"
@@ -110,6 +111,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     configure_voice_events(events)
     services.spotify = spotify.SpotifyService(services)
     services.web = webtools.WebService(services)
+    videos = YouTubeVideos(settings.youtube_api_key, http)
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
     services.devices = DeviceStore(db)
@@ -459,7 +461,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             url = f"https://i.scdn.co/image/{ref}"
         elif mosaic:
             url = f"https://mosaic.scdn.co/{mosaic.group(1)}/{mosaic.group(2)}"
-        else:
+        elif not (url := music.cover_url(ref)):
             raise HTTPException(404, "No such picture.")
         view_limit(user, "art", 120)
         try:
@@ -472,6 +474,21 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         return Response(r.content, media_type=ctype, headers={
             "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    @app.get("/api/youtube/video")
+    async def youtube_video(user: Authed, title: str = "", artist: str = ""):
+        """The id of the music video for a song, for the full screen player. The key never leaves the server."""
+        household(user)
+        if not videos.configured:
+            return {"configured": False, "video": None}
+        title, artist = music.clean(title, 80), music.clean(artist, 120)
+        if not title:
+            return {"configured": True, "video": None}
+        view_limit(user, "video", 20)
+        try:
+            return {"configured": True, "video": await videos.find(title, artist)}
+        except YouTubeError as e:
+            return {"configured": True, "video": None, "error": str(e)}
 
     @app.post("/api/spotify/control")
     async def spotify_control(body: SpotifyControlBody, user: Mutating):

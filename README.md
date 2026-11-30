@@ -74,6 +74,12 @@ in the Spotify tab once to grant the extra permissions.
 Spotify's rules for personal (development-mode) apps: the app owner needs Premium, one app per developer, at most 5 users, and Spotify no longer
 offers recommendation or "similar artists" data to new apps, so those ideas come from Eden, not Spotify.
 
+**Full screen player with music video.** In **Spotify > Discover**, the corner button on Now playing opens a full screen view.
+To show the song's YouTube video behind it, enable *YouTube Data API v3* at console.cloud.google.com, create an API key, put it in `.env` as
+`YOUTUBE_API_KEY`, then `docker compose up -d --build`. The video is muted (sound stays on Spotify) and only roughly in step with it.
+Without a key the view shows the album art. With it, the browser loads the player from youtube-nocookie.com, so YouTube sees what is watched;
+the server sends the song title and artist to Google to find the video. The default free quota covers about 100 new songs a day.
+
 ## Internet access (search, pictures, reading pages)
 
 1. Get a key at api-dashboard.search.brave.com (Brave bills per request and includes a small free monthly credit).

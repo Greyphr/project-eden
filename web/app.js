@@ -39,7 +39,7 @@
   }
 
   function show(loggedIn) {
-    if (!loggedIn) { stopApprovalPolling(); closeVoiceLog(); stopSpotify(); }
+    if (!loggedIn) { stopApprovalPolling(); closeVoiceLog(); stopSpotify(); closeFull(); }
     $('login').hidden = loggedIn; $('app').hidden = !loggedIn;
     document.body.classList.toggle('in-app', loggedIn); leaving = !loggedIn;
   }
@@ -691,6 +691,7 @@
     trend: 'M3 17l6-6 4 4 8-8M15 7h6v6',
     clock: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 7v5l3 2',
     server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01',
+    expand: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
     leaf: 'M5 19c0-8 5-14 15-14 0 10-6 15-14 15M5 19c2-4 5-7 9-9',
   };
   const FILLED = new Set(['play', 'pause']);
@@ -759,6 +760,7 @@
     const t = document.querySelector('#tabs button[data-tab="' + name + '"]');
     if (!t || t.hidden) return;
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
+    $('app').dataset.tab = t.dataset.tab;
     document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + t.dataset.tab; });
     if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();
     if (t.dataset.tab === 'memory') loadFacts();
@@ -840,11 +842,37 @@
     $('wake-na').hidden = !!me.wake_available;
     $('who').textContent = name; $('who-role').textContent = me.user.role; $('chip-name').textContent = name;
     $('avatar').textContent = $('chip-avatar').textContent = name.trim().charAt(0).toUpperCase() || '?';
-    const h = new Date().getHours();
-    $('hello').textContent = `${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}, ${name.trim().split(/\s+/)[0]}`;
+    paintClock();
     setOrb(baselineOrb());
   }
   function paintHome() { paintUser(); mirrorChat(); }
+
+  // The clock, date and greeting. A wall terminal stays open for days, so they are repainted on a timer.
+  function paintClock() {
+    const d = new Date(), h = d.getHours();
+    $('face-time').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    $('face-date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    if (!me) return;
+    const first = (me.user.display_name || me.user.name || '?').trim().split(/\s+/)[0];
+    $('hello').textContent = `${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}, ${first}`;
+  }
+
+  // Scrolling text fades out at an edge only while there is more of it past that edge.
+  function watchEdges() {
+    [document.querySelector('.stage'), $('log'), $('home-chat')].forEach((box) => {
+      let queued = false;
+      const paint = () => {
+        queued = false;
+        box.classList.toggle('fade-top', box.scrollTop > 2);
+        box.classList.toggle('fade-bottom', box.scrollHeight - box.clientHeight - box.scrollTop > 2);
+      };
+      const later = () => { if (!queued) { queued = true; requestAnimationFrame(paint); } };
+      box.addEventListener('scroll', later, { passive: true });
+      new ResizeObserver(later).observe(box);
+      new MutationObserver(later).observe(box, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+      later();
+    });
+  }
 
   function mirrorChat() {
     const box = $('home-chat');
@@ -916,9 +944,11 @@
   const ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/;
   const sp = { allowed: false, connected: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0, volume: null,
     device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
+  // Playlist covers from Spotify's other image servers: "c:<host>:<path>". The server checks the host against its list.
+  const CDN_ART_RE = /^c:[a-z0-9-]+\.(?:spotifycdn\.com|scdn\.co):[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
   const SP_ART_REFRESH_MS = 60 * 1000;   // playlist art is background-refreshed every minute while Spotify is connected
   let spArtStamp = Date.now();   // bumped by the background refresh so browser-cached covers are refetched
-  const artUrl = (id) => (typeof id === 'string' && ART_RE.test(id)
+  const artUrl = (id) => (typeof id === 'string' && (ART_RE.test(id) || CDN_ART_RE.test(id))
     ? '/api/spotify/art/' + id + '?v=' + spArtStamp : '');
   const fmt = (ms) => { const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -1002,6 +1032,7 @@
     $('mini').hidden = state === 'off';
     document.title = state === 'playing' && t ? `${t.title} - Eden` : 'Eden';
     paintProgress();
+    syncVideo();
   }
   function paintProgress() {
     const t = sp.playing, dur = t ? t.duration_ms : 0, pos = sp.seeking ? sp.seekTo : nowMs();
@@ -1028,7 +1059,8 @@
   }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-sp]'); if (!b) return;
-    if (b.dataset.sp === 'toggle') spToggle(); else spControl(b.dataset.sp);
+    if (b.dataset.sp === 'toggle') spToggle();
+    else spControl(b.dataset.sp === 'prev' ? 'previous' : b.dataset.sp);   // the server calls it "previous"
   });
   document.addEventListener('input', (e) => {
     const f = e.target.dataset && e.target.dataset.f;
@@ -1047,6 +1079,63 @@
       setTimeout(pollPlayer, 700);
     } else if (f === 'vol') { sp.volume = Number(e.target.value); spControl('volume', sp.volume); }
   });
+
+  // ---------- full screen now playing, with the song's YouTube video behind it
+  // The video is always muted: the sound is Spotify's. It follows play, pause and seek, but a music video's
+  // intro can be longer or shorter than the track, so picture and sound are only roughly in step.
+  const YT_ORIGIN = 'https://www.youtube-nocookie.com';
+  const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+  const full = { key: '', frame: null, playing: null, pos: 0, at: 0 };
+
+  function openFull() {
+    const box = $('npfull'); if (!box.hidden) return;
+    box.hidden = false; paintPlayer(); $('npf-back').focus();
+    if (box.requestFullscreen) box.requestFullscreen().catch(() => { /* the page overlay still covers the screen */ });
+  }
+  function closeFull() {
+    const box = $('npfull'); if (box.hidden) return;
+    box.hidden = true; dropVideo(); full.key = '';
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    $('np-expand').focus();
+  }
+  function dropVideo() { full.frame = null; $('npf-video').replaceChildren(); }
+  function ytCommand(func, args = []) {
+    if (full.frame && full.frame.contentWindow) full.frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), YT_ORIGIN);
+  }
+  // Record where the video was last told to be.
+  function markVideo() { full.playing = sp.isPlaying; full.pos = nowMs(); full.at = Date.now(); }
+  function syncVideo() {
+    if ($('npfull').hidden) return;
+    const t = sp.playing, key = t ? t.uri || `${t.title}|${t.artist}` : '';
+    if (key !== full.key) { full.key = key; dropVideo(); $('npf-note').textContent = ''; if (t) loadVideo(t, key); return; }
+    if (!full.frame) return;
+    const expected = full.pos + (full.playing ? Date.now() - full.at : 0);
+    if (Math.abs(nowMs() - expected) > 4000) { ytCommand('seekTo', [Math.floor(nowMs() / 1000), true]); markVideo(); }
+    if (full.playing !== sp.isPlaying) { ytCommand(sp.isPlaying ? 'playVideo' : 'pauseVideo'); markVideo(); }
+  }
+  async function loadVideo(t, key) {
+    let d;
+    try { d = await api('/youtube/video?' + new URLSearchParams({ title: t.title, artist: t.artist || '' })); }
+    catch (err) { d = { error: err.message }; }
+    if (full.key !== key || $('npfull').hidden) return;   // the song changed or the view closed while we waited
+    if (typeof d.video !== 'string' || !YT_ID.test(d.video)) {
+      $('npf-note').textContent = d.error || (d.configured === false ? 'Add YOUTUBE_API_KEY to .env to see music videos here.' : 'No video found for this song.');
+      return;
+    }
+    const q = new URLSearchParams({ autoplay: '1', mute: '1', controls: '0', disablekb: '1', playsinline: '1', rel: '0',
+      loop: '1', playlist: d.video, enablejsapi: '1', origin: location.origin, start: String(Math.floor(nowMs() / 1000)) });
+    const f = el('iframe', { title: 'Music video', tabIndex: -1 });
+    f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+    f.setAttribute('allow', 'autoplay; encrypted-media');
+    f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');   // YouTube refuses to play without a referrer (error 153)
+    f.addEventListener('load', () => setTimeout(() => { if (full.frame === f && !sp.isPlaying) ytCommand('pauseVideo'); }, 800));
+    f.src = `${YT_ORIGIN}/embed/${d.video}?${q}`;
+    full.frame = f; markVideo(); $('npf-video').replaceChildren(f);
+  }
+  $('np-expand').addEventListener('click', openFull);
+  $('npf-back').addEventListener('click', closeFull);
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) closeFull(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('npfull').hidden) closeFull(); });
 
   // ---------- Spotify page: Discover, Search, Playlists, Top tracks, Recently played
   const spView = { sec: 'discover', range: 'medium', data: {}, at: {} };
@@ -1111,7 +1200,12 @@
   function playlistCard(p) {
     const u = artUrl(p.art);
     const cover = el('span', { className: 'pl-cover' });
-    if (u) cover.append(el('img', { src: u, alt: '', loading: 'lazy' })); else cover.append(el('b', { textContent: p.name.trim().charAt(0).toUpperCase() || '?' }));
+    const letter = () => el('b', { textContent: p.name.trim().charAt(0).toUpperCase() || '?' });
+    if (u) {
+      const img = el('img', { src: u, alt: '', loading: 'lazy' });
+      img.addEventListener('error', () => img.replaceWith(letter()));   // a picture that fails shows the letter, not a broken icon
+      cover.append(img);
+    } else cover.append(letter());
     const card = el('button', { type: 'button', className: 'pl-card' }, cover,
       el('span', { className: 'pl-play' }, el('i', { className: 'ico' }, icon('play'))),
       el('strong', { textContent: p.name }),
@@ -1346,11 +1440,12 @@
 
   function initUi() {
     paintIcons();
-    $('app').querySelectorAll('.viz').forEach((v) => v.append(...Array.from({ length: 28 }, () => el('i'))));
     const stored = pref.get('nav');
     setCollapsed(stored ? stored === 'min' : window.innerWidth < 1180, false);
     document.querySelectorAll('[data-player] [data-f="toggle"]').forEach((b) => { b.dataset.icon = 'play'; });
     setOrb('idle');
+    watchEdges();
+    paintClock(); setInterval(paintClock, 5000);
   }
 
   window.addEventListener('beforeunload', () => { leaving = true; closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify(); });

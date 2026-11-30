@@ -6,6 +6,7 @@ cleaned and length-limited, and it only ever travels as tool DATA, never inside 
 """
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -162,10 +163,32 @@ def parse_track_ref(text: str) -> tuple[str, str]:
 # and cover art is reduced to a safe reference: the server rebuilds Spotify's image URL itself, so a hostile
 # response can never make Eden fetch an arbitrary address. Album covers are a bare 40-hex id; playlist mosaics
 # are "m<size>:<hex>" because Spotify serves them from mosaic.scdn.co/<size>/<hex>.
+log = logging.getLogger(__name__)
 ART_ID = re.compile(r"^[0-9a-f]{40}$")
 MOSAIC_SIZES = ("60", "300", "640")
 MOSAIC_ID = re.compile(r"^(?:[0-9a-f]{40}){1,16}$")
 MOSAIC_REF = re.compile(r"^m(60|300|640):((?:[0-9a-f]{40}){1,16})$")
+# Playlist covers also come from these Spotify image servers (uploaded pictures, mixes, "This Is", charts and so on).
+# Their reference is "c:<host>:<path>": the host must be in this list and the path may only be plain segments.
+COVER_HOSTS = frozenset({
+    "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com", "pickasso.spotifycdn.com",
+    "seed-mix-image.spotifycdn.com", "thisis-images.spotifycdn.com", "blend-playlist-covers.spotifycdn.com",
+    "daylist.spotifycdn.com", "mixed-media-images.spotifycdn.com", "wrapped-images.spotifycdn.com",
+    "thisis-images.scdn.co", "charts-images.scdn.co", "daily-mix.scdn.co", "dailymix-images.scdn.co",
+    "newjams-images.scdn.co", "lineup-images.scdn.co", "seeded-session-images.scdn.co",
+})
+COVER_PATH = re.compile(r"^(?=.{1,300}$)[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$")
+COVER_REF = re.compile(r"^c:([a-z0-9.-]+):(.+)$")
+
+
+def cover_url(ref: str) -> str | None:
+    """The image address for a "c:" reference, or None if the host or path is not acceptable."""
+    m = COVER_REF.fullmatch(ref)
+    if not m or m.group(1) not in COVER_HOSTS or not COVER_PATH.fullmatch(m.group(2)):
+        return None
+    return f"https://{m.group(1)}/{m.group(2)}"
+
+
 TRACK_URI = re.compile(r"^spotify:track:[A-Za-z0-9]{22}$")
 CONTEXT_URI = re.compile(r"^spotify:(playlist|album|artist):[A-Za-z0-9]{22}$")
 
@@ -185,6 +208,9 @@ def art_id(images) -> str | None:
         elif parts.scheme == "https" and parts.hostname == "mosaic.scdn.co" \
                 and len(segments) == 2 and segments[0] in MOSAIC_SIZES and MOSAIC_ID.match(segments[1]):
             ref = "m" + segments[0] + ":" + segments[1]
+        elif parts.scheme == "https" and parts.netloc == parts.hostname and not parts.query and not parts.fragment:
+            candidate = f"c:{parts.hostname}:{parts.path[1:]}"
+            ref = candidate if cover_url(candidate) else None
         if ref is None:
             continue
         width = im.get("width") if isinstance(im.get("width"), int) else 300
@@ -234,6 +260,19 @@ def shape_recent(raw, limit: int = 12) -> list[dict]:
     return out
 
 
+_refused_hosts: set[str] = set()
+
+
+def _note_refused(images) -> None:
+    """Log (once each) the host of a cover Eden would not show, so a new Spotify image server can be spotted."""
+    for im in images if isinstance(images, list) else []:
+        url = im.get("url") if isinstance(im, dict) else None
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+        if host and host not in _refused_hosts and len(_refused_hosts) < 50:
+            _refused_hosts.add(host)
+            log.warning("playlist cover not shown, image host or address not accepted: %s", clean(host, 100))
+
+
 def shape_playlist(p) -> dict | None:
     """One of the person's playlists as the panel's cards show it. Covers only survive from Spotify's own hosts."""
     if not isinstance(p, dict):
@@ -244,5 +283,8 @@ def shape_playlist(p) -> dict | None:
     counts = p.get("items") if isinstance(p.get("items"), dict) else p.get("tracks")
     total = counts.get("total") if isinstance(counts, dict) else None
     owner = p.get("owner") if isinstance(p.get("owner"), dict) else {}
+    art = art_id(p.get("images"))
+    if art is None:
+        _note_refused(p.get("images"))
     return {"name": name, "uri": uri, "tracks": _whole(total) if isinstance(total, int) else None,
-            "owner": clean(owner.get("display_name"), 40), "art": art_id(p.get("images"))}
+            "owner": clean(owner.get("display_name"), 40), "art": art}

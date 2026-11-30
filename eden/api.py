@@ -7,11 +7,11 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent import ChatAgent
 from .audit import AuditLog
@@ -26,6 +26,7 @@ from .llm.openai_compat import make_groq, make_openrouter
 from .llm.openai_provider import OpenAIProvider
 from .llm.router import LLMRouter
 from .learn import Learner
+from . import music
 from .memory import MemoryStore
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
@@ -65,6 +66,31 @@ class ChatBody(Strict):
 
 class ApproveBody(Strict):
     passphrase: str = Field(min_length=1, max_length=256)
+
+
+class SpotifyControlBody(Strict):
+    action: Literal["pause", "resume", "next", "previous", "volume"]
+    percent: int | None = Field(default=None, ge=0, le=100)
+
+
+class SpotifyPlayBody(Strict):
+    """Play ONE of: a song, a short list of songs, or a playlist/album/artist. Queueing only takes a single song."""
+    uri: str | None = Field(default=None, pattern=music.TRACK_URI.pattern)
+    uris: list[Annotated[str, Field(pattern=music.TRACK_URI.pattern)]] | None = Field(default=None, min_length=1, max_length=30)
+    context: str | None = Field(default=None, pattern=music.CONTEXT_URI.pattern)
+    queue: bool = False
+
+    @model_validator(mode="after")
+    def one_target(self):
+        if sum(x is not None for x in (self.uri, self.uris, self.context)) != 1:
+            raise ValueError("Send exactly one of uri, uris or context.")
+        if self.queue and self.uri is None:
+            raise ValueError("Only a single song can be queued.")
+        return self
+
+
+class SpotifySeekBody(Strict):
+    position_ms: int = Field(ge=0, le=36_000_000)
 
 
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
@@ -143,6 +169,22 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         fwd = ws.headers.get("x-forwarded-for", "")
         return fwd.split(",")[0].strip() or (ws.client.host if ws.client else "?")
 
+    launch_tasks: set[asyncio.Task] = set()
+
+    def launch_sender(ws: WebSocket):
+        """A callback that tells this open panel to start the Spotify app. It is called from plain code, so the send runs as a task."""
+        async def send() -> None:
+            try:
+                await ws.send_json({"type": "open_spotify"})
+            except Exception:
+                pass   # the panel closed; nothing to open
+
+        def go() -> None:
+            task = asyncio.get_running_loop().create_task(send())
+            launch_tasks.add(task)
+            task.add_done_callback(launch_tasks.discard)
+        return go
+
     def session_of(request: Request) -> tuple[User, str]:
         res = services.users.get_session(request.cookies.get(COOKIE))
         if not res:
@@ -211,7 +253,14 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def chat(body: ChatBody, user: Mutating):
         if not limiter.allow(f"chat:{user.id}", 20, 60):
             raise HTTPException(429, "Slow down a little.")
-        out = await agent.handle(user, body.message, channel="text")
+        asked = []   # typed chat has no open socket to act on at once, so the panel opens the app when this reply arrives
+        forget = services.spotify.add_launcher(user.id, lambda: asked.append(True), live=False)
+        try:
+            out = await agent.handle(user, body.message, channel="text")
+        finally:
+            forget()
+        if asked:
+            out["open_spotify"] = True
         if user.role != "owner":
             out.pop("detail", None)   # technical error text is for the owner only
         return out
@@ -314,6 +363,150 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         services.spotify.disconnect(user.id)
         services.audit.append(f"user:{user.name}", "spotify.disconnected", {})
         return {"ok": True}
+
+
+    # ---- panel player: what the Spotify tab and the Home card show and do.
+    # Controls go through the Policy Gateway (same tools, roles, limits and audit as chat). Reads, seeking and
+    # "play this exact song" are user clicks on the song list, so they are role-checked, rate-limited and CSRF-guarded here.
+    CONTROL_TOOLS = {"pause": "spotify_pause", "resume": "spotify_resume", "next": "spotify_next",
+                     "previous": "spotify_previous", "volume": "spotify_volume"}
+
+    def household(user: User) -> None:
+        if user.role not in spotify.HOUSEHOLD:
+            raise HTTPException(403, "Not allowed.")
+
+    def view_limit(user: User, key: str, per_min: int) -> None:
+        if not limiter.allow(f"sp-{key}:{user.id}", per_min, 60):
+            raise HTTPException(429, "Slow down a little.")
+
+    @app.get("/api/spotify/player")
+    async def spotify_player(user: Authed):
+        household(user)
+        if not services.spotify.is_connected(user.id):
+            return {"connected": False}
+        view_limit(user, "player", 90)
+        try:
+            r = await services.spotify.call(user.id, "GET", "/me/player")
+        except PermissionError as e:
+            return {"connected": False, "error": str(e)}
+        if r.status_code == 204:
+            return {"connected": True, "playing": None, "is_playing": False, "progress_ms": 0, "volume": None,
+                    "device": None, "shuffle": False}
+        if (err := spotify._data_error(r)):
+            return {"connected": True, **err}
+        return {"connected": True, **music.shape_player(r.json())}
+
+    @app.get("/api/spotify/recent")
+    async def spotify_recent(user: Authed):
+        household(user)
+        view_limit(user, "recent", 20)
+        try:
+            r = await services.spotify.call(user.id, "GET", "/me/player/recently-played", params={"limit": 30})
+        except PermissionError as e:
+            return {"tracks": [], "error": str(e)}
+        if (err := spotify._data_error(r)):
+            return {"tracks": [], **err}
+        return {"tracks": music.shape_recent(r.json())}
+
+    @app.get("/api/spotify/search")
+    async def spotify_find(user: Authed, q: str = ""):
+        household(user)
+        q = music.clean(q, 120)
+        if not q:
+            return {"tracks": []}
+        view_limit(user, "search", 30)
+        try:
+            r = await services.spotify.call(user.id, "GET", "/search", params={"q": q, "type": "track", "limit": 8})
+        except PermissionError as e:
+            return {"tracks": [], "error": str(e)}
+        if (err := spotify._data_error(r)):
+            return {"tracks": [], **err}
+        items = r.json().get("tracks", {}).get("items", []) if isinstance(r.json().get("tracks"), dict) else []
+        return {"tracks": [v for i in items if (v := music.shape_track_view(i)) and v["uri"]]}
+
+    @app.get("/api/spotify/playlists")
+    async def spotify_playlists(user: Authed):
+        household(user)
+        view_limit(user, "playlists", 20)
+        try:
+            r = await services.spotify.call(user.id, "GET", "/me/playlists", params={"limit": 30})
+        except PermissionError as e:
+            return {"playlists": [], "error": str(e)}
+        if (err := spotify._data_error(r)):
+            return {"playlists": [], **err}
+        items = r.json().get("items", []) if isinstance(r.json().get("items"), list) else []
+        return {"playlists": [v for i in items if (v := music.shape_playlist(i))]}
+
+    @app.get("/api/spotify/top")
+    async def spotify_top(user: Authed, span: Annotated[Literal["short", "medium", "long"], Query(alias="range")] = "medium"):
+        household(user)
+        view_limit(user, "top", 20)
+        try:
+            r = await services.spotify.call(user.id, "GET", "/me/top/tracks", params={"time_range": f"{span}_term", "limit": 20})
+        except PermissionError as e:
+            return {"tracks": [], "error": str(e)}
+        if (err := spotify._data_error(r)):
+            return {"tracks": [], **err}
+        items = r.json().get("items", []) if isinstance(r.json().get("items"), list) else []
+        return {"tracks": [v for i in items if (v := music.shape_track_view(i)) and v["uri"]]}
+
+    @app.get("/api/spotify/art/{art}")
+    async def spotify_art(art: str, user: Authed):
+        """Album art, fetched by the server so the browser never contacts Spotify's image host."""
+        household(user)
+        if not music.ART_ID.match(art):
+            raise HTTPException(404, "No such picture.")
+        view_limit(user, "art", 120)
+        try:
+            r = await services.http.get(f"https://i.scdn.co/image/{art}")
+        except Exception:
+            raise HTTPException(404, "Picture unavailable.")
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        if r.status_code != 200 or ctype not in {"image/jpeg", "image/png", "image/webp"} or len(r.content) > 1_000_000:
+            raise HTTPException(404, "Picture unavailable.")
+        return Response(r.content, media_type=ctype, headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    @app.post("/api/spotify/control")
+    async def spotify_control(body: SpotifyControlBody, user: Mutating):
+        household(user)
+        if body.action == "volume" and body.percent is None:
+            raise HTTPException(422, "Volume needs a percent from 0 to 100.")
+        args = {"percent": body.percent} if body.action == "volume" else {}
+        res = await gateway.invoke(user, CONTROL_TOOLS[body.action], args, channel="text")
+        if res.status != "ok":
+            raise HTTPException(403, res.message or "Not allowed.")
+        data = res.data or {}
+        return {"error": data["error"]} if "error" in data else {"ok": True}
+
+    @app.post("/api/spotify/play")
+    async def spotify_play_exact(body: SpotifyPlayBody, user: Mutating):
+        household(user)
+        view_limit(user, "play", 30)
+        try:
+            if body.queue:
+                r = await services.spotify.call(user.id, "POST", "/me/player/queue", params={"uri": body.uri})
+            else:
+                target = ({"uris": [body.uri]} if body.uri else {"uris": body.uris} if body.uris else {"context_uri": body.context})
+                r = await services.spotify.call(user.id, "PUT", "/me/player/play", json=target)
+        except PermissionError as e:
+            return {"error": str(e)}
+        if (err := spotify._friendly(r)):
+            return err
+        detail = {"uri": body.uri} if body.uri else {"songs": len(body.uris)} if body.uris else {"context": body.context}
+        services.audit.append(f"user:{user.name}", "spotify.queued" if body.queue else "spotify.played", detail)
+        return {"ok": True}
+
+    @app.post("/api/spotify/seek")
+    async def spotify_seek(body: SpotifySeekBody, user: Mutating):
+        household(user)
+        view_limit(user, "seek", 30)
+        try:
+            r = await services.spotify.call(user.id, "PUT", "/me/player/seek", params={"position_ms": body.position_ms})
+        except PermissionError as e:
+            return {"error": str(e)}
+        return spotify._friendly(r) or {"ok": True}
 
     # ------------------------------------------------------------ voice ID (local speaker check)
     MAX_CLIP = 16 * 32000  # 16 seconds of 16 kHz 16-bit audio
@@ -439,14 +632,18 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             await ws.close(code=4409)
             return
         active_voice.add(user.id)   # reserved BEFORE any await, so two quick connections cannot both get in
+        forget_launcher = None
         try:
             await ws.accept()
+            forget_launcher = services.spotify.add_launcher(user.id, launch_sender(ws))
             await run_voice_session(ws, user, services, registry, gateway, agent, services.speaker)
         except VoiceError as e:
             await ws.send_json({"type": "error", "text": str(e)})
         except Exception as e:
             log.warning("voice session error: %s", type(e).__name__)
         finally:
+            if forget_launcher:
+                forget_launcher()
             active_voice.discard(user.id)
             try:
                 await ws.close()
@@ -492,6 +689,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 active_voice.discard(user.id)
                 reserved = False
 
+        forget_launcher = services.spotify.add_launcher(user.id, launch_sender(ws))
         hub = WakeHub(browser=ws, user=user, services=services, registry=registry, gateway=gateway,
                       agent=agent, speaker=services.speaker, token=token,
                       url=settings.wake_service_url, try_reserve=try_reserve, release=release)
@@ -500,6 +698,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         except Exception as exc:
             log.warning("wake-live session error: %s", type(exc).__name__)
         finally:
+            forget_launcher()
             release()
             try:
                 await ws.close()

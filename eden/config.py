@@ -17,6 +17,7 @@ ALLOWED_HOSTS = frozenset({
     "openrouter.ai",                       # OpenRouter backup
     "api.spotify.com",
     "accounts.spotify.com",
+    "i.scdn.co",                           # Spotify album art, fetched by the server for the panel's player card
     "api.open-meteo.com",                  # weather, no key needed
     "geocoding-api.open-meteo.com",        # weather for a named place, no key needed
     "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)

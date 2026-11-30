@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from urllib.parse import urlsplit
 
 # What Eden asks Spotify for. Playback scopes were there from the start; the rest enable taste and playlists.
 SCOPE_LIST = (
@@ -154,3 +155,83 @@ def parse_track_ref(text: str) -> tuple[str, str]:
         if title.strip() and artist.strip():
             return title.strip(), artist.strip()
     return t, ""
+
+
+# ------------------------------------------------------------------ panel player view
+# Shaped for the admin panel's Spotify card (not for the model). Every outside string is cleaned and length-limited,
+# and album art is reduced to a 40-character hex id: the server rebuilds the https://i.scdn.co URL itself, so a
+# hostile response can never make Eden fetch an arbitrary address.
+ART_ID = re.compile(r"^[0-9a-f]{40}$")
+TRACK_URI = re.compile(r"^spotify:track:[A-Za-z0-9]{22}$")
+CONTEXT_URI = re.compile(r"^spotify:(playlist|album|artist):[A-Za-z0-9]{22}$")
+
+
+def art_id(images) -> str | None:
+    """The hex id of the cover image closest to 300 px wide, or None."""
+    best, best_gap = None, None
+    for im in images if isinstance(images, list) else []:
+        if not isinstance(im, dict) or not isinstance(im.get("url"), str):
+            continue
+        parts = urlsplit(im["url"])
+        tail = parts.path.rsplit("/", 1)[-1]
+        if parts.scheme != "https" or parts.hostname != "i.scdn.co" or not ART_ID.match(tail):
+            continue
+        width = im.get("width") if isinstance(im.get("width"), int) else 300
+        gap = abs(width - 300)
+        if best_gap is None or gap < best_gap:
+            best, best_gap = tail, gap
+    return best
+
+
+def _whole(value, default: int = 0, top: int = 10**9) -> int:
+    return min(max(value, 0), top) if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def shape_track_view(t) -> dict | None:
+    """A song or podcast episode as the panel shows it."""
+    if not isinstance(t, dict) or not clean(t.get("name")):
+        return None
+    uri = t.get("uri") if isinstance(t.get("uri"), str) and t["uri"].startswith("spotify:") else None
+    album = t.get("album") if isinstance(t.get("album"), dict) else {}
+    show = t.get("show") if isinstance(t.get("show"), dict) else {}
+    by = ", ".join(artist_names(t)[:3]) or clean(show.get("publisher"), 60) or clean(show.get("name"), 60)
+    return {"title": clean(t["name"], 80), "artist": by, "album": clean(album.get("name") or show.get("name"), 60),
+            "uri": uri, "art": art_id(album.get("images") or t.get("images")),
+            "duration_ms": _whole(t.get("duration_ms"))}
+
+
+def shape_player(raw) -> dict:
+    """GET /me/player -> what the panel's now-playing card needs."""
+    raw = raw if isinstance(raw, dict) else {}
+    dev = raw.get("device") if isinstance(raw.get("device"), dict) else {}
+    vol = dev.get("volume_percent")
+    return {"playing": shape_track_view(raw.get("item")), "is_playing": raw.get("is_playing") is True,
+            "progress_ms": _whole(raw.get("progress_ms")),
+            "volume": _whole(vol, top=100) if isinstance(vol, int) and not isinstance(vol, bool) else None,
+            "device": clean(dev.get("name"), 40) or None, "shuffle": raw.get("shuffle_state") is True}
+
+
+def shape_recent(raw, limit: int = 12) -> list[dict]:
+    out, seen = [], set()
+    for it in _items(raw):
+        v = shape_track_view(it.get("track") if isinstance(it, dict) else None)
+        if v and v["uri"] and v["uri"] not in seen:
+            seen.add(v["uri"])
+            out.append(v)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def shape_playlist(p) -> dict | None:
+    """One of the person's playlists as the panel's cards show it. Cover art only survives if it is on i.scdn.co."""
+    if not isinstance(p, dict):
+        return None
+    name, uri = clean(p.get("name"), 80), p.get("uri")
+    if not name or not isinstance(uri, str) or not CONTEXT_URI.match(uri):
+        return None
+    counts = p.get("items") if isinstance(p.get("items"), dict) else p.get("tracks")
+    total = counts.get("total") if isinstance(counts, dict) else None
+    owner = p.get("owner") if isinstance(p.get("owner"), dict) else {}
+    return {"name": name, "uri": uri, "tracks": _whole(total) if isinstance(total, int) else None,
+            "owner": clean(owner.get("display_name"), 40), "art": art_id(p.get("images"))}

@@ -1,4 +1,5 @@
 """Static checks for the admin panel's voice-log tab (the panel has no JS test runner)."""
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,19 +38,20 @@ def test_voice_log_feed_is_wired_with_backoff_and_session_grouping():
     assert "innerHTML" not in code and "insertAdjacentHTML" not in code
 
 
-def test_start_voice_keeps_the_microphone_reachable_and_approval_polling_stops():
+def test_start_wake_keeps_the_microphone_reachable_and_approval_polling_stops():
+    # Was written against startVoice, which is gone with click-to-talk; the same guarantee now covers startWake.
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    start = js.index("async function startVoice()")
+    start = js.index("async function startWake()")
     got_mic = js.index("getUserMedia", start)
-    assigned = js.index("mic = { stream, node: null, src: null }", got_mic)
-    opened_ws = js.index("ws = new WebSocket", got_mic)
+    assigned = js.index("wake.mic = { stream, src: null, node: null }", got_mic)
+    opened_ws = js.index("wake.ws = new WebSocket", got_mic)
     assert got_mic < assigned < opened_ws
-    assert "if (mic.src) mic.src.disconnect(); if (mic.node) mic.node.disconnect();" in js
+    assert "if (wake.mic.src) wake.mic.src.disconnect(); if (wake.mic.node) wake.mic.node.disconnect();" in js
     assert "approvalTimer = setInterval(refreshApprovals, 5000)" in js
     assert "clearInterval(approvalTimer)" in js
     assert "err.status === 401" in js
-    assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopVoice();" in js
-    assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopVoice();" in js[js.index("window.addEventListener('beforeunload'"):]
+    assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();" in js
+    assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();" in js[js.index("window.addEventListener('beforeunload'"):]
 
 
 def test_always_listening_toggle_uses_the_hub_and_releases_audio():
@@ -60,8 +62,8 @@ def test_always_listening_toggle_uses_the_hub_and_releases_audio():
     assert "new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/wake-live`)" in js
     assert "function releaseWakeAudio()" in js
     assert "if (m.text === 'Wake service unavailable')" in js
-    start = js.index("async function startVoice()")
-    assert "stopWake();" in js[start:js.index("function onVoiceJson", start)]
+    start = js.index("async function startWake()")
+    assert "stopWake(true);" in js[start:js.index("function onWakeLiveJson", start)]   # a reconnect keeps the answer playing
 
 
 def test_badge_styles_exist_for_every_filter():
@@ -76,3 +78,162 @@ def test_app_js_passes_node_check():
     assert node is not None, "node is required for the panel syntax check"
     result = subprocess.run([node, "--check", str(WEB / "app.js")], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_remake_has_home_first_and_every_tab_button():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    tabs = re.findall(r'<button data-tab="(\w+)"', html)
+    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "owner", "settings"]
+    for tab in tabs:
+        assert f'id="tab-{tab}"' in html
+    for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-top", "sp-recent", "sp-range"):
+        assert f'id="{widget}"' in html
+
+
+def test_orb_has_every_voice_state_and_the_js_drives_them():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for state in ("armed", "listening", "thinking", "speaking"):
+        assert f'.orb[data-state="{state}"]' in css
+        assert f"'{state}'" in js
+    assert "prefers-reduced-motion" in css
+
+
+def test_player_and_dial_use_only_the_new_spotify_endpoints():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for call in ("'/spotify/player'", "'/spotify/control'", "'/spotify/play'", "'/spotify/seek'", "'/spotify/recent'", "'/spotify/search?q='"):
+        assert call in js
+    assert "/api/spotify/art/" in js and "ART_RE = /^[0-9a-f]{40}$/" in js     # art only ever by 40-hex id, from our own origin
+    assert "HOUSEHOLD = ['owner', 'family']" in js
+
+
+def test_strict_csp_is_respected_by_the_markup_styles_and_script():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    code = "\n".join(line for line in js.splitlines() if not line.lstrip().startswith("//"))
+    assert "setAttribute('style'" not in code and "cssText" not in code and "outerHTML" not in code
+    assert "http://" not in css and "https://" not in css and "@import" not in css   # nothing remote; the font is self-hosted
+    assert "style=" not in html and "<style" not in html
+
+
+def test_font_is_self_hosted_and_the_panel_csp_allows_only_our_own_fonts():
+    assert (WEB / "fonts" / "outfit-latin.woff2").stat().st_size > 10_000
+    assert (WEB / "fonts" / "OFL-Outfit.txt").is_file()
+    assert "/fonts/outfit-latin.woff2" in (WEB / "style.css").read_text(encoding="utf-8")
+    caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
+    assert "font-src 'self';" in caddy and "default-src 'none'" in caddy
+
+
+def test_replies_are_rendered_as_markdown_from_dom_nodes_only():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for needle in ("function mdInline(", "function mdBlocks(", "el('strong', {}", "el('em', {}", "kind === 'eden'", "renderMd(live.node"):
+        assert needle in js
+    assert "protocol === 'https:' || u.protocol === 'http:'" in js        # only web links become links
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert ".msg.eden strong" in css and ".md-h" in css
+
+
+def test_there_is_no_click_to_talk_and_always_listening_is_on_by_default():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "voice-btn" not in html and "voice-btn" not in js                # no start-voice button
+    assert "toggleVoice" not in js and "startVoice" not in js               # nothing in the panel starts a session by hand
+    assert "closest('[data-orb]')" not in js                                # the orb is a status light, not a button
+    assert not re.search(r"<button[^>]*data-orb", html)
+    assert "tap to talk" not in (html + js).lower() and "tap the orb" not in (html + js).lower()
+    for gone in ("pill-voice", "pill-wake", "pill-spotify", 'class="pills"'):
+        assert gone not in html
+    settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
+    assert 'id="wake-toggle"' in settings and 'id="wake-state"' in settings
+    assert "pref.get('wake') !== 'off') startWake()" in js                    # default on
+    assert "pref.set('wake', on ? 'on' : 'off')" in js                        # the person's choice is remembered
+    assert "armResume(wake.ctx)" in js                                        # browsers keep audio paused until a click
+    assert "leaving = true;" in js                                            # logout never restarts the microphone
+
+
+def test_eden_voice_plays_through_one_page_long_context_that_tab_changes_never_touch():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "function outputCtx()" in js and "outCtx.state === 'closed'" in js
+    assert "playPcm(ev.data)" in js and "playPcm(ev.data, wake.ctx)" not in js   # not the microphone context that reconnects close
+    switch = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
+    assert "stopPlayback" not in switch and "stopWake" not in switch and "outCtx" not in switch
+    release = js[js.index("function releaseWakeAudio()"):js.index("function stopWake(")]
+    assert "outCtx" not in release                                              # dropping the mic never closes the speaker
+
+
+def test_home_has_no_status_pills_and_a_centred_now_playing_card():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    home = html[html.index('id="tab-home"'):html.index('id="tab-chat"')]
+    assert "Voice ready" not in home and "Always listening" not in home and "Spotify connected" not in home
+    np = home[home.index('class="np"'):home.index('class="widget glass recent"')]
+    assert np.index('data-sp="prev"') < np.index('data-sp="toggle"') < np.index('data-sp="next"')
+    assert 'class="p-ctrl"' in np and ".np .p-ctrl { justify-content: center;" in css
+
+
+def test_covers_are_rounded_squares_not_discs_and_the_hero_is_barely_blurred():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert "vinyl" not in html and "vinyl" not in css and ".disc" not in css and 'class="hub"' not in html
+    cover = next(line for line in css.splitlines() if line.startswith(".cover {"))
+    assert "aspect-ratio: 1" in cover and "border-radius: 20px" in cover and "border-radius: 50%" not in cover
+    hero = next(line for line in css.splitlines() if line.startswith(".sp-hero::before"))
+    blur = int(re.search(r"blur\((\d+)px\)", hero).group(1))
+    assert blur <= 12                                                         # it was 46px
+    bar_art = next(line for line in css.splitlines() if line.startswith(".bar-art {"))
+    assert "border-radius: 50%" not in bar_art
+
+
+def test_sidebar_mini_player_is_art_and_title_on_top_with_centred_controls_below():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    mini = html[html.index('id="mini"'):html.index('class="who-card"')]
+    assert 'class="mini"' in mini and "player" not in mini.split('data-player')[0]   # the .player grid used to override the layout
+    assert mini.index('class="mini-top"') < mini.index('class="mini-ctrl"')
+    assert mini.index('data-sp="prev"') < mini.index('data-sp="toggle"') < mini.index('data-sp="next"')
+    assert ".mini-ctrl { display: flex; align-items: center; justify-content: center;" in css
+
+
+def test_spotify_tab_has_no_premium_banner_and_connection_card_hides_once_connected():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "Premium" not in html and "open Spotify app" not in html
+    assert 'id="sp-connect"' in html
+    assert "$('sp-connect').hidden = s.connected && !s.needs_reconnect;" in js
+    settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
+    assert 'id="spotify-disconnect"' in settings                             # Disconnect moved here, so it is not lost
+
+
+def test_music_commands_open_the_spotify_app():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "function openSpotifyApp()" in js and "href: 'spotify:'" in js
+    assert "m.type === 'open_spotify'" in js and "if (d.open_spotify) openSpotifyApp();" in js
+    assert "Date.now() - lastLaunch < 20000" in js                            # one launch at a time, not a pop-up storm
+
+
+def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert "button.icon-btn { padding: 0; }" in css and "button.icon-btn.sm {" in css       # arrow centred in its circle
+    assert "#dial-open { margin-left: auto; }" in css                                        # user chip hugs the right edge
+    assert ".cmd input:not([type=checkbox]):not([type=range]) {" in css                      # search text clears the icon
+    assert ".field input:not([type=checkbox]):not([type=range]) { padding-right" in css
+    assert "#tabs button:hover .lbl, .shell.collapsed" not in css and "left: calc(100% + 16px)" not in css   # tooltip removed
+
+
+def test_orb_has_particles_and_a_louder_speaking_state():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for needle in (".orb .sparks i", "@keyframes orbit", ".orb .swirl", '.orb[data-state="speaking"] .core', "@keyframes hue"):
+        assert needle in css
+    assert "className: 'sparks'" in js and "n < 16" in js
+
+
+def test_spotify_page_has_every_section_and_a_player_bar():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for sec in ("discover", "search", "playlists", "top", "recent"):
+        assert f'data-sec="{sec}"' in html
+    assert 'class="sp-hero"' in html and 'class="sp-bar"' in html and 'data-act="play-top"' in html
+    for call in ("'/spotify/playlists'", "'/spotify/top?range='", "{ context: p.uri }", "{ uris }"):
+        assert call in js

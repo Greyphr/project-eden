@@ -1,0 +1,228 @@
+"""The panel's Spotify endpoints (player, recent, search, art, controls, play, seek) against a mocked Spotify."""
+import dataclasses
+import itertools
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from eden import music
+from eden.api import create_app
+from tests.conftest import PASS, FakeProvider
+
+ORIGIN = "http://127.0.0.1:8080"
+HASH = "ab67616d0000b273" + "0123456789abcdef0123456789abcdef"[:24]   # 16 + 24 = 40 hex chars
+URI = "spotify:track:" + "A" * 22
+
+
+def spotify_track(title="Essence", artist="Wizkid", uri=URI):
+    return {"name": title, "uri": uri, "duration_ms": 200000, "artists": [{"name": artist}],
+            "album": {"name": "Made in Lagos", "images": [
+                {"url": f"https://i.scdn.co/image/{HASH}", "width": 300, "height": 300},
+                {"url": "https://evil.example/x.png", "width": 300, "height": 300}]}}
+
+
+class FakeSpotify:
+    def __init__(self, idle=False, art_type="image/jpeg"):
+        self.log, self.idle, self.art_type = [], idle, art_type
+
+    def __call__(self, req: httpx.Request):
+        body = json.loads(req.content) if req.content else None
+        self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), body))
+        if req.url.host == "i.scdn.co":
+            return httpx.Response(200, content=b"\xff\xd8jpeg", headers={"content-type": self.art_type})
+        if req.url.path == "/v1/me/player" and req.method == "GET":
+            if self.idle:
+                return httpx.Response(204)
+            return httpx.Response(200, json={"is_playing": True, "progress_ms": 42000, "shuffle_state": False,
+                                             "device": {"name": "Ada's laptop", "volume_percent": 65},
+                                             "item": spotify_track()})
+        if req.url.path == "/v1/me/player/recently-played":
+            return httpx.Response(200, json={"items": [{"track": spotify_track()}, {"track": spotify_track()},
+                                                      {"track": spotify_track("Last Last", "Burna Boy", "spotify:track:" + "B" * 22)}]})
+        if req.url.path == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [
+                {"name": "Gym <b>", "uri": "spotify:playlist:" + "P" * 22, "tracks": {"total": 13}, "owner": {"display_name": "Ada"},
+                 "images": [{"url": f"https://i.scdn.co/image/{HASH}", "width": 640}]},
+                {"name": "Mosaic", "uri": "spotify:playlist:" + "Q" * 22, "items": {"total": 4},
+                 "images": [{"url": "https://mosaic.scdn.co/640/abc"}]},
+                None, {"name": "bad uri", "uri": "https://evil.example"}]})
+        if req.url.path == "/v1/me/top/tracks":
+            return httpx.Response(200, json={"items": [spotify_track(), {"name": "No uri"}]})
+        if req.url.path == "/v1/search":
+            return httpx.Response(200, json={"tracks": {"items": [spotify_track(), {"name": "No uri"}]}})
+        return httpx.Response(204)
+
+    def calls(self, method, path):
+        return [e for e in self.log if e[0] == method and e[2] == path]
+
+
+@pytest.fixture
+def panel(settings, tmp_path):
+    counter = itertools.count()
+
+    def make(fake=None, connect=True):
+        fake = fake or FakeSpotify()
+        own = dataclasses.replace(settings, data_dir=tmp_path / f"app{next(counter)}")   # each app gets its own database
+        app = create_app(own, providers=[FakeProvider("gemini", [])], transport=httpx.MockTransport(fake))
+        s = app.state.services
+        ada = s.users.create_user("ada", "Ada", "owner", PASS)
+        s.users.create_user("gue", "Guest", "guest", PASS)
+        if connect:
+            s.spotify._store(ada.id, {"access_token": "A", "refresh_token": "R", "expires_in": 3600, "scope": music.SCOPES}, None)
+        return TestClient(app, base_url=ORIGIN), s, fake
+    return make
+
+
+def login(client, name="ada"):
+    r = client.post("/api/login", json={"name": name, "passphrase": PASS})
+    assert r.status_code == 200
+    return {"x-csrf-token": r.json()["csrf"]}
+
+
+def test_player_shows_the_song_with_art_as_an_id_never_a_url(panel):
+    c, _, _ = panel(); login(c)
+    d = c.get("/api/spotify/player").json()
+    assert d["connected"] and d["is_playing"] and d["volume"] == 65 and d["device"] == "Ada's laptop"
+    assert d["progress_ms"] == 42000
+    p = d["playing"]
+    assert (p["title"], p["artist"], p["album"], p["duration_ms"], p["uri"]) == ("Essence", "Wizkid", "Made in Lagos", 200000, URI)
+    assert p["art"] == HASH and "http" not in json.dumps(d)
+
+
+def test_player_when_nothing_is_active_or_spotify_is_not_connected(panel):
+    c, _, _ = panel(FakeSpotify(idle=True)); login(c)
+    d = c.get("/api/spotify/player").json()
+    assert d["connected"] and d["playing"] is None and d["is_playing"] is False
+    c2, _, _ = panel(connect=False); login(c2)
+    assert c2.get("/api/spotify/player").json() == {"connected": False}
+
+
+def test_everything_needs_a_login_and_guests_are_refused(panel):
+    c, _, _ = panel()
+    for path in ("player", "recent", "search?q=x", "art/" + HASH):
+        assert c.get("/api/spotify/" + path).status_code == 401
+    assert c.post("/api/spotify/control", json={"action": "pause"}).status_code == 401
+    h = login(c, "gue")
+    for path in ("player", "recent", "search?q=x", "art/" + HASH):
+        assert c.get("/api/spotify/" + path).status_code == 403
+    assert c.post("/api/spotify/control", json={"action": "pause"}, headers=h).status_code == 403
+    assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).status_code == 403
+    assert c.post("/api/spotify/seek", json={"position_ms": 1}, headers=h).status_code == 403
+
+
+def test_changing_playback_needs_the_csrf_token(panel):
+    c, _, fake = panel(); login(c)
+    assert c.post("/api/spotify/control", json={"action": "pause"}).status_code == 403
+    assert c.post("/api/spotify/play", json={"uri": URI}).status_code == 403
+    assert c.post("/api/spotify/seek", json={"position_ms": 5}).status_code == 403
+    assert not [e for e in fake.log if e[0] in {"PUT", "POST"}]
+
+
+@pytest.mark.parametrize("action,method,path", [("pause", "PUT", "/v1/me/player/pause"), ("resume", "PUT", "/v1/me/player/play"),
+                                                ("next", "POST", "/v1/me/player/next"), ("previous", "POST", "/v1/me/player/previous")])
+def test_controls_go_through_the_gateway_and_reach_spotify(panel, action, method, path):
+    c, s, fake = panel(); h = login(c)
+    assert c.post("/api/spotify/control", json={"action": action}, headers=h).json() == {"ok": True}
+    assert len(fake.calls(method, path)) == 1
+    assert any(e["action"].startswith("tool.") for e in s.audit.tail(20))   # the gateway audited it
+
+
+def test_volume_needs_a_percent_in_range(panel):
+    c, _, fake = panel(); h = login(c)
+    assert c.post("/api/spotify/control", json={"action": "volume"}, headers=h).status_code == 422
+    assert c.post("/api/spotify/control", json={"action": "volume", "percent": 101}, headers=h).status_code == 422
+    assert c.post("/api/spotify/control", json={"action": "volume", "percent": 30}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/volume")[0][3] == {"volume_percent": "30"}
+
+
+def test_play_and_queue_an_exact_song_only_accept_a_real_track_uri(panel):
+    c, s, fake = panel(); h = login(c)
+    for bad in ("spotify:album:" + "A" * 22, "spotify:track:short", "https://evil.example", URI + "x"):
+        assert c.post("/api/spotify/play", json={"uri": bad}, headers=h).status_code == 422
+    assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/play")[0][4] == {"uris": [URI]}
+    assert c.post("/api/spotify/play", json={"uri": URI, "queue": True}, headers=h).json() == {"ok": True}
+    assert fake.calls("POST", "/v1/me/player/queue")[0][3] == {"uri": URI}
+    assert {"spotify.played", "spotify.queued"} <= {e["action"] for e in s.audit.tail(20)}
+
+
+def test_seek_is_bounded(panel):
+    c, _, fake = panel(); h = login(c)
+    assert c.post("/api/spotify/seek", json={"position_ms": -1}, headers=h).status_code == 422
+    assert c.post("/api/spotify/seek", json={"position_ms": 90000}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/seek")[0][3] == {"position_ms": "90000"}
+
+
+def test_recent_is_deduplicated_and_search_drops_items_without_a_uri(panel):
+    c, _, _ = panel(); login(c)
+    assert [t["title"] for t in c.get("/api/spotify/recent").json()["tracks"]] == ["Essence", "Last Last"]
+    assert [t["title"] for t in c.get("/api/spotify/search", params={"q": "wizkid"}).json()["tracks"]] == ["Essence"]
+    assert c.get("/api/spotify/search", params={"q": "  "}).json() == {"tracks": []}
+
+
+def test_art_is_served_from_our_origin_for_a_hex_id_only(panel):
+    c, _, fake = panel(); login(c)
+    r = c.get("/api/spotify/art/" + HASH)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.headers["x-content-type-options"] == "nosniff"
+    assert [e[1:3] for e in fake.log if e[1] == "i.scdn.co"] == [("i.scdn.co", "/image/" + HASH)]
+    for bad in ("../../etc/passwd", "zz" * 20, HASH + "0", HASH.upper()):
+        assert c.get("/api/spotify/art/" + bad).status_code == 404
+    c2, _, _ = panel(FakeSpotify(art_type="text/html")); login(c2)
+    assert c2.get("/api/spotify/art/" + HASH).status_code == 404
+
+
+def test_art_id_prefers_the_closest_size_and_rejects_other_hosts():
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    images = [{"url": f"https://i.scdn.co/image/{a}", "width": 640}, {"url": f"https://i.scdn.co/image/{b}", "width": 300},
+              {"url": f"https://i.scdn.co/image/{c}", "width": 64}]
+    assert music.art_id(images) == b
+    assert music.art_id([{"url": f"https://evil.example/image/{a}", "width": 300}, {"url": f"http://i.scdn.co/image/{a}"}]) is None
+    assert music.art_id("nope") is None and music.art_id([{"url": "https://i.scdn.co/image/short"}]) is None
+
+
+def test_outside_text_is_cleaned_before_it_reaches_the_panel():
+    v = music.shape_track_view({"name": "Hi\x00\n<script>", "uri": "spotify:track:" + "A" * 22, "artists": [{"name": "X" * 500}]})
+    assert "\x00" not in v["title"] and "\n" not in v["title"] and len(v["artist"]) <= 60
+
+
+def test_playlists_are_shaped_and_only_i_scdn_cover_art_survives(panel):
+    c, _, _ = panel(); login(c)
+    d = c.get("/api/spotify/playlists").json()["playlists"]
+    assert [p["name"] for p in d] == ["Gym <b>", "Mosaic"]                     # null and bad-URI entries dropped
+    assert d[0]["tracks"] == 13 and d[0]["owner"] == "Ada" and d[0]["art"] == HASH
+    assert d[1]["tracks"] == 4 and d[1]["art"] is None                         # "items" count and a foreign image host
+
+
+def test_top_tracks_follow_the_chosen_range_and_reject_anything_else(panel):
+    c, _, fake = panel(); login(c)
+    assert [t["title"] for t in c.get("/api/spotify/top").json()["tracks"]] == ["Essence"]
+    assert c.get("/api/spotify/top", params={"range": "short"}).status_code == 200
+    assert [e[3]["time_range"] for e in fake.calls("GET", "/v1/me/top/tracks")] == ["medium_term", "short_term"]
+    assert c.get("/api/spotify/top", params={"range": "forever"}).status_code == 422
+
+
+def test_playlists_and_top_are_for_the_household_only(panel):
+    c, _, _ = panel(); h = login(c, "gue")
+    assert c.get("/api/spotify/playlists").status_code == 403 and c.get("/api/spotify/top").status_code == 403
+
+
+def test_play_accepts_exactly_one_target(panel):
+    c, s, fake = panel(); h = login(c)
+    ctx = "spotify:playlist:" + "P" * 22
+    assert c.post("/api/spotify/play", json={"context": ctx}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/play")[-1][4] == {"context_uri": ctx}
+    assert c.post("/api/spotify/play", json={"uris": [URI, "spotify:track:" + "B" * 22]}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/play")[-1][4] == {"uris": [URI, "spotify:track:" + "B" * 22]}
+    for bad in ({}, {"uri": URI, "context": ctx}, {"uris": []}, {"uris": [URI] * 31}, {"uris": ["spotify:album:" + "A" * 22]},
+                {"context": "spotify:track:" + "A" * 22}, {"context": ctx, "queue": True}, {"uris": [URI], "queue": True}):
+        assert c.post("/api/spotify/play", json=bad, headers=h).status_code == 422, bad
+    assert {"spotify.played"} <= {e["action"] for e in s.audit.tail(20)}
+
+
+def test_shape_playlist_cleans_names_and_rejects_non_playlist_uris():
+    assert music.shape_playlist({"name": "x", "uri": "spotify:track:" + "A" * 22}) is None
+    assert music.shape_playlist("nope") is None
+    p = music.shape_playlist({"name": "Hi\x00\n" + "y" * 200, "uri": "spotify:playlist:" + "P" * 22})
+    assert "\x00" not in p["name"] and len(p["name"]) <= 80 and p["tracks"] is None

@@ -9,7 +9,7 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Annotated, Literal
+from typing import Annotated, Callable, Literal
 from urllib.parse import urlencode
 
 from pydantic import Field
@@ -23,6 +23,8 @@ TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 SCOPES = music.SCOPES   # playback + taste (top items, history, library) + private playlists
 TASTE_TTL_S = 1800
+LAUNCH_WAIT_S = 15.0       # how long a music command waits for the Spotify app to start after the panel is asked to open it
+LAUNCH_POLL_S = 1.5
 HOUSEHOLD = frozenset({"owner", "family"})
 
 
@@ -31,6 +33,7 @@ class SpotifyService:
         self.s = services
         self._pending: dict[str, dict] = {}  # state -> {user_id, verifier, expires}
         self._taste: dict[int, tuple[float, dict]] = {}  # user_id -> (fetched_at, snapshot); memory only, never stored
+        self._launchers: dict[int, list[tuple[Callable[[], None], bool]]] = {}  # user_id -> (callback, live) of open panels
 
     @property
     def configured(self) -> bool:
@@ -104,6 +107,59 @@ class SpotifyService:
             blob = self._load(user_id)
         return blob["access_token"]
 
+    # --- opening the Spotify app ---------------------------------------------
+    def add_launcher(self, user_id: int, fn: Callable[[], None], live: bool = True) -> Callable[[], None]:
+        """Register something that can tell this person's open panel to start the Spotify app. A `live` launcher acts
+        at once (an open socket), so a command may wait for the app to appear. A non-live one only records the request
+        for later. Returns the function that removes it again."""
+        entry = (fn, live)
+        self._launchers.setdefault(user_id, []).append(entry)
+
+        def remove() -> None:
+            lst = self._launchers.get(user_id, [])
+            if entry in lst:
+                lst.remove(entry)
+            if not lst:
+                self._launchers.pop(user_id, None)
+        return remove
+
+    def request_launch(self, user_id: int) -> bool:
+        """Ask the person's panel to open Spotify. True if something live was told (so waiting makes sense)."""
+        live = False
+        for fn, is_live in list(self._launchers.get(user_id, [])):
+            try:
+                fn()
+            except Exception:
+                continue
+            live = live or is_live
+        return live
+
+    async def wait_for_device(self, user_id: int) -> str | None:
+        """No device is active: have the panel open the app, then wait for a device and return its id."""
+        if not self.request_launch(user_id):
+            return None
+        deadline = time.monotonic() + LAUNCH_WAIT_S
+        while time.monotonic() < deadline:
+            await asyncio.sleep(LAUNCH_POLL_S)
+            r = await self.call(user_id, "GET", "/me/player/devices")
+            if r.status_code != 200:
+                continue
+            devices = [d for d in (r.json().get("devices") or []) if d.get("id") and not d.get("is_restricted")]
+            pick = next((d for d in devices if d.get("is_active")), None) or (devices[0] if devices else None)
+            if pick:
+                return pick["id"]
+        return None
+
+    async def call_with_device(self, user_id: int, method: str, path: str, **kw):
+        """Like call(), but if Spotify says there is no active device, open the app, wait for it, and try once more."""
+        r = await self.call(user_id, method, path, **kw)
+        if r.status_code != 404:
+            return r
+        device = await self.wait_for_device(user_id)
+        if not device:
+            return r
+        return await self.call(user_id, method, path, **{**kw, "params": {**(kw.get("params") or {}), "device_id": device}})
+
     async def call(self, user_id: int, method: str, path: str, **kw):
         """One Spotify request. Refreshes an expired token once (401) and waits briefly once if rate limited (429)."""
         refresh, waited = False, False
@@ -173,16 +229,17 @@ async def spotify_play(ctx: ToolContext, a: PlayArgs) -> dict:
         return {"error": f"Nothing found for '{a.query}'."}
     top = items[0]
     body = {"uris": [top["uri"]]} if a.kind == "track" else {"context_uri": top["uri"]}
-    r = await sp.call(ctx.user.id, "PUT", "/me/player/play", json=body)
+    r = await sp.call_with_device(ctx.user.id, "PUT", "/me/player/play", json=body)
     if (err := _friendly(r)):
         return err
     by = ", ".join(x["name"] for x in top.get("artists", [])) if a.kind != "playlist" else top.get("owner", {}).get("display_name", "")
     return {"playing": top["name"], "by": by}
 
 
-def _simple(method: str, path: str, ok: str):
+def _simple(method: str, path: str, ok: str, open_app: bool = False):
     async def handler(ctx: ToolContext, a: NoArgs) -> dict:
-        r = await ctx.services.spotify.call(ctx.user.id, method, path)
+        sp: SpotifyService = ctx.services.spotify
+        r = await (sp.call_with_device if open_app else sp.call)(ctx.user.id, method, path)
         return _friendly(r) or {"ok": ok}
     return handler
 
@@ -321,16 +378,18 @@ async def spotify_queue(ctx: ToolContext, a: PlayArgs) -> dict:
     hits = [x for i in r.json().get("tracks", {}).get("items", []) if (x := music.shape_result(i, "track"))]
     if not hits:
         return {"error": f"Nothing found for '{a.query}'."}
-    r = await sp.call(ctx.user.id, "POST", "/me/player/queue", params={"uri": hits[0]["uri"]})
+    r = await sp.call_with_device(ctx.user.id, "POST", "/me/player/queue", params={"uri": hits[0]["uri"]})
     return _friendly(r) or {"queued": hits[0]["name"], "by": hits[0].get("by", "")}
 
 
 def register(reg: ToolRegistry) -> None:
     low = Risk.LOW
-    reg.register(ToolSpec("spotify_play", "Search Spotify and play a song, album, playlist or artist.", PlayArgs, low,
-                          HOUSEHOLD, spotify_play, returns_untrusted=True))
+    reg.register(ToolSpec("spotify_play", "Search Spotify and play a song, album, playlist or artist. If no Spotify app is open, "
+                          "this opens it for the person.", PlayArgs, low,
+                          HOUSEHOLD, spotify_play, timeout_s=35.0, returns_untrusted=True))
     reg.register(ToolSpec("spotify_pause", "Pause Spotify.", NoArgs, low, HOUSEHOLD, _simple("PUT", "/me/player/pause", "Paused.")))
-    reg.register(ToolSpec("spotify_resume", "Resume Spotify playback.", NoArgs, low, HOUSEHOLD, _simple("PUT", "/me/player/play", "Resumed.")))
+    reg.register(ToolSpec("spotify_resume", "Resume Spotify playback.", NoArgs, low, HOUSEHOLD,
+                          _simple("PUT", "/me/player/play", "Resumed.", open_app=True), timeout_s=35.0))
     reg.register(ToolSpec("spotify_next", "Skip to the next track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/next", "Skipped.")))
     reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/previous", "Went back.")))
     reg.register(ToolSpec("spotify_volume", "Set Spotify volume from 0 to 100.", VolumeArgs, low, HOUSEHOLD, spotify_volume))
@@ -347,4 +406,5 @@ def register(reg: ToolRegistry) -> None:
                           PlaylistArgs, low, HOUSEHOLD, _guarded(spotify_create_playlist), rate_limit_per_min=3, timeout_s=60.0,
                           returns_untrusted=True))
     reg.register(ToolSpec("spotify_queue", "Add a song to the end of the Spotify queue without interrupting what is playing.",
-                          PlayArgs, low, HOUSEHOLD, _guarded(spotify_queue), rate_limit_per_min=20, returns_untrusted=True))
+                          PlayArgs, low, HOUSEHOLD, _guarded(spotify_queue), rate_limit_per_min=20, timeout_s=35.0,
+                          returns_untrusted=True))

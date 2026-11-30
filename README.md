@@ -26,7 +26,7 @@ Open **http://127.0.0.1:8080** (use `127.0.0.1`, not `localhost`). Sign in, then
 
 - "Hi Eden, who built you?"
 - "Remember that my favourite food is jollof rice." then check the **Memory** tab.
-- **Start voice** and talk to it (headphones help).
+- Just say the wake word. Always listening is on by default (the orb shows when Eden is listening, thinking or speaking), so there is nothing to tap. Headphones help.
 - "Forget everything you know about me." That one needs approval: go to the **Approvals** tab and enter your passphrase.
 
 Add family or guests: `docker compose run --rm eden python -m eden.cli create-user --name bola --display-name "Bola" --role family`
@@ -48,7 +48,7 @@ The **Voice log** tab shows each voice session as a group: the source (panel, wa
 
 ## Wake word (hands-free voice)
 
-Eden can listen for a wake word **without a desktop program**. The panel's **Always listening** toggle streams microphone audio from the PC/browser to a hardened `wake` detection container; detection runs on this PC and nothing is sent to Google until the wake word is heard. On a Linux PC with a directly attached microphone you can instead run the optional `wake-audio` container (`compose.linux-audio.yaml`) so detection and replies stay on that machine. On Windows, Docker/WSL cannot reach the microphone reliably, so the host program remains an optional third choice.
+Eden can listen for a wake word **without a desktop program**. The panel's **Always listening** switch (Settings tab, on by default) streams microphone audio from the PC/browser to a hardened `wake` detection container; detection runs on this PC and nothing is sent to Google until the wake word is heard. On a Linux PC with a directly attached microphone you can instead run the optional `wake-audio` container (`compose.linux-audio.yaml`) so detection and replies stay on that machine. On Windows, Docker/WSL cannot reach the microphone reliably, so the host program remains an optional third choice.
 
 Setup (about 10 minutes; full details in `wake/README.md`):
 
@@ -133,7 +133,7 @@ Neither command prints secrets, so you can paste the whole output when asking fo
 | --- | --- |
 | Login works but chat says it cannot reach its language models | Run the connection check above. Usual causes: a wrong key, or a model name your key cannot use (change `GEMINI_MODEL` / `OPENAI_MODEL` in `.env`). |
 | "Bad origin" errors | You opened the panel as `localhost`. Use `http://127.0.0.1:8080`. |
-| Voice button missing | No Gemini key set. |
+| Orb says voice is turned off | No Gemini key set. |
 | Voice ID says the service is unavailable | The `speaker` container is not running or still starting. Check `docker compose ps` and `docker compose logs speaker`. |
 | Everyone gets rejected, or nobody does | Calibrate `SPEAKER_THRESHOLD` (see Voice ID above). Enrol and test with the same microphone. |
 | Voice stays on "Connecting" then fails | Run the connection check. The panel now shows Gemini's reason (for example a wrong `GEMINI_LIVE_MODEL`). Also see `docker compose logs eden`. |
@@ -143,7 +143,7 @@ Neither command prints secrets, so you can paste the whole output when asking fo
 ## Security notes (read before exposing anything)
 
 - Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
-- Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
+- Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify (including its album-art host, `i.scdn.co`, fetched by the server so the browser never contacts it) and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
 - The wake word program signs in with a device token (shown once, stored only as a hash). It can open voice sessions for one person and nothing else. Revoke it any time with `python -m eden.cli revoke-device --name NAME`. A wake session only gets your memory and tools if the voice check passes. Without enrolment, or on a mismatch, it is the time-and-weather session.
 - API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.

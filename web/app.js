@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  let csrf = '', me = null, connectTimer = null, ws = null, mic = null, playCtx = null, nextPlay = 0, playing = new Set();
+  let csrf = '', me = null, outCtx = null, nextPlay = 0, playing = new Set();
   let approvalTimer = null;
 
   const MAX_VOICE_LINES = 500;
@@ -39,8 +39,9 @@
   }
 
   function show(loggedIn) {
-    if (!loggedIn) { stopApprovalPolling(); closeVoiceLog(); }
+    if (!loggedIn) { stopApprovalPolling(); closeVoiceLog(); stopSpotify(); }
     $('login').hidden = loggedIn; $('app').hidden = !loggedIn;
+    document.body.classList.toggle('in-app', loggedIn); leaving = !loggedIn;
   }
 
   async function boot() {
@@ -62,42 +63,32 @@
   });
 
   $('logout').addEventListener('click', async () => {
-    closeVoiceLog(); stopApprovalPolling(); stopWake(); stopVoice();
+    leaving = true; closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();
     try { await api('/logout', { method: 'POST' }); } catch (_) { /* ignore */ }
     location.reload();
   });
 
   function start() {
     show(true);
-    $('who').textContent = `${me.user.display_name} (${me.user.role})`;
     $('owner-tab').hidden = me.user.role !== 'owner';
-    $('voice-btn').hidden = !me.voice;
     $('wake-row').hidden = !me.wake_available;
     $('wake-note').hidden = !me.wake_available;
     if (!me.wake_available) $('wake-toggle').checked = false;
     stopApprovalPolling();
     approvalTimer = setInterval(refreshApprovals, 5000);
-    loadHistory(); refreshApprovals(); refreshSpotify();
+    loadHistory(); refreshApprovals(); refreshSpotify(); startPlayer(); paintHome(); switchTab('home');
+    if (me.wake_available && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
     const q = new URLSearchParams(location.search).get('spotify');
     if (q) { addMsg('note', q === 'connected' ? 'Spotify connected.' : 'Spotify connection failed.'); history.replaceState({}, '', '/'); }
   }
 
-  // ---------- tabs
-  $('tabs').addEventListener('click', (e) => {
-    const t = e.target.closest('button[data-tab]'); if (!t) return;
-    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
-    document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + t.dataset.tab; });
-    if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();
-    if (t.dataset.tab === 'memory') loadFacts();
-    if (t.dataset.tab === 'owner') loadOwner();
-    if (t.dataset.tab === 'spotify') refreshSpotify();
-    if (t.dataset.tab === 'voiceid') refreshVoiceId();
-  });
+  // ---------- tabs (switchTab and the click handlers live in the panel module below)
 
   // ---------- chat
   function addMsg(kind, text) {
-    const m = el('div', { className: 'msg ' + kind, textContent: text });
-    $('log').append(m); $('log').scrollTop = $('log').scrollHeight; return m;
+    const m = el('div', { className: 'msg ' + kind });
+    if (kind === 'eden') { m.dataset.raw = text; renderMd(m, text); } else m.textContent = text;
+    $('log').append(m); $('log').scrollTop = $('log').scrollHeight; mirrorChat(); return m;
   }
 
   // Pictures arrive as same-origin /api/img/<id> links (Eden's server fetched them). The source link must be plain http(s).
@@ -118,19 +109,9 @@
     d.messages.forEach((m) => addMsg(m.role === 'user' ? 'you' : 'eden', m.content));
   }
 
-  $('chat-form').addEventListener('submit', async (e) => {
+  $('chat-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = $('chat-input').value.trim(); if (!text) return;
-    $('chat-input').value = ''; addMsg('you', text);
-    const wait = addMsg('note', 'Eden is thinking...');
-    try {
-      const d = await api('/chat', { method: 'POST', body: { message: text } });
-      wait.remove(); addMsg('eden', d.reply);
-      if (d.images && d.images.length) addGallery(d.images);
-      if (d.provider === 'local') addMsg('note', 'Answered offline with a built-in command.');
-      if (d.detail) addMsg('note', 'Why the AI did not answer: ' + d.detail);
-      if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Approvals tab.'); refreshApprovals(); }
-    } catch (err) { wait.remove(); addMsg('note', err.message); }
+    const text = $('chat-input').value; $('chat-input').value = ''; sendChat(text);
   });
 
   // ---------- memory
@@ -163,8 +144,9 @@
       return;
     }
     const badge = $('badge'); badge.hidden = !d.pending.length; badge.textContent = d.pending.length;
+    paintApprovalsHome(d.pending);
     const box = $('approvals'); box.replaceChildren();
-    if (!d.pending.length) { box.append(el('p', { className: 'muted', textContent: 'Nothing waiting.' })); return; }
+    if (!d.pending.length) { box.append(el('p', { className: 'empty', textContent: 'Nothing is waiting. Risky actions Eden wants to take will appear here.' })); return; }
     d.pending.forEach((a) => {
       const pass = el('input', { type: 'password', placeholder: 'Your passphrase', autocomplete: 'current-password' });
       const msg = el('span', { className: 'muted' });
@@ -417,7 +399,10 @@
     const mayUse = ['owner', 'family'].includes(d.user.role);
     $('spotify-connect').hidden = !s.configured || !mayUse || (s.connected && !s.needs_reconnect);
     $('spotify-connect').textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
+    $('sp-connect').hidden = s.connected && !s.needs_reconnect;   // once connected the top panel has nothing left to say
+    $('spotify-set-status').textContent = !s.configured ? 'Not set up: add SPOTIFY_CLIENT_ID to .env (see README).' : s.connected ? 'Connected.' : 'Not connected.';
     $('spotify-disconnect').hidden = !s.connected;
+    paintSpotifyAccess(d);
   }
   $('spotify-connect').addEventListener('click', async () => {
     try { const d = await api('/spotify/login', { method: 'POST' }); location.href = d.url; }
@@ -429,6 +414,7 @@
   const row = (cells, head) => el('tr', {}, cells.map((c) => el(head ? 'th' : 'td', { textContent: String(c) })));
   async function loadOwner() {
     const st = await api('/status');
+    paintOwnerStats(st);
     $('providers').replaceChildren(row(['Provider', 'Configured', 'OK', 'Failed', 'Cooldown s', 'Tokens in/out', 'Last error'], true),
       ...st.providers.map((p) => row([p.name, p.configured, p.ok, p.fail, p.cooldown_s, `${p.in_tokens}/${p.out_tokens}`, p.last_error || ''])));
     $('tools').replaceChildren(row(['Tool', 'Risk', 'Roles'], true), ...st.tools.map((t) => row([t.name, t.risk, t.roles.join(', ')])));
@@ -487,7 +473,7 @@
   function showStep() {
     $('vid-n').textContent = `${enrol.i + 1} of ${enrol.prompts.length}`;
     $('vid-prompt').textContent = enrol.prompts[enrol.i];
-    $('vid-record').textContent = 'Record'; $('vid-record').disabled = false;
+    $('vid-record').textContent = 'Record'; $('vid-record').disabled = false; $('vid-record').classList.remove('rec');
   }
 
   $('vid-start').addEventListener('click', async () => {
@@ -500,7 +486,7 @@
 
   async function stopAndSend() {
     clearTimeout(enrol.timer);
-    const rec = enrol.rec; enrol.rec = null; $('vid-record').disabled = true; vmsg('Checking...');
+    const rec = enrol.rec; enrol.rec = null; $('vid-record').disabled = true; $('vid-record').classList.remove('rec'); vmsg('Checking...');
     try {
       const bytes = await rec.stop();
       const r = await apiBin('/speaker/enrol/sample?index=' + enrol.i, bytes);
@@ -516,7 +502,7 @@
   $('vid-record').addEventListener('click', async () => {
     if (enrol.rec) { stopAndSend(); return; }
     try {
-      enrol.rec = await startRecorder(); $('vid-record').textContent = 'Stop'; vmsg('Recording...');
+      enrol.rec = await startRecorder(); $('vid-record').textContent = 'Stop'; $('vid-record').classList.add('rec'); vmsg('Recording...');
       enrol.timer = setTimeout(stopAndSend, 12000);
     } catch (err) { vmsg('Microphone problem: ' + err.message, 'bad'); }
   });
@@ -538,43 +524,8 @@
     catch (err) { $('vid-status').textContent = err.message; }
   });
 
-  // ---------- voice (Gemini Live through the server)
-  function status(t) { $('voice-status').textContent = t; }
-
-  async function startVoice() {
-    stopWake();
-    $('voice-btn').disabled = true; status('Connecting...');
-    try {
-      playCtx = new AudioContext(); nextPlay = 0;
-      await playCtx.audioWorklet.addModule('/worklet.js');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-      mic = { stream, node: null, src: null };   // keep the mic reachable if any later setup step throws
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/voice`);
-      ws.binaryType = 'arraybuffer';
-      connectTimer = setTimeout(() => { if (ws && !$('voice-btn').classList.contains('live')) { status('Voice did not start in time. Run the check command (see README).'); stopVoice(); } }, 30000);
-      ws.onmessage = (ev) => (typeof ev.data === 'string' ? onVoiceJson(JSON.parse(ev.data)) : playPcm(ev.data));
-      ws.onclose = () => stopVoice();
-      ws.onerror = () => status('Voice connection failed.');
-      const src = playCtx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(playCtx, 'pcm16k');
-      node.port.onmessage = (e) => { if (ws && ws.readyState === 1) ws.send(e.data); };
-      src.connect(node);
-      muteConnect(playCtx, node);
-      mic.src = src; mic.node = node;
-    } catch (err) { status('Could not start voice: ' + err.message); stopVoice(); }
-  }
-
-  function onVoiceJson(m) {
-    if (m.type === 'speaker') { speakerNote(m); }
-    else if (m.type === 'ready') { clearTimeout(connectTimer); status(m.verified === false ? 'Limited mode: voice not verified.' : 'Listening. Speak to Eden.'); $('voice-btn').disabled = false; $('voice-btn').textContent = 'Stop voice'; $('voice-btn').classList.add('live'); }
-    else if (m.type === 'transcript') { showTranscript(m.who, m.text); }
-    else if (m.type === 'interrupted') { stopPlayback(); }
-    else if (m.type === 'notice') { addMsg('note', m.text); }
-    else if (m.type === 'error') { status(m.text); }
-  }
-
   // ---------- always listening (offline detection; audio stays on this PC until the wake word)
-  function wakeState(t) { $('wake-state').textContent = t; }
+  function wakeState(t) { $('wake-state').textContent = t; setOrb(orbState); }
 
   function releaseWakeAudio() {
     if (wake.mic) {
@@ -585,15 +536,16 @@
     if (wake.ctx) { wake.ctx.close().catch(() => {}); wake.ctx = null; }
   }
 
-  function stopWake() {
+  function stopWake(keepAudio = false) {
     wake.enabled = false; wake.stopping = true; wake.gen += 1;
     clearTimeout(wake.retryTimer); wake.retryTimer = null;
     if (wake.ws) {
       try { if (wake.ws.readyState === 1) wake.ws.send(JSON.stringify({ type: 'stop' })); wake.ws.close(); } catch (_) { /* ignore */ }
       wake.ws = null;
     }
-    releaseWakeAudio(); stopPlayback();
+    releaseWakeAudio(); if (!keepAudio) stopPlayback();
     $('wake-toggle').checked = false; wakeState('Off');
+    wakeLive = false; settleOrb();
   }
 
   function scheduleWakeRetry() {
@@ -605,13 +557,13 @@
   }
 
   async function startWake() {
-    if (ws) stopVoice();
-    stopWake();
+    stopWake(true);   // a reconnect must never cut off an answer that is still playing
     if (!me || !me.wake_available) { $('wake-toggle').checked = false; return; }
     wake.enabled = true; wake.stopping = false; $('wake-toggle').checked = true;
     const gen = ++wake.gen; wakeState('Connecting...');
     try {
       wake.ctx = new AudioContext();
+      armResume(wake.ctx);
       await wake.ctx.audioWorklet.addModule('/worklet.js');
       if (gen !== wake.gen || !wake.enabled) return;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -619,7 +571,7 @@
       wake.mic = { stream, src: null, node: null };   // reachable if a later setup step throws
       wake.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/wake-live`);
       wake.ws.binaryType = 'arraybuffer';
-      wake.ws.onmessage = (ev) => (typeof ev.data === 'string' ? onWakeLiveJson(JSON.parse(ev.data)) : playPcm(ev.data, wake.ctx));
+      wake.ws.onmessage = (ev) => (typeof ev.data === 'string' ? onWakeLiveJson(JSON.parse(ev.data)) : playPcm(ev.data));
       wake.ws.onclose = () => {
         wake.ws = null;
         if (wake.enabled && !wake.stopping && gen === wake.gen) { releaseWakeAudio(); scheduleWakeRetry(); }
@@ -640,14 +592,15 @@
   }
 
   function onWakeLiveJson(m) {
-    if (m.type === 'listening') { wakeState('Listening for the wake word.'); wake.backoff = 1000; }
-    else if (m.type === 'wake') { wakeState('Wake word heard (score ' + Number(m.score || 0).toFixed(2) + ')'); }
+    if (m.type === 'listening') { wakeState('Listening for the wake word.'); wake.backoff = 1000; wakeLive = false; settleOrb(); }
+    else if (m.type === 'wake') { wakeState('Wake word heard (score ' + Number(m.score || 0).toFixed(2) + ')'); wakeLive = true; setOrb('listening'); }
     else if (m.type === 'speaker') { speakerNote(m); }
-    else if (m.type === 'ready') { wakeState(m.verified === false ? 'Session active (limited).' : 'Session active.'); }
+    else if (m.type === 'ready') { wakeState(m.verified === false ? 'Session active (limited).' : 'Session active.'); wakeLive = true; setOrb('listening'); }
     else if (m.type === 'transcript') { showTranscript(m.who, m.text); }
     else if (m.type === 'interrupted') { stopPlayback(); }
-    else if (m.type === 'turn_complete') { wakeState('Answer complete.'); }
-    else if (m.type === 'session_end') { wakeState('Listening for the wake word.'); }
+    else if (m.type === 'turn_complete') { wakeState('Answer complete.'); settleOrb(); }
+    else if (m.type === 'session_end') { wakeState('Listening for the wake word.'); wakeLive = false; settleOrb(); }
+    else if (m.type === 'open_spotify') { openSpotifyApp(); }
     else if (m.type === 'notice') {
       wakeState(m.text);
       if (m.text === 'Wake service unavailable') {
@@ -656,7 +609,10 @@
     } else if (m.type === 'error') { wakeState(m.text); addMsg('note', m.text); }
   }
 
-  $('wake-toggle').addEventListener('change', () => ($('wake-toggle').checked ? startWake() : stopWake()));
+  $('wake-toggle').addEventListener('change', () => {
+    const on = $('wake-toggle').checked; pref.set('wake', on ? 'on' : 'off');
+    if (on) startWake(); else stopWake();
+  });
 
   function speakerNote(m) {
     const t = { match: 'Voice verified.', mismatch: 'That voice did not match. Limited to time and weather.',
@@ -667,40 +623,734 @@
   let live = { who: null, node: null };
   function showTranscript(who, text) {
     if (live.who !== who) { live = { who, node: addMsg(who === 'you' ? 'you' : 'eden', '') }; }
-    live.node.textContent += text; $('log').scrollTop = $('log').scrollHeight;
+    if (who === 'you') live.node.textContent += text;
+    else { live.node.dataset.raw = (live.node.dataset.raw || '') + text; renderMd(live.node, live.node.dataset.raw); }
+    $('log').scrollTop = $('log').scrollHeight; mirrorChat();
   }
 
   function stopPlayback() {
     playing.forEach((s) => { try { s.stop(); } catch (_) { /* done */ } });
     playing.clear(); nextPlay = 0;
+    if (orbState === 'speaking') settleOrb();
   }
 
-  function playPcm(buf, ctx = playCtx) {
-    if (!ctx) return;
+  // Eden's voice plays through one audio context that lives as long as the page. It is separate from the microphone
+  // context, so reconnecting the wake socket, changing tab or panel, or a session ending never cuts an answer off.
+  function outputCtx() {
+    if (!outCtx || outCtx.state === 'closed') { outCtx = new AudioContext(); nextPlay = 0; }
+    if (outCtx.state === 'suspended') outCtx.resume().catch(() => {});
+    return outCtx;
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && outCtx && outCtx.state === 'suspended') outCtx.resume().catch(() => {}); });
+
+  function playPcm(buf) {
+    const ctx = outputCtx();
     const i16 = new Int16Array(buf), f32 = new Float32Array(i16.length);
     for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
     const ab = ctx.createBuffer(1, f32.length, 24000); ab.copyToChannel(f32, 0);
     const s = ctx.createBufferSource(); s.buffer = ab; s.connect(ctx.destination);
     nextPlay = Math.max(nextPlay, ctx.currentTime); s.start(nextPlay); nextPlay += ab.duration;
     playing.add(s); s.onended = () => playing.delete(s);
+    markSpeaking(ctx, nextPlay);
   }
 
-  function stopVoice() {
-    clearTimeout(connectTimer);
-    if (ws) { try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop' })); ws.close(); } catch (_) { /* ignore */ } ws = null; }
-    if (mic) {
-      mic.stream.getTracks().forEach((t) => t.stop());
-      try { if (mic.src) mic.src.disconnect(); if (mic.node) mic.node.disconnect(); } catch (_) { /* ignore */ }
-      mic = null;
+  // =====================================================================================================
+  // Panel chrome and widgets (the neon remake). Same rules as everything above: no inline markup, and every
+  // string that came from a server, a song title or a stranger goes in with textContent.
+  // =====================================================================================================
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
+    chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z',
+    memory: 'M12 2.5l9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 16.5l9 5 9-5',
+    shield: 'M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3zM8.5 12l2.5 2.5 4.5-5',
+    'user-check': 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM16.5 11l2 2 3.5-4',
+    activity: 'M3 12h4l3-8 4 16 3-8h4',
+    music: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    sliders: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4',
+    search: 'M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16zM21 21l-4.3-4.3',
+    bell: 'M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10.3 21a2 2 0 0 0 3.4 0',
+    dial: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+    menu: 'M4 7h16M4 12h16M4 17h16',
+    mic: 'M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zM6 11a6 6 0 0 0 12 0M12 17v4',
+    ear: 'M6 9a6 6 0 1 1 12 0c0 3-2 4-3 6s-1 4-3.5 4A3.5 3.5 0 0 1 8 15.5M9.5 9a2.5 2.5 0 0 1 5 0',
+    play: 'M7 4.5v15l13-7.5-13-7.5z',
+    pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
+    next: 'M5 5l10 7-10 7V5zM19 5v14',
+    prev: 'M19 5L9 12l10 7V5zM5 5v14',
+    volume: 'M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13',
+    plus: 'M12 5v14M5 12h14',
+    queue: 'M3 6h12M3 12h12M3 18h8M18 15v6M15 18h6',
+    x: 'M6 6l12 12M18 6L6 18',
+    'chevron-left': 'M15.500 5l-7 7 7 7',
+    logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+    send: 'M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z',
+    eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+    'eye-off': 'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4M6.5 6.6A16 16 0 0 0 2 12s3.5 7 10 7a9.700 9.700 0 0 0 4-.9M9.9 9.9a3 3 0 0 0 4.200 4.200',
+    list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+    trend: 'M3 17l6-6 4 4 8-8M15 7h6v6',
+    clock: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 7v5l3 2',
+    server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01',
+    leaf: 'M5 19c0-8 5-14 15-14 0 10-6 15-14 15M5 19c2-4 5-7 9-9',
+  };
+  const FILLED = new Set(['play', 'pause']);
+  function icon(name) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', FILLED.has(name) ? 'svg fill' : 'svg');
+    const path = document.createElementNS(SVG_NS, 'path'); path.setAttribute('d', ICONS[name] || ICONS.dial);
+    svg.append(path); return svg;
+  }
+  function paintIcons(root = document) {
+    root.querySelectorAll('i.ico[data-icon]').forEach((n) => { if (!n.firstChild) n.append(icon(n.dataset.icon)); });
+  }
+  function setIcon(btn, name, label) {
+    if (btn.dataset.icon !== name) { btn.dataset.icon = name; const i = btn.querySelector('.ico') || btn; i.replaceChildren(icon(name)); }
+    if (label) btn.setAttribute('aria-label', label);
+  }
+  const pref = {
+    get(k) { try { return localStorage.getItem('eden.' + k); } catch (_) { return null; } },
+    set(k, v) { try { localStorage.setItem('eden.' + k, v); } catch (_) { /* private mode */ } },
+  };
+
+  // Always listening is on by default. A browser keeps audio paused until the page has had a click or key press.
+  let leaving = false;
+  function armResume(ctx) {
+    if (ctx.state === 'running') return;
+    wakeState('Click anywhere on the page to start listening.');
+    const go = () => { ctx.resume().catch(() => {}); };
+    ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, go, { once: true }));
+  }
+
+  // ---------- toasts
+  function toast(text, kind = 'info') {
+    const box = $('toasts');
+    const t = el('div', { className: 'toast ' + kind, textContent: String(text || '').slice(0, 200), role: 'status' });
+    box.append(t);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => t.classList.add('out'), 3400);
+    setTimeout(() => t.remove(), 3900);
+  }
+
+  // ---------- the orb: one state shared by every orb on screen
+  let orbState = 'idle', speakTimer = null, chatBusy = 0, wakeLive = false;
+  function orbText(state) {
+    if (!me || !me.wake_available) return 'The wake word service is not set up';
+    if (state === 'idle') return wake.enabled ? 'Getting ready to listen' : 'Always listening is off. Turn it on in Settings.';
+    return { armed: 'Listening for the wake word', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
+  }
+  function setOrb(state) {
+    orbState = state;
+    document.querySelectorAll('[data-orb]').forEach((o) => { o.dataset.state = state; o.setAttribute('aria-label', 'Eden: ' + orbText(state)); });
+    document.querySelectorAll('[data-orb-text]').forEach((n) => { n.textContent = orbText(state); });
+  }
+  function baselineOrb() {
+    if (chatBusy > 0) return 'thinking';
+    if (wake.enabled && wake.ws) return wakeLive ? 'listening' : 'armed';
+    return 'idle';
+  }
+  function settleOrb() { clearTimeout(speakTimer); speakTimer = null; setOrb(baselineOrb()); }
+  function markSpeaking(ctx, endAt) {
+    setOrb('speaking'); clearTimeout(speakTimer);
+    speakTimer = setTimeout(settleOrb, Math.max(250, (endAt - ctx.currentTime) * 1000 + 250));
+  }
+  // ---------- tabs and shared navigation
+  function switchTab(name) {
+    const t = document.querySelector('#tabs button[data-tab="' + name + '"]');
+    if (!t || t.hidden) return;
+    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
+    document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + t.dataset.tab; });
+    if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();
+    if (t.dataset.tab === 'memory') loadFacts();
+    if (t.dataset.tab === 'owner') loadOwner();
+    if (t.dataset.tab === 'spotify') { refreshSpotify(); spOpen(); }
+    if (t.dataset.tab === 'voiceid') refreshVoiceId();
+    if (t.dataset.tab === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
+    $('app').querySelector('.stage').scrollTop = 0;
+  }
+  $('tabs').addEventListener('click', (e) => {
+    const t = e.target.closest('button[data-tab]'); if (t) switchTab(t.dataset.tab);
+  });
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-go]'); if (go) { switchTab(go.dataset.go); closeDial(); return; }
+    const say = e.target.closest('[data-say]'); if (say) { sendChat(say.dataset.say); }
+  });
+
+  // ---------- Eden's replies: a small, safe markdown (bold, italics, code, headings, lists, links). DOM nodes only, never markup strings.
+  const INLINE_MD = String.raw`(\`[^\`\n]+\`)|(\*\*[^*\n]+?\*\*)|(\*[^*\s][^*\n]*?\*)|(\[[^\]\n]{1,100}\]\(https?:\/\/[^\s)]{1,300}\))`;
+  function mdInline(text) {
+    const re = new RegExp(INLINE_MD, 'g'), out = [];
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      const tok = m[0];
+      if (m[1]) out.push(el('code', { textContent: tok.slice(1, -1) }));
+      else if (m[2]) out.push(el('strong', {}, mdInline(tok.slice(2, -2))));
+      else if (m[3]) out.push(el('em', {}, mdInline(tok.slice(1, -1))));
+      else {
+        const mm = /^\[([^\]]+)\]\((https?:[^)]+)\)$/.exec(tok); let href = null;
+        try { const u = new URL(mm[2]); if (u.protocol === 'https:' || u.protocol === 'http:') href = u.href; } catch (_) { /* not a link */ }
+        out.push(href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', textContent: mm[1] }) : tok);
+      }
+      last = m.index + tok.length;
     }
-    if (playCtx) { playCtx.close().catch(() => {}); playCtx = null; }
-    playing.clear(); live = { who: null, node: null };
-    $('voice-btn').disabled = false; $('voice-btn').textContent = 'Start voice'; $('voice-btn').classList.remove('live');
-    if ($('voice-status').textContent.startsWith('Listening') || $('voice-status').textContent === 'Connecting...') status('Voice stopped.');
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+  function mdBlocks(src) {
+    const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n'), out = [];
+    let para = [], list = null, code = null;
+    const flushPara = () => {
+      if (!para.length) return;
+      const p = el('p'); para.forEach((ln, i) => { if (i) p.append(el('br')); p.append(...mdInline(ln)); });
+      out.push(p); para = [];
+    };
+    const flushList = () => { if (list) { out.push(list.node); list = null; } };
+    for (const raw of lines) {
+      if (code) {
+        if (/^\s*```/.test(raw)) { out.push(el('pre', {}, el('code', { textContent: code.join('\n') }))); code = null; } else code.push(raw);
+        continue;
+      }
+      if (/^\s*```/.test(raw)) { flushPara(); flushList(); code = []; continue; }
+      const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw);
+      const ul = /^\s*[-*\u2022]\s+(.*)$/.exec(raw), ol = /^\s*\d{1,3}[.)]\s+(.*)$/.exec(raw);
+      if (h) { flushPara(); flushList(); out.push(el('div', { className: 'md-h md-h' + Math.min(h[1].length, 4) }, mdInline(h[2]))); }
+      else if (ul || ol) {
+        flushPara(); const tag = ul ? 'ul' : 'ol';
+        if (!list || list.tag !== tag) { flushList(); list = { tag, node: el(tag) }; }
+        list.node.append(el('li', {}, mdInline((ul || ol)[1])));
+      }
+      else if (/^\s*([-*_])\1\1+\s*$/.test(raw)) { flushPara(); flushList(); out.push(el('hr')); }
+      else if (!raw.trim()) { flushPara(); flushList(); }
+      else { flushList(); para.push(raw); }
+    }
+    if (code) out.push(el('pre', {}, el('code', { textContent: code.join('\n') })));
+    flushPara(); flushList();
+    return out;
+  }
+  const renderMd = (node, text) => node.replaceChildren(...mdBlocks(text));
+  function trimMd(t) {
+    let s = String(t || ''); if (s.length > 400) s = s.slice(0, 399) + '\u2026';
+    return (s.match(/\*\*/g) || []).length % 2 ? s + '**' : s;
   }
 
-  $('voice-btn').addEventListener('click', () => (ws ? stopVoice() : startVoice()));
-  window.addEventListener('beforeunload', () => { closeVoiceLog(); stopApprovalPolling(); stopWake(); stopVoice(); });
+  // ---------- who is signed in and the greeting
+  function paintUser() {
+    const name = me.user.display_name || me.user.name || '?';
+    $('wake-na').hidden = !!me.wake_available;
+    $('who').textContent = name; $('who-role').textContent = me.user.role; $('chip-name').textContent = name;
+    $('avatar').textContent = $('chip-avatar').textContent = name.trim().charAt(0).toUpperCase() || '?';
+    const h = new Date().getHours();
+    $('hello').textContent = `${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}, ${name.trim().split(/\s+/)[0]}`;
+    setOrb(baselineOrb());
+  }
+  function paintHome() { paintUser(); mirrorChat(); }
+
+  function mirrorChat() {
+    const box = $('home-chat');
+    const msgs = [...$('log').querySelectorAll('.msg.you, .msg.eden')].slice(-4);
+    box.replaceChildren(...msgs.map((m) => {
+      const you = m.classList.contains('you'), d = el('div', { className: 'msg ' + (you ? 'you' : 'eden') });
+      if (you) d.textContent = shortText(m.textContent, 240); else renderMd(d, trimMd(m.dataset.raw || m.textContent));
+      return d;
+    }));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // ---------- sending a message (chat tab, Home quick box, command search, suggestion chips)
+  async function sendChat(text) {
+    text = String(text || '').trim(); if (!text) return;
+    addMsg('you', text);
+    const wait = addMsg('note', 'Eden is thinking...');
+    chatBusy += 1; setOrb('thinking');
+    try {
+      const d = await api('/chat', { method: 'POST', body: { message: text } });
+      wait.remove(); addMsg('eden', d.reply);
+      if (d.images && d.images.length) addGallery(d.images);
+      if (d.provider === 'local') addMsg('note', 'Answered offline with a built-in command.');
+      if (d.detail) addMsg('note', 'Why the AI did not answer: ' + d.detail);
+      if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Approvals tab.'); refreshApprovals(); }
+      if (d.open_spotify) openSpotifyApp();
+      if (/spotify|play|song|music|track|pause|skip/i.test(text)) setTimeout(pollPlayer, 1500);
+    } catch (err) { wait.remove(); addMsg('note', err.message); }
+    chatBusy = Math.max(0, chatBusy - 1); if (!chatBusy) settleOrb();
+  }
+  $('home-form').addEventListener('submit', (e) => {
+    e.preventDefault(); const v = $('home-input').value; $('home-input').value = ''; sendChat(v);
+  });
+
+  // ---------- approvals on Home and the bell
+  function paintApprovalsHome(list) {
+    $('bell-dot').hidden = !list.length;
+    $('home-approvals-count').textContent = list.length ? `${list.length} waiting` : 'All clear';
+    const box = $('home-approvals'); box.replaceChildren();
+    if (!list.length) { box.append(el('p', { className: 'empty', textContent: 'Nothing is waiting for you. When Eden wants to do something risky, it will ask here first.' })); return; }
+    list.slice(0, 3).forEach((a) => {
+      const deny = el('button', { type: 'button', className: 'ghost danger sm', textContent: 'Deny' });
+      deny.addEventListener('click', async () => {
+        try { await api(`/approvals/${a.id}/deny`, { method: 'POST' }); toast('Denied.'); } catch (err) { toast(err.message, 'bad'); }
+        refreshApprovals();
+      });
+      const review = el('button', { type: 'button', className: 'sm', textContent: 'Review' }); review.dataset.go = 'approvals';
+      box.append(el('div', { className: 'ap-item' },
+        el('div', { className: 'ap-main' }, el('strong', { textContent: a.tool }),
+          el('span', { className: 'muted small', textContent: `for ${a.requester}, expires in ${a.expires_in}s` })),
+        el('div', { className: 'row tight' }, deny, review)));
+    });
+    if (list.length > 3) box.append(el('p', { className: 'muted small', textContent: `and ${list.length - 3} more in Approvals` }));
+  }
+
+  // ---------- Spotify: live player, controls, recent and search
+  // Asking Eden for music when no Spotify app is open: the server asks this page to open the app (a spotify: link,
+  // which the operating system hands to the desktop or phone app), waits for a device to appear, then plays.
+  let lastLaunch = 0;
+  function openSpotifyApp() {
+    if (Date.now() - lastLaunch < 20000) return;
+    lastLaunch = Date.now();
+    const a = el('a', { href: 'spotify:', hidden: true });
+    document.body.append(a); a.click(); a.remove();
+    toast('Opening Spotify...');
+    setTimeout(pollPlayer, 6000);
+  }
+  const HOUSEHOLD = ['owner', 'family'];
+  const ART_RE = /^[0-9a-f]{40}$/;
+  const sp = { allowed: false, connected: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0, volume: null,
+    device: null, timer: null, tick: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
+  const artUrl = (id) => (typeof id === 'string' && ART_RE.test(id) ? '/api/spotify/art/' + id : '');
+  const fmt = (ms) => { const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+  function startPlayer() {
+    stopSpotify();
+    sp.allowed = !!me && HOUSEHOLD.includes(me.user.role);
+    paintPlayer();
+    if (!sp.allowed) return;
+    pollPlayer();
+    sp.timer = setInterval(() => { if (!document.hidden) pollPlayer(); }, 5000);
+    sp.tick = setInterval(tickProgress, 500);
+  }
+  function stopSpotify() {
+    clearInterval(sp.timer); clearInterval(sp.tick); sp.timer = sp.tick = null;
+  }
+  async function pollPlayer() {
+    if (sp.busy || !sp.allowed) return;
+    sp.busy = true;
+    try {
+      const d = await api('/spotify/player');
+      sp.connected = !!d.connected; sp.error = d.error || '';
+      if (d.connected && !d.error) {
+        sp.playing = d.playing || null; sp.isPlaying = !!d.is_playing; sp.progress = d.progress_ms || 0; sp.at = Date.now();
+        if (typeof d.volume === 'number') sp.volume = d.volume;
+        sp.device = d.device || null;
+      } else { sp.playing = null; sp.isPlaying = false; }
+    } catch (err) {
+      if (err && err.status === 401) { stopSpotify(); show(false); return; }
+      sp.error = err.message;
+    } finally { sp.busy = false; }
+    paintPlayer();
+  }
+  function nowMs() {
+    const t = sp.playing; if (!t) return 0;
+    const p = sp.progress + (sp.isPlaying ? Date.now() - sp.at : 0);
+    return t.duration_ms ? Math.min(p, t.duration_ms) : p;
+  }
+  function tickProgress() {
+    if (!sp.playing) return;
+    paintProgress();
+    if (sp.isPlaying && sp.playing.duration_ms && nowMs() >= sp.playing.duration_ms - 300 && !sp.nearEnd) {
+      sp.nearEnd = true; setTimeout(() => { sp.nearEnd = false; pollPlayer(); }, 1200);
+    }
+  }
+  function playerState() {
+    if (!sp.allowed || !sp.connected) return 'off';
+    if (!sp.playing) return 'idle';
+    return sp.isPlaying ? 'playing' : 'paused';
+  }
+  function paintPlayer() {
+    const state = playerState(), t = sp.playing;
+    const title = t ? t.title : state === 'off' ? (sp.allowed ? 'Spotify is not connected' : 'Spotify is for the owner and family') : 'Nothing playing';
+    const msg = state === 'off' ? (sp.error || (sp.allowed ? 'Connect Spotify in the Spotify tab.' : '')) : state === 'idle' ? (sp.error || 'Open Spotify on a device, then press play or ask Eden to play something.') : '';
+    document.querySelectorAll('[data-player]').forEach((root) => {
+      root.dataset.state = state;
+      const each = (name, fn) => root.querySelectorAll('[data-f="' + name + '"]').forEach(fn);
+      each('title', (n) => { n.textContent = title; });
+      if (root.hasAttribute('data-backdrop')) { const bg = t ? artUrl(t.art) : ''; root.style.setProperty('--art', bg ? `url("${bg}")` : 'none'); }
+      each('status', (n) => { n.textContent = { playing: 'Now playing', paused: 'Paused', idle: 'Ready to play', off: 'Not connected' }[state]; });
+      each('toggle-text', (n) => { n.textContent = state === 'playing' ? 'Pause' : state === 'paused' ? 'Resume' : 'Listen now'; });
+      each('artist', (n) => { n.textContent = t ? t.artist : ''; });
+      each('album', (n) => { n.textContent = t ? t.album : ''; });
+      each('device', (n) => { n.textContent = sp.device && state !== 'off' ? `Playing on ${sp.device}.` : ''; });
+      each('msg', (n) => { n.textContent = msg; });
+      each('art', (img) => {
+        const u = t ? artUrl(t.art) : '';
+        if ((img.getAttribute('src') || '') !== u) { if (u) img.src = u; else img.removeAttribute('src'); }
+        img.hidden = !u;
+      });
+      each('toggle', (b) => { setIcon(b, sp.isPlaying ? 'pause' : 'play', sp.isPlaying ? 'Pause' : 'Play'); b.disabled = state === 'off'; });
+      root.querySelectorAll('[data-sp="prev"], [data-sp="next"]').forEach((b) => { b.disabled = state === 'off'; });
+      each('vol', (v) => {
+        v.disabled = state === 'off';
+        if (sp.volume != null && document.activeElement !== v) { v.value = sp.volume; v.style.setProperty('--p', sp.volume + '%'); }
+      });
+    });
+    $('sp-live').dataset.state = state;
+    $('sp-live-text').textContent = state === 'off' ? 'Not connected' : sp.device ? sp.device : state === 'playing' ? 'Playing' : state === 'paused' ? 'Paused' : 'Nothing playing';
+    $('mini').hidden = state === 'off';
+    document.title = state === 'playing' && t ? `${t.title} - Eden` : 'Eden';
+    paintProgress();
+  }
+  function paintProgress() {
+    const t = sp.playing, dur = t ? t.duration_ms : 0, pos = sp.seeking ? sp.seekTo : nowMs();
+    document.querySelectorAll('[data-player]').forEach((root) => {
+      root.querySelectorAll('[data-f="now"]').forEach((n) => { n.textContent = fmt(pos); });
+      root.querySelectorAll('[data-f="total"]').forEach((n) => { n.textContent = fmt(dur); });
+      root.querySelectorAll('[data-f="bar"]').forEach((b) => {
+        b.disabled = !t || !dur;
+        if (!sp.seeking) { const v = dur ? Math.round(pos / dur * 1000) : 0; b.value = v; b.style.setProperty('--p', (v / 10) + '%'); }
+      });
+    });
+  }
+  async function spControl(action, percent) {
+    try {
+      const d = await api('/spotify/control', { method: 'POST', body: percent == null ? { action } : { action, percent } });
+      if (d.error) toast(d.error, 'bad');
+    } catch (err) { toast(err.message, 'bad'); }
+    setTimeout(pollPlayer, 700);
+  }
+  function spToggle() {
+    if (playerState() === 'off') { toast('Connect Spotify first.', 'bad'); return; }
+    sp.progress = nowMs(); sp.at = Date.now(); sp.isPlaying = !sp.isPlaying; paintPlayer();   // optimistic; the next poll corrects it
+    spControl(sp.isPlaying ? 'resume' : 'pause');
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sp]'); if (!b) return;
+    if (b.dataset.sp === 'toggle') spToggle(); else spControl(b.dataset.sp);
+  });
+  document.addEventListener('input', (e) => {
+    const f = e.target.dataset && e.target.dataset.f;
+    if (f === 'bar') {
+      sp.seeking = true; sp.seekTo = (Number(e.target.value) / 1000) * (sp.playing ? sp.playing.duration_ms : 0);
+      e.target.style.setProperty('--p', (Number(e.target.value) / 10) + '%'); paintProgress();
+    } else if (f === 'vol') { e.target.style.setProperty('--p', e.target.value + '%'); }
+  });
+  document.addEventListener('change', async (e) => {
+    const f = e.target.dataset && e.target.dataset.f;
+    if (f === 'bar' && sp.playing) {
+      const ms = Math.round((Number(e.target.value) / 1000) * sp.playing.duration_ms);
+      sp.progress = ms; sp.at = Date.now(); sp.seeking = false; paintProgress();
+      try { const d = await api('/spotify/seek', { method: 'POST', body: { position_ms: ms } }); if (d.error) toast(d.error, 'bad'); }
+      catch (err) { toast(err.message, 'bad'); }
+      setTimeout(pollPlayer, 700);
+    } else if (f === 'vol') { sp.volume = Number(e.target.value); spControl('volume', sp.volume); }
+  });
+
+  // ---------- Spotify page: Discover, Search, Playlists, Top tracks, Recently played
+  const spView = { sec: 'discover', range: 'medium', data: {}, at: {} };
+  const SP_STALE_MS = 60000;
+  const note = (box, text) => box.replaceChildren(el('p', { className: 'empty', textContent: text }));
+
+  async function spFetch(key, path) {
+    const hit = spView.data[key];
+    if (hit && Date.now() - spView.at[key] < SP_STALE_MS) return hit;
+    const d = await api(path);
+    if (!d.error) { spView.data[key] = d; spView.at[key] = Date.now(); }
+    return d;
+  }
+  function spSection(name) {
+    spView.sec = name;
+    document.querySelectorAll('#sp-sections button').forEach((b) => b.classList.toggle('active', b.dataset.sec === name));
+    document.querySelectorAll('.sp-sec').forEach((s) => { s.hidden = s.dataset.sec !== name; });
+    $('sp-body').querySelector('.sp-scroll').scrollTop = 0;
+    spLoad(name);
+    if (name === 'search') $('sp-search').focus();
+  }
+  function spOpen() { spLoad(spView.sec); }
+  function spLoad(name) {
+    if (!sp.allowed || !sp.connected) return;
+    if (name === 'discover') { loadPlaylists('sp-playlists-row', 6); loadTop('sp-popular', 'medium', 6); }
+    else if (name === 'playlists') loadPlaylists('sp-playlists', 30);
+    else if (name === 'top') loadTop('sp-top', spView.range, 20);
+    else if (name === 'recent') loadRecent();
+    else if (name === 'search') runSearch();
+  }
+
+  async function playTarget(body, label) {
+    try {
+      const d = await api('/spotify/play', { method: 'POST', body });
+      if (d.error) toast(d.error, 'bad'); else toast(body.queue ? `Added ${label} to the queue.` : `Playing ${label}.`, 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
+    setTimeout(pollPlayer, 900);
+  }
+  const playExact = (t, queue) => playTarget(queue ? { uri: t.uri, queue: true } : { uri: t.uri }, t.title);
+  async function playTop() {
+    try {
+      const d = await spFetch('top-medium', '/spotify/top?range=medium');
+      const uris = (d.tracks || []).map((t) => t.uri).filter(Boolean).slice(0, 30);
+      if (!uris.length) { toast(d.error || 'No top tracks yet. Search for a song to start.', 'bad'); return; }
+      playTarget({ uris }, 'your top tracks');
+    } catch (err) { toast(err.message, 'bad'); }
+  }
+
+  function trackRow(t, n) {
+    const thumb = el('img', { className: 'thumb', alt: '', loading: 'lazy' });
+    const u = artUrl(t.art); if (u) thumb.src = u; else thumb.removeAttribute('src');
+    const act = (label, ic, queue, cls) => {
+      const b = el('button', { type: 'button', className: 'icon-btn sm ' + cls, title: label }, el('i', { className: 'ico' }, icon(ic)));
+      b.setAttribute('aria-label', `${label}: ${t.title}`);
+      b.addEventListener('click', () => playExact(t, queue)); return b;
+    };
+    return el('div', { className: 'track' }, el('span', { className: 't-n', textContent: String(n) }), thumb,
+      el('div', { className: 't-main' }, el('strong', { textContent: t.title }), el('span', { className: 'muted small', textContent: t.artist })),
+      el('span', { className: 't-d', textContent: t.duration_ms ? fmt(t.duration_ms) : '' }),
+      el('div', { className: 'row tight' }, act('Add to queue', 'queue', true, 'ghost'), act('Play now', 'play', false, '')));
+  }
+  function playlistCard(p) {
+    const u = artUrl(p.art);
+    const cover = el('span', { className: 'pl-cover' });
+    if (u) cover.append(el('img', { src: u, alt: '', loading: 'lazy' })); else cover.append(el('b', { textContent: p.name.trim().charAt(0).toUpperCase() || '?' }));
+    const card = el('button', { type: 'button', className: 'pl-card' }, cover,
+      el('span', { className: 'pl-play' }, el('i', { className: 'ico' }, icon('play'))),
+      el('strong', { textContent: p.name }),
+      el('span', { className: 'muted small', textContent: p.tracks == null ? p.owner : `${p.tracks} track${p.tracks === 1 ? '' : 's'}` }));
+    card.setAttribute('aria-label', `Play playlist ${p.name}`);
+    card.addEventListener('click', () => playTarget({ context: p.uri }, p.name));
+    return card;
+  }
+
+  async function loadPlaylists(boxId, limit) {
+    const box = $(boxId);
+    try {
+      const d = await spFetch('playlists', '/spotify/playlists');
+      if (d.error) { note(box, d.error); return; }
+      if (!d.playlists.length) { note(box, 'No playlists yet. Ask Eden to make one, for example: "Make me a playlist of Afrobeats for the gym."'); return; }
+      box.replaceChildren(...d.playlists.slice(0, limit).map(playlistCard));
+    } catch (err) { note(box, err.message); }
+  }
+  async function loadTop(boxId, range, limit) {
+    const box = $(boxId);
+    try {
+      const d = await spFetch('top-' + range, '/spotify/top?range=' + range);
+      if (d.error) { note(box, d.error); return; }
+      if (!d.tracks.length) { note(box, 'Play some music and your top tracks will show up here.'); return; }
+      box.replaceChildren(...d.tracks.slice(0, limit).map((t, i) => trackRow(t, i + 1)));
+    } catch (err) { note(box, err.message); }
+  }
+  async function loadRecent() {
+    const box = $('sp-recent');
+    try {
+      const d = await api('/spotify/recent');
+      if (d.error) { note(box, d.error); return; }
+      if (!d.tracks.length) { note(box, 'Nothing played lately. Search for a song to start.'); return; }
+      box.replaceChildren(...d.tracks.map((t, i) => trackRow(t, i + 1)));
+    } catch (err) { note(box, err.message); }
+  }
+  async function runSearch() {
+    const q = $('sp-search').value.trim(), box = $('sp-list');
+    $('sp-list-title').textContent = q ? `Results for "${shortText(q, 40)}"` : 'Search';
+    if (!q) { note(box, 'Type a song or an artist in the search box above.'); return; }
+    try {
+      const d = await api('/spotify/search?q=' + encodeURIComponent(q));
+      if (q !== $('sp-search').value.trim()) return;   // a newer search is already running
+      if (d.error) { note(box, d.error); return; }
+      if (!d.tracks.length) { note(box, 'No songs found. Try another title or artist.'); return; }
+      box.replaceChildren(...d.tracks.map((t, i) => trackRow(t, i + 1)));
+    } catch (err) { note(box, err.message); }
+  }
+  let searchTimer = null;
+  $('sp-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if (spView.sec !== 'search') spSection('search'); else runSearch(); }, 350);
+  });
+  $('sp-form').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(searchTimer); if (spView.sec !== 'search') spSection('search'); else runSearch(); });
+  document.addEventListener('click', (e) => {
+    const nav = e.target.closest('#sp-sections button[data-sec]'); if (nav) { spSection(nav.dataset.sec); return; }
+    const go = e.target.closest('[data-sec-go]'); if (go) { spSection(go.dataset.secGo); return; }
+    if (e.target.closest('[data-act="play-top"]')) { playTop(); return; }
+    const r = e.target.closest('#sp-range [data-range]');
+    if (r) {
+      spView.range = r.dataset.range;
+      document.querySelectorAll('#sp-range .chip').forEach((c) => c.classList.toggle('active', c === r));
+      loadTop('sp-top', spView.range, 20);
+    }
+  });
+
+  function paintSpotifyAccess(d) {
+    sp.connected = !!d.spotify.connected;
+    $('sp-body').hidden = !(sp.allowed && d.spotify.connected);
+    if (d.spotify.connected && sp.allowed && !sp.timer) startPlayer(); else paintPlayer();
+  }
+
+  // ---------- command search (press / anywhere)
+  const cmd = { items: [], i: 0 };
+  function commands() {
+    const list = [];
+    document.querySelectorAll('#tabs button[data-tab]').forEach((b) => {
+      if (b.hidden) return;
+      list.push({ t: b.querySelector('.lbl').textContent.trim(), h: 'Go to', ic: b.querySelector('.ico').dataset.icon, run: () => switchTab(b.dataset.tab) });
+    });
+    if (me && me.wake_available) list.push({ t: wake.enabled ? 'Turn off always listening' : 'Turn on always listening', h: 'Action', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); } });
+    if (sp.allowed && sp.connected) {
+      list.push({ t: sp.isPlaying ? 'Pause music' : 'Play music', h: 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle });
+      list.push({ t: 'Next song', h: 'Spotify', ic: 'next', run: () => spControl('next') });
+      list.push({ t: 'Previous song', h: 'Spotify', ic: 'prev', run: () => spControl('previous') });
+    }
+    list.push({ t: 'Open quick launch', h: 'Action', ic: 'dial', run: openDial });
+    list.push({ t: 'Sign out', h: 'Action', ic: 'logout', run: () => $('logout').click() });
+    return list;
+  }
+  function renderCmd() {
+    const q = $('cmd-input').value.trim(), box = $('cmd-list');
+    const all = commands();
+    const hits = q ? all.filter((c) => c.t.toLowerCase().includes(q.toLowerCase())) : all.slice(0, 7);
+    cmd.items = hits.slice(0, 8);
+    if (q) cmd.items.unshift({ t: `Ask Eden: ${shortText(q, 70)}`, h: 'Send', ic: 'send', run: () => { $('cmd-input').value = ''; switchTab('chat'); sendChat(q); } });
+    cmd.i = Math.min(cmd.i, cmd.items.length - 1); if (cmd.i < 0) cmd.i = 0;
+    box.replaceChildren();
+    cmd.items.forEach((c, n) => {
+      const row = el('button', { type: 'button', className: 'cmd-item', id: 'cmd-' + n }, el('i', { className: 'ico' }, icon(c.ic)),
+        el('span', { className: 't', textContent: c.t }), el('span', { className: 'h', textContent: c.h }));
+      row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(n === cmd.i)); row.tabIndex = -1;
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); runCmd(n); });
+      row.addEventListener('mousemove', () => { if (cmd.i !== n) { cmd.i = n; markCmd(); } });
+      box.append(row);
+    });
+    box.hidden = false; $('cmd-input').setAttribute('aria-expanded', 'true');
+  }
+  function markCmd() {
+    $('cmd-list').querySelectorAll('.cmd-item').forEach((r, n) => r.setAttribute('aria-selected', String(n === cmd.i)));
+    $('cmd-input').setAttribute('aria-activedescendant', 'cmd-' + cmd.i);
+  }
+  function closeCmd() { $('cmd-list').hidden = true; $('cmd-input').setAttribute('aria-expanded', 'false'); }
+  function runCmd(n) { const c = cmd.items[n]; closeCmd(); $('cmd-input').value = ''; $('cmd-input').blur(); if (c) c.run(); }
+  $('cmd-input').addEventListener('focus', renderCmd);
+  $('cmd-input').addEventListener('input', () => { cmd.i = 0; renderCmd(); });
+  $('cmd-input').addEventListener('blur', () => setTimeout(closeCmd, 120));
+  $('cmd-input').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); cmd.i = (cmd.i + 1) % Math.max(1, cmd.items.length); markCmd(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cmd.i = (cmd.i - 1 + cmd.items.length) % Math.max(1, cmd.items.length); markCmd(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runCmd(cmd.i); }
+    else if (e.key === 'Escape') { $('cmd-input').value = ''; closeCmd(); $('cmd-input').blur(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+    if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !$('app').hidden) { e.preventDefault(); $('cmd-input').focus(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !$('app').hidden) { e.preventDefault(); $('cmd-input').focus(); }
+    else if (e.key === 'Escape' && !$('dial').hidden) closeDial();
+  });
+
+  // ---------- quick launch dial
+  let dialOpener = null, dialIndex = 0, dialItems = [];
+  function dialActions() {
+    const list = [
+      { t: 'Home', h: 'Overview', ic: 'home', run: () => switchTab('home') },
+      { t: 'Chat', h: 'Talk or type', ic: 'chat', run: () => switchTab('chat') },
+      { t: wake.enabled ? 'Always listening: on' : 'Always listening', h: wake.enabled ? 'Tap to turn off' : 'Wake word', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); }, off: !(me && me.wake_available) },
+      { t: sp.isPlaying ? 'Pause music' : 'Play music', h: sp.playing ? shortText(sp.playing.title, 24) : 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle, off: !(sp.allowed && sp.connected) },
+      { t: 'Approvals', h: $('badge').hidden ? 'Nothing waiting' : `${$('badge').textContent} waiting`, ic: 'shield', run: () => switchTab('approvals') },
+      { t: 'Memory', h: 'What Eden knows', ic: 'memory', run: () => switchTab('memory') },
+    ];
+    return list.filter((x) => !x.off);
+  }
+  function openDial() {
+    if ($('app').hidden) return;
+    closeCmd();
+    dialOpener = document.activeElement; dialItems = dialActions(); dialIndex = 0;
+    const wrap = $('dial'); wrap.replaceChildren();
+    const ring = el('div', { className: 'dial-ring' });
+    const knob = el('button', { type: 'button', className: 'knob' }, el('i', { className: 'ico' }, icon('x')));
+    knob.setAttribute('aria-label', 'Close quick launch'); knob.addEventListener('click', closeDial); ring.append(knob);
+    const list = el('div', { className: 'dial-list' });
+    const n = dialItems.length;
+    dialItems.forEach((it, i) => {
+      const deg = -90 + (360 / n) * i;
+      const slot = el('button', { type: 'button', className: 'slot', tabIndex: -1 }, el('i', { className: 'ico' }, icon(it.ic)));
+      slot.setAttribute('aria-hidden', 'true'); slot.style.setProperty('--a', deg + 'deg'); slot.style.setProperty('--i', i);
+      const row = el('button', { type: 'button', className: 'dial-row' }, el('i', { className: 'ico' }, icon(it.ic)),
+        el('span', { className: 't', textContent: it.t }), el('span', { className: 'h', textContent: it.h }));
+      row.style.setProperty('--i', i);
+      const choose = () => { closeDial(); it.run(); };
+      slot.addEventListener('click', choose); row.addEventListener('click', choose);
+      [slot, row].forEach((x) => { x.addEventListener('mouseenter', () => dialFocus(i)); });
+      row.addEventListener('focus', () => dialFocus(i));
+      it.slot = slot; it.row = row; ring.append(slot); list.append(row);
+    });
+    wrap.append(el('div', { className: 'dial' }, ring, list));
+    wrap.hidden = false; dialFocus(0); dialItems[0].row.focus();
+  }
+  function dialFocus(i) {
+    dialIndex = i;
+    dialItems.forEach((it, n) => { it.slot.dataset.on = it.row.dataset.on = String(n === i); });
+  }
+  function closeDial() {
+    if ($('dial').hidden) return;
+    $('dial').hidden = true; $('dial').replaceChildren(); dialItems = [];
+    if (dialOpener && dialOpener.focus) dialOpener.focus(); dialOpener = null;
+  }
+  $('dial-open').addEventListener('click', openDial);
+  $('dial').addEventListener('click', (e) => { if (e.target === $('dial')) closeDial(); });
+  $('dial').addEventListener('keydown', (e) => {
+    if (!dialItems.length) return;
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (step) { e.preventDefault(); const i = (dialIndex + step + dialItems.length) % dialItems.length; dialFocus(i); dialItems[i].row.focus(); }
+  });
+
+  // ---------- sidebar collapse
+  function setCollapsed(on, save) {
+    $('app').classList.toggle('collapsed', on);
+    $('collapse').setAttribute('aria-expanded', String(!on));
+    $('collapse').setAttribute('aria-label', on ? 'Expand sidebar' : 'Collapse sidebar');
+    if (save) pref.set('nav', on ? 'min' : 'full');
+  }
+  $('collapse').addEventListener('click', () => setCollapsed(!$('app').classList.contains('collapsed'), true));
+
+  // ---------- memory filter, passphrase eye, voice-ID recording glow
+  $('mem-filter').addEventListener('input', () => {
+    const q = $('mem-filter').value.trim().toLowerCase();
+    [...$('facts').children].forEach((li) => { li.hidden = !!q && !li.textContent.toLowerCase().includes(q); });
+  });
+  $('login-eye').addEventListener('click', () => {
+    const show = $('login-pass').type === 'password';
+    $('login-pass').type = show ? 'text' : 'password';
+    $('login-eye').setAttribute('aria-pressed', String(show)); $('login-eye').setAttribute('aria-label', show ? 'Hide passphrase' : 'Show passphrase');
+    setIcon($('login-eye'), show ? 'eye-off' : 'eye');
+  });
+
+  // ---------- System tab summary cards and the per-provider chart
+  function paintOwnerStats(st) {
+    const ps = st.providers || [], ok = ps.reduce((n, p) => n + (p.ok || 0), 0), fail = ps.reduce((n, p) => n + (p.fail || 0), 0);
+    const risky = (st.tools || []).filter((t) => t.risk !== 'LOW').length;
+    const cards = [
+      ['AI providers ready', `${ps.filter((p) => p.configured).length} of ${ps.length}`, false],
+      ['Answers served', ok, true], ['Failed attempts', fail, fail > 0],
+      ['Tools', (st.tools || []).length, false], ['Need approval', risky, false],
+    ];
+    $('owner-stats').replaceChildren(...cards.map(([label, n, hot]) => el('div', { className: 'stat' + (hot && n ? ' hot' : '') },
+      el('span', { className: 'n', textContent: String(n) }), el('span', { className: 'muted small', textContent: label }))));
+    const top = Math.max(1, ...ps.map((p) => Math.max(p.ok || 0, p.fail || 0)));
+    $('owner-chart').replaceChildren(...ps.map((p) => {
+      const a = el('i', { title: `${p.ok || 0} answered` }), b = el('i', { className: 'f', title: `${p.fail || 0} failed` });
+      a.style.setProperty('--h', Math.max(2, Math.round((p.ok || 0) / top * 100)) + '%');
+      b.style.setProperty('--h', Math.max(2, Math.round((p.fail || 0) / top * 100)) + '%');
+      return el('div', { className: 'bar-group' }, el('div', { className: 'bar-pair' }, a, b), el('span', { textContent: p.name }));
+    }));
+  }
+
+  function initUi() {
+    paintIcons();
+    $('app').querySelectorAll('.viz').forEach((v) => v.append(...Array.from({ length: 28 }, () => el('i'))));
+    const stored = pref.get('nav');
+    setCollapsed(stored ? stored === 'min' : window.innerWidth < 1180, false);
+    document.querySelectorAll('[data-player] [data-f="toggle"]').forEach((b) => { b.dataset.icon = 'play'; });
+    document.querySelectorAll('.orb').forEach((o) => {
+      o.append(el('span', { className: 'swirl' }));
+      const sparks = el('span', { className: 'sparks' });
+      for (let n = 0; n < 16; n++) { const i = el('i'); i.style.setProperty('--a', (n * 22.5) + 'deg'); sparks.append(i); }
+      o.append(sparks);
+    });
+    setOrb('idle');
+  }
+
+  window.addEventListener('beforeunload', () => { leaving = true; closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify(); });
+  initUi();
   buildVoiceFilters();
   boot();
 })();

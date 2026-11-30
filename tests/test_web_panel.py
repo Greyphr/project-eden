@@ -223,6 +223,17 @@ def test_picking_a_song_starts_spotify_in_the_background_and_replays_it():
     assert "if (await waitForSpotifyDevice()) d = await api('/spotify/play', { method: 'POST', body });" in js
 
 
+def test_switching_songs_updates_the_panel_and_video_without_waiting_for_a_stale_poll():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "async function playTarget(body, label, track = null)" in js
+    assert "sp.playing = track || null; sp.isPlaying = true;" in js
+    assert "sp.pending = { uri: track && track.uri ? track.uri : null, oldUri, at: Date.now() }" in js
+    assert "function stalePlayerReply(d)" in js and "return d.playing.uri === sp.pending.oldUri;" in js
+    assert "function queuePoll(delay = 0)" in js
+    assert "if (sp.busy) queuePoll(250); else pollPlayer();" in js
+    assert "queuePoll(900);\n    queuePoll(3500);" in js
+
+
 def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert "button.icon-btn { padding: 0; }" in css and "button.icon-btn.sm {" in css       # arrow centred in its circle
@@ -230,6 +241,23 @@ def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label
     assert ".cmd input:not([type=checkbox]):not([type=range]) {" in css                      # search text clears the icon
     assert ".field input:not([type=checkbox]):not([type=range]) { padding-right" in css
     assert "#tabs button:hover .lbl, .shell.collapsed" not in css and "left: calc(100% + 16px)" not in css   # tooltip removed
+
+
+def test_mobile_home_time_greeting_and_listening_hint_are_compact():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert ".face-clock time { font-size: clamp(36px, min(13vw, 8dvh), 72px);" in css
+    assert ".face-clock span { font-size: 13px; }" in css
+    assert ".hero-text h1 { font-size: clamp(20px, 5vw, 26px); }" in css
+    assert ".hero-text p { font-size: 13px; line-height: 1.35; max-width: 24rem; }" in css
+    assert ".face-clock time { font-size: 36px; }" in css       # short landscape screens shrink again
+
+
+def test_mobile_hides_scrollbars_without_disabling_scrolling():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    mobile = css[css.index("@media (max-width: 820px) {"):css.index("/* Short screens")]
+    assert ".stage, .sp-scroll, .log, .voice-log, .tracks, .mini-log, .cmd-list, .dial-wrap, body:not(.in-app) { scrollbar-width: none; }" in mobile
+    assert ".stage::-webkit-scrollbar" in mobile and "{ display: none; }" in mobile
+    assert ".stage { flex: 1; min-height: 0; overflow-y: auto;" in css   # hiding the bar must not stop scrolling
 
 
 def test_orb_is_the_mercury_three_orb_and_loads_under_the_strict_csp():

@@ -375,9 +375,20 @@
       </div>
       <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
       <div id="npf-sync" class="npf-sync" hidden>
-        <button type="button" class="ghost sm" data-yt="back" aria-label="Move video 10 seconds earlier">-10s</button>
+        <button type="button" class="ghost sm" data-yt="back10" aria-label="Move video 10 seconds earlier">-10s</button>
+        <button type="button" class="ghost sm" data-yt="back1" aria-label="Move video 1 second earlier">-1s</button>
         <span id="npf-offset" class="muted small" role="status"></span>
-        <button type="button" class="ghost sm" data-yt="fwd" aria-label="Move video 10 seconds later">+10s</button>
+        <button type="button" class="ghost sm" data-yt="fwd1" aria-label="Move video 1 second later">+1s</button>
+        <button type="button" class="ghost sm" data-yt="fwd10" aria-label="Move video 10 seconds later">+10s</button>
+        <button type="button" id="npf-cues-toggle" class="ghost sm" aria-expanded="false" aria-controls="npf-cue-editor">Skips</button>
+      </div>
+      <div id="npf-cue-editor" class="npf-cue" hidden>
+        <div class="npf-cue-row">
+          <label>At Spotify <input id="cue-at" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
+          <label>video at <input id="cue-to" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
+          <button type="button" id="cue-add" class="ghost sm">Add skip</button>
+        </div>
+        <div id="cue-list" class="npf-cue-list"></div>
       </div>
       <div class="npf-ctrl">
         <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>

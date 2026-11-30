@@ -899,7 +899,7 @@
       if (d.detail) addMsg('note', 'Why the AI did not answer: ' + d.detail);
       if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Approvals tab.'); refreshApprovals(); }
       if (d.open_spotify) openSpotifyApp();
-      if (/spotify|play|song|music|track|pause|skip/i.test(text)) setTimeout(pollPlayer, 1500);
+      if (/spotify|play|song|music|track|pause|skip/i.test(text)) queuePoll(1500);
     } catch (err) { wait.remove(); addMsg('note', err.message); }
     chatBusy = Math.max(0, chatBusy - 1); if (!chatBusy) settleOrb();
   }
@@ -938,12 +938,13 @@
     const a = el('a', { href: 'spotify:', hidden: true });
     document.body.append(a); a.click(); a.remove();
     toast('Opening Spotify...');
-    setTimeout(pollPlayer, 6000);
+    queuePoll(6000);
   }
   const HOUSEHOLD = ['owner', 'family'];
   const ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/;
   const sp = { allowed: false, connected: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0, volume: null,
-    device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
+    device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null,
+    pending: null };
   // Playlist covers from Spotify's other image servers: "c:<host>:<path>". The server checks the host against its list.
   const CDN_ART_RE = /^c:[a-z0-9-]+\.(?:spotifycdn\.com|scdn\.co):[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
   const SP_ART_REFRESH_MS = 15 * 60 * 1000;   // playlist art is background-refreshed every 15 minutes while Spotify is connected
@@ -966,6 +967,19 @@
     clearInterval(sp.timer); clearInterval(sp.tick); clearInterval(sp.artTimer);
     sp.timer = sp.tick = sp.artTimer = null;
   }
+  // A poll requested after a play/seek/control must not vanish just because another poll is in flight.
+  function queuePoll(delay = 0) {
+    setTimeout(() => { if (sp.busy) queuePoll(250); else pollPlayer(); }, delay);
+  }
+  // Spotify's player endpoint can briefly report the previous song right after a play request. Ignore that one reply
+  // so a stale poll cannot put the old song (and old video) back on screen.
+  function stalePlayerReply(d) {
+    if (!sp.pending) return false;
+    if (Date.now() - sp.pending.at > 12000) { sp.pending = null; return false; }
+    if (!d.playing) return true;
+    if (sp.pending.uri && d.playing.uri === sp.pending.uri) return false;   // the requested song is already confirmed
+    return d.playing.uri === sp.pending.oldUri;
+  }
   async function pollPlayer() {
     if (sp.busy || !sp.allowed) return;
     sp.busy = true;
@@ -973,7 +987,10 @@
       const d = await api('/spotify/player');
       sp.connected = !!d.connected; sp.error = d.error || '';
       if (d.connected && !d.error) {
-        sp.playing = d.playing || null; sp.isPlaying = !!d.is_playing; sp.progress = d.progress_ms || 0; sp.at = Date.now();
+        if (!stalePlayerReply(d)) {
+          sp.playing = d.playing || null; sp.isPlaying = !!d.is_playing; sp.progress = d.progress_ms || 0; sp.at = Date.now();
+          sp.pending = null;
+        }
         if (typeof d.volume === 'number') sp.volume = d.volume;
         sp.device = d.device || null;
       } else { sp.playing = null; sp.isPlaying = false; }
@@ -983,16 +1000,13 @@
     } finally { sp.busy = false; }
     paintPlayer();
   }
-  function nowMs() {
-    const t = sp.playing; if (!t) return 0;
-    const p = sp.progress + (sp.isPlaying ? Date.now() - sp.at : 0);
-    return t.duration_ms ? Math.min(p, t.duration_ms) : p;
-  }
+  function nowMs() { return spotifyMsAt(Date.now()); }
   function tickProgress() {
     if (!sp.playing) return;
     paintProgress();
+    syncVideo();
     if (sp.isPlaying && sp.playing.duration_ms && nowMs() >= sp.playing.duration_ms - 300 && !sp.nearEnd) {
-      sp.nearEnd = true; setTimeout(() => { sp.nearEnd = false; pollPlayer(); }, 1200);
+      sp.nearEnd = true; setTimeout(() => { sp.nearEnd = false; queuePoll(); }, 1200);
     }
   }
   function playerState() {
@@ -1050,7 +1064,7 @@
       const d = await api('/spotify/control', { method: 'POST', body: percent == null ? { action } : { action, percent } });
       if (d.error) toast(d.error, 'bad');
     } catch (err) { toast(err.message, 'bad'); }
-    setTimeout(pollPlayer, 700);
+    queuePoll(700);
   }
   function spToggle() {
     if (playerState() === 'off') { toast('Connect Spotify first.', 'bad'); return; }
@@ -1076,24 +1090,59 @@
       sp.progress = ms; sp.at = Date.now(); sp.seeking = false; paintProgress();
       try { const d = await api('/spotify/seek', { method: 'POST', body: { position_ms: ms } }); if (d.error) toast(d.error, 'bad'); }
       catch (err) { toast(err.message, 'bad'); }
-      setTimeout(pollPlayer, 700);
+      queuePoll(700);
     } else if (f === 'vol') { sp.volume = Number(e.target.value); spControl('volume', sp.volume); }
   });
 
   // ---------- full screen now playing, with the song's YouTube video behind it
-  // The video is always muted: the sound is Spotify's. It follows play, pause and seek. Music videos often have a
-  // different intro from the track, so the −10s/+10s buttons keep a per-song offset in localStorage and apply it
-  // to every start and seek; that is what lines the picture up with the words you are hearing.
+  // The video is always muted: the sound is Spotify's. It follows play, pause and seek, and the player's own clock is
+  // used to correct drift. The ±1s/±10s buttons keep a per-song offset; Skips records points where the video jumps
+  // over extra scenes (intros, breaks) that are not in the audio. All of it is saved per song in localStorage.
   const YT_ORIGIN = 'https://www.youtube-nocookie.com';
   const YT_ID = /^[A-Za-z0-9_-]{11}$/;
   const YT_OFFSET_MAX = 10 * 60 * 1000;
-  const full = { key: '', frame: null, playing: null, pos: 0, at: 0 };
+  const YT_DRIFT_MS = 800;          // correct when the real player clock is this far from Spotify
+  const YT_FALLBACK_DRIFT_MS = 1500; // before the embed starts reporting its time
+  const YT_CUE_MAX_S = 2 * 60 * 60; // a skip point is always inside a two-hour video
+  const full = { key: '', frame: null, playing: null, pos: 0, at: 0, videoMs: null, videoAt: 0, listen: null,
+    cues: [], cueShift: 0 };
 
   function videoOffset(key) {
     const n = Number(pref.get('yt.sync.' + encodeURIComponent(key)) || 0);
     return Number.isFinite(n) ? Math.max(-YT_OFFSET_MAX, Math.min(YT_OFFSET_MAX, Math.round(n))) : 0;
   }
-  function targetVideoMs() { return Math.max(0, nowMs() + videoOffset(full.key)); }
+  // A skip point says: once Spotify reaches `at` seconds, the video should be at `to` seconds instead of
+  // following the plain offset. The data is a small JSON list in localStorage, validated on every read.
+  function cuePoints(key) {
+    let raw;
+    try { raw = JSON.parse(pref.get('yt.cues.' + encodeURIComponent(key)) || '[]'); } catch (_) { return []; }
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    raw.forEach((c) => {
+      if (!c || !Number.isFinite(c.at) || !Number.isFinite(c.to)) return;
+      const at = Math.max(0, Math.min(YT_CUE_MAX_S, Math.round(c.at)));
+      const to = Math.max(0, Math.min(YT_CUE_MAX_S, Math.round(c.to)));
+      if (!out.some((x) => x.at === at)) out.push({ at, to });
+    });
+    return out.sort((a, b) => a.at - b.at).slice(0, 20);
+  }
+  function saveCues(key, cues) { pref.set('yt.cues.' + encodeURIComponent(key), JSON.stringify(cues)); }
+  function cueShiftAt(posMs) {
+    const offset = videoOffset(full.key);
+    let shift = 0;
+    for (const c of full.cues) if (posMs >= c.at * 1000) shift = c.to * 1000 - (c.at * 1000 + offset);
+    return shift;   // the last point passed wins, so seeking backwards restores the earlier mapping
+  }
+  function spotifyMsAt(when) {
+    const t = sp.playing; if (!t) return 0;
+    const p = sp.progress + (sp.isPlaying ? when - sp.at : 0);
+    return t.duration_ms ? Math.min(p, t.duration_ms) : p;
+  }
+  function targetVideoMsAt(when) {
+    const pos = spotifyMsAt(when);
+    return Math.max(0, pos + videoOffset(full.key) + cueShiftAt(pos));
+  }
+  function targetVideoMs() { return targetVideoMsAt(Date.now()); }
   function targetVideoSeconds() { return Math.floor(targetVideoMs() / 1000); }
   function paintSync() {
     const ms = videoOffset(full.key);
@@ -1105,6 +1154,30 @@
     pref.set('yt.sync.' + encodeURIComponent(full.key), String(next));
     paintSync();
     if (full.frame) { ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }
+  }
+  function paintCues() {
+    const box = $('cue-list'); box.replaceChildren();
+    if (!full.cues.length) { box.append(el('p', { className: 'muted small', textContent: 'No skips for this song yet.' })); return; }
+    full.cues.forEach((c, i) => {
+      const remove = el('button', { type: 'button', className: 'ghost sm',
+        'aria-label': `Remove skip at ${fmt(c.at * 1000)}` }, 'Remove');
+      remove.addEventListener('click', () => {
+        full.cues.splice(i, 1); saveCues(full.key, full.cues); paintCues(); if (full.frame) syncVideo();
+      });
+      box.append(el('span', { className: 'npf-cue-item' }, el('span', { textContent: `${fmt(c.at * 1000)} → ${fmt(c.to * 1000)}` }), remove));
+    });
+  }
+  function addCue() {
+    if (!full.key) return;
+    const a = Number($('cue-at').value), t = Number($('cue-to').value);
+    if (!Number.isFinite(a) || !Number.isFinite(t) || a < 0 || t < 0 || a > YT_CUE_MAX_S || t > YT_CUE_MAX_S) {
+      toast(`Skip times must be between 0 and ${fmt(YT_CUE_MAX_S * 1000)}.`, 'bad'); return;
+    }
+    const at = Math.round(a), to = Math.round(t);
+    full.cues = [...full.cues.filter((c) => c.at !== at), { at, to }].sort((x, y) => x.at - y.at).slice(0, 20);
+    saveCues(full.key, full.cues);
+    paintCues();
+    if (full.frame) syncVideo();   // jump now if the song is already past this point
   }
 
   function openFull() {
@@ -1118,20 +1191,58 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     $('np-expand').focus();
   }
-  function dropVideo() { full.frame = null; $('npf-video').replaceChildren(); $('npf-sync').hidden = true; }
+  function dropVideo() {
+    if (full.listen) { clearInterval(full.listen); full.listen = null; }
+    full.frame = null; full.videoMs = null; full.cues = []; full.cueShift = 0;
+    $('npf-video').replaceChildren(); $('npf-sync').hidden = true;
+    $('npf-cue-editor').hidden = true; $('npf-cues-toggle').setAttribute('aria-expanded', 'false');
+  }
   function ytCommand(func, args = []) {
     if (full.frame && full.frame.contentWindow) full.frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), YT_ORIGIN);
   }
+  // The embed will not report its real clock until we ask it to listen. Keep asking briefly until it answers.
+  function listenForVideo(f) {
+    const ping = () => {
+      if (full.frame === f && f.contentWindow) {
+        f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), YT_ORIGIN);
+      }
+    };
+    ping();
+    full.listen = setInterval(ping, 250);
+  }
+  window.addEventListener('message', (e) => {
+    if (!full.frame || e.source !== full.frame.contentWindow) return;
+    if (e.origin !== YT_ORIGIN && e.origin !== 'https://www.youtube.com') return;
+    let d; try { d = JSON.parse(e.data); } catch (_) { return; }
+    const info = d && d.event === 'infoDelivery' ? d.info : null;
+    if (!info || !Number.isFinite(info.currentTime)) return;
+    if (full.listen) { clearInterval(full.listen); full.listen = null; }
+    full.videoMs = info.currentTime * 1000;
+    full.videoAt = Date.now();   // compare the two clocks at the same instant, not at "now"
+  });
   // Record where the video was last told to be, after the saved offset has been applied.
-  function markVideo() { full.playing = sp.isPlaying; full.pos = targetVideoMs(); full.at = Date.now(); }
+  function markVideo() {
+    full.playing = sp.isPlaying; full.pos = targetVideoMs(); full.cueShift = cueShiftAt(nowMs());
+    full.at = Date.now(); full.videoMs = null;
+  }
   function syncVideo() {
     if ($('npfull').hidden) return;
     const t = sp.playing, key = t ? t.uri || `${t.title}|${t.artist}` : '';
-    if (key !== full.key) { full.key = key; dropVideo(); $('npf-note').textContent = ''; if (t) loadVideo(t, key); return; }
+    if (key !== full.key) {
+      dropVideo(); full.key = key; full.cues = cuePoints(key); full.cueShift = 0;
+      $('npf-note').textContent = ''; if (t) loadVideo(t, key); return;
+    }
     if (!full.frame) return;
-    const expected = full.pos + (full.playing ? Date.now() - full.at : 0);
-    if (Math.abs(targetVideoMs() - expected) > 4000) { ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }
     if (full.playing !== sp.isPlaying) { ytCommand(sp.isPlaying ? 'playVideo' : 'pauseVideo'); markVideo(); }
+    const shift = cueShiftAt(nowMs());
+    if (shift !== full.cueShift) { full.cueShift = shift; ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }
+    // Prefer the player's own clock; before it reports, fall back to the time we last commanded.
+    const drift = full.videoMs == null
+      ? targetVideoMs() - (full.pos + (full.playing ? Date.now() - full.at : 0))
+      : targetVideoMsAt(full.videoAt) - full.videoMs;
+    if (Math.abs(drift) > (full.videoMs == null ? YT_FALLBACK_DRIFT_MS : YT_DRIFT_MS)) {
+      ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();
+    }
   }
   async function loadVideo(t, key) {
     let d;
@@ -1148,22 +1259,37 @@
     f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
     f.setAttribute('allow', 'autoplay; encrypted-media');
     f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');   // YouTube refuses to play without a referrer (error 153)
-    f.addEventListener('load', () => setTimeout(() => {
-      if (full.frame !== f) return;
-      ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();   // apply the offset even if the embed was still starting
-      if (!sp.isPlaying) ytCommand('pauseVideo');
-    }, 800));
+    f.addEventListener('load', () => {
+      listenForVideo(f);
+      setTimeout(() => {
+        if (full.frame !== f) return;
+        ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();   // apply the offset even if the embed was still starting
+        if (!sp.isPlaying) ytCommand('pauseVideo');
+      }, 800);
+    });
     f.src = `${YT_ORIGIN}/embed/${d.video}?${q}`;
     full.frame = f; markVideo(); $('npf-video').replaceChildren(f);
-    paintSync(); $('npf-sync').hidden = false;
+    paintSync(); paintCues(); $('npf-sync').hidden = false;
   }
   $('np-expand').addEventListener('click', openFull);
   $('npf-back').addEventListener('click', closeFull);
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) closeFull(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('npfull').hidden) closeFull(); });
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-yt]'); if (b) nudgeVideo(b.dataset.yt === 'back' ? -10000 : 10000);
+    const b = e.target.closest('[data-yt]'); if (!b) return;
+    const step = { back10: -10000, back1: -1000, fwd1: 1000, fwd10: 10000 }[b.dataset.yt];
+    if (step) nudgeVideo(step);
   });
+  $('npf-cues-toggle').addEventListener('click', () => {
+    const box = $('npf-cue-editor'); box.hidden = !box.hidden;
+    $('npf-cues-toggle').setAttribute('aria-expanded', String(!box.hidden));
+    if (!box.hidden) {
+      $('cue-at').value = String(Math.floor(nowMs() / 1000));
+      $('cue-to').value = String(targetVideoSeconds());
+      paintCues();
+    }
+  });
+  $('cue-add').addEventListener('click', addCue);
 
   // ---------- Spotify page: Discover, Search, Playlists, Top tracks, Recently played
   const spView = { sec: 'discover', range: 'medium', data: {}, at: {} };
@@ -1209,24 +1335,36 @@
     }
     return false;
   }
-  async function playTarget(body, label) {
+  async function playTarget(body, label, track = null) {
     try {
       let d = await api('/spotify/play', { method: 'POST', body });
       if (d.open_spotify) {
         openSpotifyApp();
         if (await waitForSpotifyDevice()) d = await api('/spotify/play', { method: 'POST', body });
       }
-      if (d.error) toast(d.error, 'bad'); else toast(body.queue ? `Added ${label} to the queue.` : `Playing ${label}.`, 'ok');
+      if (d.error) toast(d.error, 'bad');
+      else {
+        if (!body.queue) {
+          // Show the new song (and swap its video) now instead of waiting for a possibly stale player poll.
+          const oldUri = sp.playing && sp.playing.uri || '';
+          sp.connected = true; sp.error = ''; sp.playing = track || null; sp.isPlaying = true;
+          sp.progress = 0; sp.at = Date.now(); sp.nearEnd = false;
+          sp.pending = { uri: track && track.uri ? track.uri : null, oldUri, at: Date.now() };
+          paintPlayer();
+        }
+        toast(body.queue ? `Added ${label} to the queue.` : `Playing ${label}.`, 'ok');
+      }
     } catch (err) { toast(err.message, 'bad'); }
-    setTimeout(pollPlayer, 900);
+    queuePoll(900);
+    queuePoll(3500);
   }
-  const playExact = (t, queue) => playTarget(queue ? { uri: t.uri, queue: true } : { uri: t.uri }, t.title);
+  const playExact = (t, queue) => playTarget(queue ? { uri: t.uri, queue: true } : { uri: t.uri }, t.title, t);
   async function playTop() {
     try {
       const d = await spFetch('top-medium', '/spotify/top?range=medium');
       const uris = (d.tracks || []).map((t) => t.uri).filter(Boolean).slice(0, 30);
       if (!uris.length) { toast(d.error || 'No top tracks yet. Search for a song to start.', 'bad'); return; }
-      playTarget({ uris }, 'your top tracks');
+      playTarget({ uris }, 'your top tracks', null);
     } catch (err) { toast(err.message, 'bad'); }
   }
 
@@ -1257,7 +1395,7 @@
       el('strong', { textContent: p.name }),
       el('span', { className: 'muted small', textContent: p.tracks == null ? p.owner : `${p.tracks} track${p.tracks === 1 ? '' : 's'}` }));
     card.setAttribute('aria-label', `Play playlist ${p.name}`);
-    card.addEventListener('click', () => playTarget({ context: p.uri }, p.name));
+    card.addEventListener('click', () => playTarget({ context: p.uri }, p.name, null));
     return card;
   }
 

@@ -73,12 +73,37 @@ def test_a_refused_search_gives_a_safe_message_and_is_not_cached(panel):
 def test_full_screen_video_keeps_a_saved_offset_so_picture_matches_the_song():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert 'id="npf-sync"' in html and 'data-yt="back"' in html and 'data-yt="fwd"' in html
-    assert 'id="npf-offset"' in html
+    assert 'id="npf-sync"' in html and 'id="npf-offset"' in html
+    for step in ("back10", "back1", "fwd1", "fwd10"):
+        assert f'data-yt="{step}"' in html
     assert "function videoOffset(key)" in js and "pref.set('yt.sync.' + encodeURIComponent(full.key)" in js
     assert "start: String(targetVideoSeconds())" in js
-    assert "Math.abs(targetVideoMs() - expected) > 4000" in js
-    assert "nudgeVideo(b.dataset.yt === 'back' ? -10000 : 10000)" in js
+    assert "const step = { back10: -10000, back1: -1000, fwd1: 1000, fwd10: 10000 }" in js
+
+
+def test_full_screen_video_corrects_drift_from_the_players_own_clock():
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    assert "event: 'listening', id: 1, channel: 'widget'" in js       # ask the embed to broadcast its time
+    assert "e.origin !== YT_ORIGIN && e.origin !== 'https://www.youtube.com'" in js
+    assert "e.source !== full.frame.contentWindow" in js             # ignore messages from anything else
+    assert "d.event === 'infoDelivery'" in js and "info.currentTime" in js
+    assert "targetVideoMsAt(full.videoAt) - full.videoMs" in js      # compare both clocks at the same instant
+    assert "YT_DRIFT_MS = 800" in js
+    assert "if (full.playing !== sp.isPlaying) { ytCommand(sp.isPlaying ? 'playVideo' : 'pauseVideo'); markVideo(); }" in js
+    assert "syncVideo();" in js                                      # tickProgress also drives corrections
+
+
+def test_full_screen_player_can_save_per_song_video_skip_points():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    assert 'id="npf-cues-toggle"' in html and 'id="npf-cue-editor"' in html
+    assert 'id="cue-at"' in html and 'id="cue-to"' in html and 'id="cue-add"' in html
+    assert 'id="cue-list"' in html
+    assert "function cuePoints(key)" in js and "pref.get('yt.cues.' + encodeURIComponent(key))" in js
+    assert "function saveCues(key, cues)" in js and "function cueShiftAt(posMs)" in js
+    assert "if (shift !== full.cueShift) { full.cueShift = shift; ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }" in js
+    assert "full.cues.splice(i, 1); saveCues(full.key, full.cues)" in js
+    assert "$('cue-add').addEventListener('click', addCue);" in js
 
 
 def test_panel_has_back_previous_and_full_screen_and_no_equaliser_bars():

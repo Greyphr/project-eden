@@ -77,8 +77,10 @@ offers recommendation or "similar artists" data to new apps, so those ideas come
 **Full screen player with music video.** In **Spotify > Discover**, the corner button on Now playing opens a full screen view.
 To show the song's YouTube video behind it, enable *YouTube Data API v3* at console.cloud.google.com, create an API key, put it in `.env` as
 `YOUTUBE_API_KEY`, then `docker compose up -d --build`. The video is muted (sound stays on Spotify) and follows Spotify's position, pause and seek.
-Because a music video can have a longer or shorter intro than the track, use the **-10s / +10s** buttons under the progress bar once to line the picture up
-with the words you are hearing; that offset is saved per song in the browser and reused next time.
+Eden reads the video player's own clock and corrects any drift within about a second. Because a music video can have a longer or shorter intro than the track,
+use the **-1s / +1s** (fine) or **-10s / +10s** (coarse) buttons under the progress bar once to line the picture up with the words you are hearing;
+that offset is saved per song in the browser and reused next time. If the video has an extra scene in the middle, **Skips** under those buttons records
+“at Spotify 0:50, jump the video to 1:30”, so the extra bit is skipped on every play.
 Without a key the view shows the album art. With it, the browser loads the player from youtube-nocookie.com, so YouTube sees what is watched;
 the server sends the song title and artist to Google to find the video. The default free quota covers about 100 new songs a day.
 

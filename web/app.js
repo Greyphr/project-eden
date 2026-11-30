@@ -1081,11 +1081,31 @@
   });
 
   // ---------- full screen now playing, with the song's YouTube video behind it
-  // The video is always muted: the sound is Spotify's. It follows play, pause and seek, but a music video's
-  // intro can be longer or shorter than the track, so picture and sound are only roughly in step.
+  // The video is always muted: the sound is Spotify's. It follows play, pause and seek. Music videos often have a
+  // different intro from the track, so the −10s/+10s buttons keep a per-song offset in localStorage and apply it
+  // to every start and seek; that is what lines the picture up with the words you are hearing.
   const YT_ORIGIN = 'https://www.youtube-nocookie.com';
   const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+  const YT_OFFSET_MAX = 10 * 60 * 1000;
   const full = { key: '', frame: null, playing: null, pos: 0, at: 0 };
+
+  function videoOffset(key) {
+    const n = Number(pref.get('yt.sync.' + encodeURIComponent(key)) || 0);
+    return Number.isFinite(n) ? Math.max(-YT_OFFSET_MAX, Math.min(YT_OFFSET_MAX, Math.round(n))) : 0;
+  }
+  function targetVideoMs() { return Math.max(0, nowMs() + videoOffset(full.key)); }
+  function targetVideoSeconds() { return Math.floor(targetVideoMs() / 1000); }
+  function paintSync() {
+    const ms = videoOffset(full.key);
+    $('npf-offset').textContent = ms ? `Video ${ms > 0 ? '+' : ''}${Math.round(ms / 1000)}s` : 'Video synced';
+  }
+  function nudgeVideo(ms) {
+    if (!full.key) return;
+    const next = Math.max(-YT_OFFSET_MAX, Math.min(YT_OFFSET_MAX, videoOffset(full.key) + ms));
+    pref.set('yt.sync.' + encodeURIComponent(full.key), String(next));
+    paintSync();
+    if (full.frame) { ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }
+  }
 
   function openFull() {
     const box = $('npfull'); if (!box.hidden) return;
@@ -1098,19 +1118,19 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     $('np-expand').focus();
   }
-  function dropVideo() { full.frame = null; $('npf-video').replaceChildren(); }
+  function dropVideo() { full.frame = null; $('npf-video').replaceChildren(); $('npf-sync').hidden = true; }
   function ytCommand(func, args = []) {
     if (full.frame && full.frame.contentWindow) full.frame.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), YT_ORIGIN);
   }
-  // Record where the video was last told to be.
-  function markVideo() { full.playing = sp.isPlaying; full.pos = nowMs(); full.at = Date.now(); }
+  // Record where the video was last told to be, after the saved offset has been applied.
+  function markVideo() { full.playing = sp.isPlaying; full.pos = targetVideoMs(); full.at = Date.now(); }
   function syncVideo() {
     if ($('npfull').hidden) return;
     const t = sp.playing, key = t ? t.uri || `${t.title}|${t.artist}` : '';
     if (key !== full.key) { full.key = key; dropVideo(); $('npf-note').textContent = ''; if (t) loadVideo(t, key); return; }
     if (!full.frame) return;
     const expected = full.pos + (full.playing ? Date.now() - full.at : 0);
-    if (Math.abs(nowMs() - expected) > 4000) { ytCommand('seekTo', [Math.floor(nowMs() / 1000), true]); markVideo(); }
+    if (Math.abs(targetVideoMs() - expected) > 4000) { ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo(); }
     if (full.playing !== sp.isPlaying) { ytCommand(sp.isPlaying ? 'playVideo' : 'pauseVideo'); markVideo(); }
   }
   async function loadVideo(t, key) {
@@ -1123,19 +1143,27 @@
       return;
     }
     const q = new URLSearchParams({ autoplay: '1', mute: '1', controls: '0', disablekb: '1', playsinline: '1', rel: '0',
-      loop: '1', playlist: d.video, enablejsapi: '1', origin: location.origin, start: String(Math.floor(nowMs() / 1000)) });
+      loop: '1', playlist: d.video, enablejsapi: '1', origin: location.origin, start: String(targetVideoSeconds()) });
     const f = el('iframe', { title: 'Music video', tabIndex: -1 });
     f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
     f.setAttribute('allow', 'autoplay; encrypted-media');
     f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');   // YouTube refuses to play without a referrer (error 153)
-    f.addEventListener('load', () => setTimeout(() => { if (full.frame === f && !sp.isPlaying) ytCommand('pauseVideo'); }, 800));
+    f.addEventListener('load', () => setTimeout(() => {
+      if (full.frame !== f) return;
+      ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();   // apply the offset even if the embed was still starting
+      if (!sp.isPlaying) ytCommand('pauseVideo');
+    }, 800));
     f.src = `${YT_ORIGIN}/embed/${d.video}?${q}`;
     full.frame = f; markVideo(); $('npf-video').replaceChildren(f);
+    paintSync(); $('npf-sync').hidden = false;
   }
   $('np-expand').addEventListener('click', openFull);
   $('npf-back').addEventListener('click', closeFull);
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) closeFull(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('npfull').hidden) closeFull(); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-yt]'); if (b) nudgeVideo(b.dataset.yt === 'back' ? -10000 : 10000);
+  });
 
   // ---------- Spotify page: Discover, Search, Playlists, Top tracks, Recently played
   const spView = { sec: 'discover', range: 'medium', data: {}, at: {} };
@@ -1167,9 +1195,27 @@
     else if (name === 'search') runSearch();
   }
 
+  // A song picked in the dashboard starts Spotify in the background if there is no device yet: the server
+  // signals open_spotify, we launch the app with the same spotify: link used by voice commands, wait for a
+  // device, then replay the same target once. The click never blocks on the app starting.
+  async function waitForSpotifyDevice(timeout = 20000) {
+    const until = Date.now() + timeout;
+    while (Date.now() < until) {
+      await new Promise((done) => setTimeout(done, 1000));
+      try {
+        const d = await api('/spotify/player');
+        if (d.connected && d.device) return true;
+      } catch (_) { /* keep waiting; the app may still be starting */ }
+    }
+    return false;
+  }
   async function playTarget(body, label) {
     try {
-      const d = await api('/spotify/play', { method: 'POST', body });
+      let d = await api('/spotify/play', { method: 'POST', body });
+      if (d.open_spotify) {
+        openSpotifyApp();
+        if (await waitForSpotifyDevice()) d = await api('/spotify/play', { method: 'POST', body });
+      }
       if (d.error) toast(d.error, 'bad'); else toast(body.queue ? `Added ${label} to the queue.` : `Playing ${label}.`, 'ok');
     } catch (err) { toast(err.message, 'bad'); }
     setTimeout(pollPlayer, 900);

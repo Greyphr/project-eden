@@ -506,15 +506,26 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def spotify_play_exact(body: SpotifyPlayBody, user: Mutating):
         household(user)
         view_limit(user, "play", 30)
+        asked = []
+        forget = services.spotify.add_launcher(user.id, lambda: asked.append(True), live=False)
         try:
-            if body.queue:
-                r = await services.spotify.call(user.id, "POST", "/me/player/queue", params={"uri": body.uri})
-            else:
-                target = ({"uris": [body.uri]} if body.uri else {"uris": body.uris} if body.uris else {"context_uri": body.context})
-                r = await services.spotify.call(user.id, "PUT", "/me/player/play", json=target)
-        except PermissionError as e:
-            return {"error": str(e)}
+            try:
+                if body.queue:
+                    r = await services.spotify.call(user.id, "POST", "/me/player/queue", params={"uri": body.uri})
+                else:
+                    target = ({"uris": [body.uri]} if body.uri else {"uris": body.uris} if body.uris else {"context_uri": body.context})
+                    r = await services.spotify.call(user.id, "PUT", "/me/player/play", json=target)
+                if r.status_code == 404:
+                    # No active device: ask any live panel to open Spotify, and mark this reply so the
+                    # clicking panel opens it too, waits, and retries. The server does not block here.
+                    services.spotify.request_launch(user.id)
+            except PermissionError as e:
+                return {"error": str(e)}
+        finally:
+            forget()
         if (err := spotify._friendly(r)):
+            if asked:
+                err["open_spotify"] = True
             return err
         detail = {"uri": body.uri} if body.uri else {"songs": len(body.uris)} if body.uris else {"context": body.context}
         services.audit.append(f"user:{user.name}", "spotify.queued" if body.queue else "spotify.played", detail)

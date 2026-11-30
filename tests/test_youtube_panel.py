@@ -70,6 +70,17 @@ def test_a_refused_search_gives_a_safe_message_and_is_not_cached(panel):
     assert c.get("/api/youtube/video?title=x").json()["video"] == "dQw4w9WgXcQ"
 
 
+def test_full_screen_video_keeps_a_saved_offset_so_picture_matches_the_song():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    assert 'id="npf-sync"' in html and 'data-yt="back"' in html and 'data-yt="fwd"' in html
+    assert 'id="npf-offset"' in html
+    assert "function videoOffset(key)" in js and "pref.set('yt.sync.' + encodeURIComponent(full.key)" in js
+    assert "start: String(targetVideoSeconds())" in js
+    assert "Math.abs(targetVideoMs() - expected) > 4000" in js
+    assert "nudgeVideo(b.dataset.yt === 'back' ? -10000 : 10000)" in js
+
+
 def test_panel_has_back_previous_and_full_screen_and_no_equaliser_bars():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")

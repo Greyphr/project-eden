@@ -374,6 +374,11 @@
         </div>
       </div>
       <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
+      <div id="npf-sync" class="npf-sync" hidden>
+        <button type="button" class="ghost sm" data-yt="back" aria-label="Move video 10 seconds earlier">-10s</button>
+        <span id="npf-offset" class="muted small" role="status"></span>
+        <button type="button" class="ghost sm" data-yt="fwd" aria-label="Move video 10 seconds later">+10s</button>
+      </div>
       <div class="npf-ctrl">
         <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
         <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>

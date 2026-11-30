@@ -216,6 +216,13 @@ def test_music_commands_open_the_spotify_app():
     assert "Date.now() - lastLaunch < 20000" in js                            # one launch at a time, not a pop-up storm
 
 
+def test_picking_a_song_starts_spotify_in_the_background_and_replays_it():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "async function waitForSpotifyDevice(timeout = 20000)" in js
+    assert "if (d.open_spotify) {\n        openSpotifyApp();" in js
+    assert "if (await waitForSpotifyDevice()) d = await api('/spotify/play', { method: 'POST', body });" in js
+
+
 def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert "button.icon-btn { padding: 0; }" in css and "button.icon-btn.sm {" in css       # arrow centred in its circle

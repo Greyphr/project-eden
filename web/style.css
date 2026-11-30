@@ -347,6 +347,9 @@ button.npf-back { display: inline-flex; align-items: center; gap: 6px; padding: 
 .npf-song .cover { --vs: 96px; }
 .npf-meta { min-width: 0; text-shadow: 0 2px 14px rgba(0,0,0,.9); }
 .npf-meta h2 { font-size: clamp(24px, 4vw, 38px); line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.npf-sync { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.npf-sync button { min-width: 62px; padding: .45rem .7rem; }
+.npf-sync span { min-width: 9rem; text-align: center; text-shadow: 0 2px 14px rgba(0,0,0,.9); }
 .npf-ctrl { display: flex; align-items: center; justify-content: center; gap: 22px; }
 
 /* ------------------------------------------------------------------ scrolling text blends into the edges */

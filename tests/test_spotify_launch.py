@@ -2,6 +2,7 @@
 import httpx
 
 from tests.test_spotify_music import FakeSpotify, connect
+from tests.test_spotify_panel import URI, login, panel as panel_app  # noqa: F401  (panel_app is a fixture)
 from eden.tools import spotify as sp
 
 
@@ -24,6 +25,40 @@ class AppStartsWhenAsked(FakeSpotify):
 
     def sent(self, method, path):
         return [e for e in self.log if e[0] == method and e[1] == path]
+
+
+class DashboardSpotify(FakeSpotify):
+    """No active device until the panel opens Spotify; then a plain play call works."""
+
+    def __init__(self):
+        super().__init__()
+        self.started = False
+
+    def __call__(self, req: httpx.Request):
+        if req.url.path == "/v1/me/player/play":
+            self.log.append((req.method, req.url.path, dict(req.url.params), None))
+            if not self.started:
+                return httpx.Response(404, json={"error": {"reason": "NO_ACTIVE_DEVICE"}})
+            return httpx.Response(204)
+        if req.url.path == "/v1/me/player" and self.started:
+            self.log.append(("GET", req.url.path, {}, None))
+            return httpx.Response(200, json={"device": {"name": "Ada's laptop", "volume_percent": 65},
+                                             "is_playing": False, "progress_ms": 0, "item": None})
+        return super().__call__(req)
+
+
+def test_dashboard_play_launches_spotify_in_the_background_and_retries(panel_app):  # noqa: F811
+    fake = DashboardSpotify()
+    c, _, _ = panel_app(fake)
+    h = login(c)
+    first = c.post("/api/spotify/play", json={"uri": URI}, headers=h).json()
+    assert first["open_spotify"] is True
+    assert "No active Spotify device" in first["error"]
+    assert not [e for e in fake.log if e[2] == "/v1/me/player/devices"]   # the browser waits, not the server
+
+    fake.started = True
+    assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).json() == {"ok": True}
+    assert len([e for e in fake.log if e[0] == "PUT" and e[1] == "/v1/me/player/play"]) == 2
 
 
 def fast(monkeypatch):

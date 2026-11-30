@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MODEL_DIR=/models
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin speaker
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt
 # Models are downloaded and checksum-verified NOW, at build time. The running container has no internet.
 COPY models.lock.json fetch_models.py ./
 RUN python fetch_models.py /models && chmod -R a+rX /models

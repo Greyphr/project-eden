@@ -946,7 +946,7 @@
     device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false, searchTimer: null };
   // Playlist covers from Spotify's other image servers: "c:<host>:<path>". The server checks the host against its list.
   const CDN_ART_RE = /^c:[a-z0-9-]+\.(?:spotifycdn\.com|scdn\.co):[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
-  const SP_ART_REFRESH_MS = 60 * 1000;   // playlist art is background-refreshed every minute while Spotify is connected
+  const SP_ART_REFRESH_MS = 15 * 60 * 1000;   // playlist art is background-refreshed every 15 minutes while Spotify is connected
   let spArtStamp = Date.now();   // bumped by the background refresh so browser-cached covers are refetched
   const artUrl = (id) => (typeof id === 'string' && (ART_RE.test(id) || CDN_ART_RE.test(id))
     ? '/api/spotify/art/' + id + '?v=' + spArtStamp : '');

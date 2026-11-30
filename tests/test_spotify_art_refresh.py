@@ -15,7 +15,7 @@ def test_no_refresh_button_is_exposed():
 
 def test_art_stamp_busts_the_browser_cache():
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    assert "const SP_ART_REFRESH_MS = 60 * 1000;" in js
+    assert "const SP_ART_REFRESH_MS = 15 * 60 * 1000;" in js
     assert "let spArtStamp = Date.now();" in js
     assert "'/api/spotify/art/' + id + '?v=' + spArtStamp" in js
 

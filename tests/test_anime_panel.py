@@ -620,3 +620,17 @@ def test_panel_opens_what_eden_asks_for_and_reports_what_is_played():
     assert "function animeFromEden(" in block and "ANIME_SLUG.test(m.episode_session" in block
     assert "'/anime/watched'" in block and "function animeSettle(" in block
     assert "if (d.anime) animeFromEden(d.anime)" in js and "m.type === 'open_anime'" in js
+
+
+def test_recently_updated_shelf_sits_between_continue_watching_and_you_might_like():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    cont, recent, picks = (html.index(f'id="{i}"') for i in ("anime-continue", "anime-recent", "anime-list-head"))
+    assert cont < recent < picks
+    assert "<h3>Recently Updated</h3>" in html
+    for control in ("anime-recent-row", "anime-recent-all"):
+        assert f'id="{control}"' in html
+    block = js[js.index("// ---------- anime tab"):js.index("function initUi()")]
+    assert "animeRecentPaint(d.results);" in block
+    assert "['anime-recent-all', 'anime-recent-row']" in block
+    assert "$('anime-recent').hidden = true;" in block

@@ -334,3 +334,37 @@ def test_spotify_page_has_every_section_and_a_player_bar():
     assert 'class="sp-hero"' in html and 'class="sp-bar"' in html and 'data-act="play-top"' in html
     for call in ("'/spotify/playlists'", "'/spotify/top?range='", "{ context: p.uri }", "{ uris }"):
         assert call in js
+
+
+def test_motion_shares_curves_animates_exits_and_respects_reduced_motion():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    for token in ("--ease-out:", "--ease-in:", "--ease-pop:", "--t-fast:", "--t-med:", "--t-slow:", "--t-leave:"):
+        assert token in css
+    # Entrances use fill-mode "backwards": a finished animation must not pin opacity/transform, or the toast fade-out
+    # and the dial's selected-row highlight (which both set those) are overridden.
+    for start in (".msg { animation: msg-in", ".tab { animation: tab-in", ".toast { animation: toast-in",
+                  ".dial-row { animation: rise", ".cmd-list { transform-origin", ".npf { animation: npf-in"):
+        line = next(line for line in css.splitlines() if line.startswith(start))
+        assert "backwards" in line and "both" not in line
+    for exit_rule in (".cmd-list.is-leaving", ".dial-wrap.is-leaving", ".npf.is-leaving", ".toast.out { animation: toast-out"):
+        assert exit_rule in css
+    assert ".msg.still { animation: none; }" in css
+    assert "::view-transition-old(root) { animation: none;" in css and "::view-transition-new(root)" in css
+    # Reduced motion: the blanket rule is still the last thing in the file, and the script skips exits and view transitions.
+    assert css.rstrip().endswith("}") and "animation-duration: .001ms !important" in css[-600:]
+    assert "function hideAnimated(" in js and "function showAnimated(" in js
+    assert "if (reducedMotion()) { node.hidden = true;" in js
+    for call in ("hideAnimated($('cmd-list'))", "hideAnimated(wrap, () => wrap.replaceChildren())", "hideAnimated(box); dropVideo()",
+                 "showAnimated(wrap); dialFocus(0)", "showAnimated(box); paintPlayer()"):
+        assert call in js
+    # Tabs cross-fade only for plain navigation; code that switches tab and carries on keeps the instant version.
+    assert "function switchTab(name, animate = false)" in js and "document.startViewTransition(apply)" in js
+    assert "if (!animate || !document.startViewTransition || reducedMotion()" in js
+    assert "switchTab('anime');" in js and "switchTab('chat'); sendChat(q);" in js
+    # Chat: history and messages already on Home do not replay; Home is updated in place rather than rebuilt.
+    assert "function addMsg(kind, text, still = false)" in js and "m.content, true));" in js
+    assert "const mirrorNodes = new WeakMap();" in js and "box.replaceChildren(...msgs.map" not in js
+    # Toasts leave with their own height so the stack closes the gap; no inline style attributes appear in the markup.
+    assert "t.style.setProperty('--h', t.offsetHeight + 'px')" in js
+    assert "style=" not in (WEB / "index.html").read_text(encoding="utf-8")

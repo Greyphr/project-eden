@@ -88,8 +88,8 @@
   // ---------- tabs (switchTab and the click handlers live in the panel module below)
 
   // ---------- chat
-  function addMsg(kind, text) {
-    const m = el('div', { className: 'msg ' + kind });
+  function addMsg(kind, text, still = false) {
+    const m = el('div', { className: 'msg ' + kind + (still ? ' still' : '') });   // .still: restored from history, no entrance
     if (kind === 'eden') { m.dataset.raw = text; renderMd(m, text); } else m.textContent = text;
     $('log').append(m); $('log').scrollTop = $('log').scrollHeight; mirrorChat(); return m;
   }
@@ -109,7 +109,7 @@
   async function loadHistory() {
     const d = await api('/history');
     $('log').replaceChildren();
-    d.messages.forEach((m) => addMsg(m.role === 'user' ? 'you' : 'eden', m.content));
+    d.messages.forEach((m) => addMsg(m.role === 'user' ? 'you' : 'eden', m.content, true));
   }
 
   $('chat-form').addEventListener('submit', (e) => {
@@ -734,14 +734,47 @@
     ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, go, { once: true }));
   }
 
+  // ---------- motion: popups and overlays leave with an animation instead of vanishing
+  // The exit styles are the .is-leaving class in style.css; LEAVE_MS matches --t-leave there. Nothing animates when the
+  // person asked for reduced motion.
+  const LEAVE_MS = 220;
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function showAnimated(node) {
+    clearTimeout(node._leave);
+    node.classList.remove('is-leaving');
+    node.inert = false;
+    node.hidden = false;
+  }
+
+  function hideAnimated(node, after) {
+    if (node.hidden || node.classList.contains('is-leaving')) return;
+    if (reducedMotion()) { node.hidden = true; if (after) after(); return; }
+    node.classList.add('is-leaving');
+    node.inert = true;                       // it is on its way out: no clicks or focus while it fades
+    node._leave = setTimeout(() => {
+      node.hidden = true;
+      node.classList.remove('is-leaving');
+      node.inert = false;
+      if (after) after();
+    }, LEAVE_MS);
+  }
+
   // ---------- toasts
+  function dismissToast(t) {
+    if (t.classList.contains('out')) return;
+    t.style.setProperty('--h', t.offsetHeight + 'px');   // so the stack can close the gap as it leaves
+    t.classList.add('out');
+    setTimeout(() => t.remove(), 400);
+  }
+
   function toast(text, kind = 'info') {
     const box = $('toasts');
     const t = el('div', { className: 'toast ' + kind, textContent: String(text || '').slice(0, 200), role: 'status' });
     box.append(t);
-    while (box.children.length > 4) box.firstChild.remove();
-    setTimeout(() => t.classList.add('out'), 3400);
-    setTimeout(() => t.remove(), 3900);
+    const live = [...box.children].filter((n) => !n.classList.contains('out'));
+    live.slice(0, Math.max(0, live.length - 4)).forEach(dismissToast);
+    setTimeout(() => dismissToast(t), 3400);
   }
 
   // ---------- the orb: one state shared by every orb on screen
@@ -767,26 +800,36 @@
     speakTimer = setTimeout(settleOrb, Math.max(250, (endAt - ctx.currentTime) * 1000 + 250));
   }
   // ---------- tabs and shared navigation
-  function switchTab(name) {
+  // Where the browser supports view transitions the page cross-fades between tabs (style.css has the look); every tab
+  // also rises in. Only plain navigation asks for the cross-fade (animate = true): the tab then switches a frame later,
+  // so code that switches tabs and carries straight on keeps the instant version. Never used for the first tab shown,
+  // a repeat click on the same tab, or when the person prefers reduced motion.
+  function switchTab(name, animate = false) {
     const t = document.querySelector('#tabs button[data-tab="' + name + '"]');
     if (!t || t.hidden) return;
-    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
-    $('app').dataset.tab = t.dataset.tab;
-    document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + t.dataset.tab; });
-    if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();
-    if (t.dataset.tab === 'memory') loadFacts();
-    if (t.dataset.tab === 'owner') loadOwner();
-    if (t.dataset.tab === 'spotify') { refreshSpotify(); spOpen(); }
-    if (t.dataset.tab === 'anime') loadAnime(); else closeAnimePlayer();
-    if (t.dataset.tab === 'voiceid') refreshVoiceId();
-    if (t.dataset.tab === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
-    $('app').querySelector('.stage').scrollTop = 0;
+    const apply = () => {
+      document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
+      $('app').dataset.tab = t.dataset.tab;
+      document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + t.dataset.tab; });
+      if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();
+      if (t.dataset.tab === 'memory') loadFacts();
+      if (t.dataset.tab === 'owner') loadOwner();
+      if (t.dataset.tab === 'spotify') { refreshSpotify(); spOpen(); }
+      if (t.dataset.tab === 'anime') loadAnime(); else closeAnimePlayer();
+      if (t.dataset.tab === 'voiceid') refreshVoiceId();
+      if (t.dataset.tab === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
+      $('app').querySelector('.stage').scrollTop = 0;
+    };
+    const first = !$('app').dataset.tab, same = $('app').dataset.tab === t.dataset.tab;
+    if (!animate || !document.startViewTransition || reducedMotion() || first || same || document.hidden) { apply(); return; }
+    const run = document.startViewTransition(apply);
+    run.ready.catch(() => {}); run.updateCallbackDone.catch(() => {}); run.finished.catch(() => {});   // a skipped one is not an error
   }
   $('tabs').addEventListener('click', (e) => {
-    const t = e.target.closest('button[data-tab]'); if (t) switchTab(t.dataset.tab);
+    const t = e.target.closest('button[data-tab]'); if (t) switchTab(t.dataset.tab, true);
   });
   document.addEventListener('click', (e) => {
-    const go = e.target.closest('[data-go]'); if (go) { switchTab(go.dataset.go); closeDial(); return; }
+    const go = e.target.closest('[data-go]'); if (go) { switchTab(go.dataset.go, true); closeDial(); return; }
     const say = e.target.closest('[data-say]'); if (say) { sendChat(say.dataset.say); }
   });
 
@@ -956,14 +999,22 @@
     });
   }
 
+  // Home shows the last few messages. It is updated in place: a message it already shows is left alone (so nothing
+  // replays), one that scrolled out of the last four is removed, and a new one is added and animates in.
+  const mirrorNodes = new WeakMap();
   function mirrorChat() {
     const box = $('home-chat');
     const msgs = [...$('log').querySelectorAll('.msg.you, .msg.eden')].slice(-4);
-    box.replaceChildren(...msgs.map((m) => {
-      const you = m.classList.contains('you'), d = el('div', { className: 'msg ' + (you ? 'you' : 'eden') });
+    const keep = new Set(msgs.map((m) => mirrorNodes.get(m)).filter(Boolean));
+    [...box.children].forEach((c) => { if (!keep.has(c)) c.remove(); });
+    msgs.forEach((m) => {
+      if (mirrorNodes.has(m)) return;
+      const you = m.classList.contains('you');
+      const d = el('div', { className: 'msg ' + (you ? 'you' : 'eden') + (m.classList.contains('still') ? ' still' : '') });
       if (you) d.textContent = shortText(m.textContent, 240); else renderMd(d, trimMd(m.dataset.raw || m.textContent));
-      return d;
-    }));
+      mirrorNodes.set(m, d);
+      box.append(d);
+    });
     box.scrollTop = box.scrollHeight;
   }
 
@@ -971,7 +1022,7 @@
   async function sendChat(text) {
     text = String(text || '').trim(); if (!text) return;
     addMsg('you', text);
-    const wait = addMsg('note', 'Eden is thinking...');
+    const wait = addMsg('note', 'Eden is thinking...'); wait.classList.add('thinking');
     chatBusy += 1; setOrb('thinking');
     try {
       const d = await api('/chat', { method: 'POST', body: { message: text } });
@@ -1264,13 +1315,13 @@
   }
 
   function openFull() {
-    const box = $('npfull'); if (!box.hidden) return;
-    box.hidden = false; paintPlayer(); $('npf-back').focus();
+    const box = $('npfull'); if (!box.hidden && !box.classList.contains('is-leaving')) return;
+    showAnimated(box); paintPlayer(); $('npf-back').focus();
     if (box.requestFullscreen) box.requestFullscreen().catch(() => { /* the page overlay still covers the screen */ });
   }
   function closeFull() {
-    const box = $('npfull'); if (box.hidden) return;
-    box.hidden = true; dropVideo(); full.key = '';
+    const box = $('npfull'); if (box.hidden || box.classList.contains('is-leaving')) return;
+    hideAnimated(box); dropVideo(); full.key = '';
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     $('np-expand').focus();
   }
@@ -1556,7 +1607,7 @@
     const list = [];
     document.querySelectorAll('#tabs button[data-tab]').forEach((b) => {
       if (b.hidden) return;
-      list.push({ t: b.querySelector('.lbl').textContent.trim(), h: 'Go to', ic: b.querySelector('.ico').dataset.icon, run: () => switchTab(b.dataset.tab) });
+      list.push({ t: b.querySelector('.lbl').textContent.trim(), h: 'Go to', ic: b.querySelector('.ico').dataset.icon, run: () => switchTab(b.dataset.tab, true) });
     });
     if (me && me.wake_available) list.push({ t: wake.enabled ? 'Turn off always listening' : 'Turn on always listening', h: 'Action', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); } });
     if (sp.allowed && sp.connected) {
@@ -1584,13 +1635,13 @@
       row.addEventListener('mousemove', () => { if (cmd.i !== n) { cmd.i = n; markCmd(); } });
       box.append(row);
     });
-    box.hidden = false; $('cmd-input').setAttribute('aria-expanded', 'true');
+    showAnimated(box); $('cmd-input').setAttribute('aria-expanded', 'true');
   }
   function markCmd() {
     $('cmd-list').querySelectorAll('.cmd-item').forEach((r, n) => r.setAttribute('aria-selected', String(n === cmd.i)));
     $('cmd-input').setAttribute('aria-activedescendant', 'cmd-' + cmd.i);
   }
-  function closeCmd() { $('cmd-list').hidden = true; $('cmd-input').setAttribute('aria-expanded', 'false'); }
+  function closeCmd() { hideAnimated($('cmd-list')); $('cmd-input').setAttribute('aria-expanded', 'false'); }
   function runCmd(n) { const c = cmd.items[n]; closeCmd(); $('cmd-input').value = ''; $('cmd-input').blur(); if (c) c.run(); }
   $('cmd-input').addEventListener('focus', renderCmd);
   $('cmd-input').addEventListener('input', () => { cmd.i = 0; renderCmd(); });
@@ -1612,12 +1663,12 @@
   let dialOpener = null, dialIndex = 0, dialItems = [];
   function dialActions() {
     const list = [
-      { t: 'Home', h: 'Overview', ic: 'home', run: () => switchTab('home') },
-      { t: 'Chat', h: 'Talk or type', ic: 'chat', run: () => switchTab('chat') },
+      { t: 'Home', h: 'Overview', ic: 'home', run: () => switchTab('home', true) },
+      { t: 'Chat', h: 'Talk or type', ic: 'chat', run: () => switchTab('chat', true) },
       { t: wake.enabled ? 'Always listening: on' : 'Always listening', h: wake.enabled ? 'Tap to turn off' : 'Wake word', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); }, off: !(me && me.wake_available) },
       { t: sp.isPlaying ? 'Pause music' : 'Play music', h: sp.playing ? shortText(sp.playing.title, 24) : 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle, off: !(sp.allowed && sp.connected) },
-      { t: 'Approvals', h: $('badge').hidden ? 'Nothing waiting' : `${$('badge').textContent} waiting`, ic: 'shield', run: () => switchTab('approvals') },
-      { t: 'Memory', h: 'What Eden knows', ic: 'memory', run: () => switchTab('memory') },
+      { t: 'Approvals', h: $('badge').hidden ? 'Nothing waiting' : `${$('badge').textContent} waiting`, ic: 'shield', run: () => switchTab('approvals', true) },
+      { t: 'Memory', h: 'What Eden knows', ic: 'memory', run: () => switchTab('memory', true) },
     ];
     return list.filter((x) => !x.off);
   }
@@ -1645,15 +1696,17 @@
       it.slot = slot; it.row = row; ring.append(slot); list.append(row);
     });
     wrap.append(el('div', { className: 'dial' }, ring, list));
-    wrap.hidden = false; dialFocus(0); dialItems[0].row.focus();
+    showAnimated(wrap); dialFocus(0); dialItems[0].row.focus();
   }
   function dialFocus(i) {
     dialIndex = i;
     dialItems.forEach((it, n) => { it.slot.dataset.on = it.row.dataset.on = String(n === i); });
   }
   function closeDial() {
-    if ($('dial').hidden) return;
-    $('dial').hidden = true; $('dial').replaceChildren(); dialItems = [];
+    const wrap = $('dial');
+    if (wrap.hidden || wrap.classList.contains('is-leaving')) return;
+    dialItems = [];                                         // the keys stop working at once; the picture fades out
+    hideAnimated(wrap, () => wrap.replaceChildren());
     if (dialOpener && dialOpener.focus) dialOpener.focus(); dialOpener = null;
   }
   $('dial-open').addEventListener('click', openDial);
@@ -1776,6 +1829,15 @@
     $('anime-continue').hidden = !rows.length || !!animeQuery || !$('anime-detail').hidden;
   }
 
+  // Everything that was recently updated, as a shelf between Continue Watching and You Might Like.
+  function animeRecentPaint(rows) {
+    if (rows) {
+      $('anime-recent-row').replaceChildren(...rows.map(animeCard));
+      animeExpand($('anime-recent-all'), $('anime-recent-row'), false);
+    }
+    $('anime-recent').hidden = !$('anime-recent-row').children.length || !!animeQuery || !$('anime-detail').hidden;
+  }
+
   function animeExpand(button, row, open) {
     row.classList.toggle('all', open);
     button.textContent = open ? 'Show Less' : 'See All';
@@ -1790,6 +1852,7 @@
     $('anime-list-head').hidden = !$('anime-results').children.length;
     $('anime-status').textContent = '';
     animeContinue();
+    animeRecentPaint();
     $('anime-form').scrollIntoView({ block: 'nearest' });
   }
 
@@ -1952,9 +2015,11 @@
       let rows = d.results;
       if (query) {
         animeFeatured = null;
+        animeRecentPaint();
       } else {
         if (refresh) animeInfo.clear();
         animeBanner(d.results);               // the banner shows straight away; Eden's picks follow
+        animeRecentPaint(d.results);
         animeSettle();
         if ($('anime-detail').hidden) $('anime-status').textContent = 'Eden is picking shows for you…';
         rows = await animePicks(refresh, d.results);
@@ -2049,6 +2114,7 @@
       $('anime-results').hidden = true;
       $('anime-list-head').hidden = true;
       $('anime-continue').hidden = true;
+      $('anime-recent').hidden = true;
       $('anime-detail').hidden = false;
       $('anime-status').textContent = count
         ? count + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
@@ -2140,7 +2206,8 @@
       if (Math.abs(dx) > 45) animeShow(animeIndex + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
     }, { passive: true });
     $('anime-close').addEventListener('click', closeAnimePlayer);
-    for (const [button, row] of [['anime-continue-all', 'anime-continue-row'], ['anime-list-all', 'anime-results']]) {
+    for (const [button, row] of [['anime-continue-all', 'anime-continue-row'], ['anime-recent-all', 'anime-recent-row'],
+      ['anime-list-all', 'anime-results']]) {
       $(button).addEventListener('click', () => animeExpand($(button), $(row), !$(row).classList.contains('all')));
     }
     $('anime-search').addEventListener('input', () => { if (!$('anime-search').value && animeQuery) animeResults(''); });

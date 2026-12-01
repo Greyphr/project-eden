@@ -663,6 +663,77 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
   .hero-text p { font-size: 12px; }
   .stage.fade-bottom { --fb: 60px; }
 }
+/* ------------------------------------------------------------------ motion
+   One set of curves and timings for every entrance and exit. Entrances decelerate into place; exits are shorter and
+   accelerate away. Entrances use fill-mode "backwards" so nothing is frozen once they finish and hover/selected states
+   keep working. Exits are the .is-leaving class, which app.js adds and removes after --t-leave. Reduced motion is
+   handled by the rule at the very end of this file (and app.js skips exits and view transitions when it is on). */
+:root {
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-in: cubic-bezier(.5, 0, .75, 0);
+  --ease-pop: cubic-bezier(.34, 1.4, .64, 1);
+  --t-fast: .16s; --t-med: .3s; --t-slow: .45s; --t-leave: .2s;
+}
+@keyframes fade-out { to { opacity: 0; } }
+
+/* The app fades in after sign-in. */
+.shell { animation: fade var(--t-slow) var(--ease-out) backwards; }
+
+/* Chat messages: yours slide in from the right, Eden's from the left, each growing out of its own corner.
+   Messages restored from history, and ones already shown on Home, carry .still and do not replay. */
+@keyframes msg-in { from { opacity: 0; transform: translate(var(--nudge, 0px), 12px) scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes soft-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.msg { animation: msg-in var(--t-med) var(--ease-pop) backwards; }
+.msg.you { --nudge: 18px; transform-origin: 100% 100%; }
+.msg.eden { --nudge: -18px; transform-origin: 0 100%; }
+.msg.note { animation: fade var(--t-med) var(--ease-out) backwards; }
+.msg.note.thinking { animation: fade var(--t-med) var(--ease-out) backwards, soft-pulse 1.6s ease-in-out .3s infinite; }
+.msg.still { animation: none; }
+
+/* Panels: a tab rises in. Where the browser has view transitions, app.js also cross-fades the page, so the outgoing tab
+   is covered by the new one fading in rather than cutting away. Only the new picture animates: the old one stays solid
+   underneath, so the middle of the fade never dips dark. The sidebar and top bar are identical in both pictures, so
+   they do not appear to move. */
+@keyframes tab-in { from { opacity: 0; transform: translateY(12px) scale(.992); } to { opacity: 1; transform: none; } }
+@keyframes vt-in { from { opacity: 0; } to { opacity: 1; } }
+.tab { animation: tab-in var(--t-slow) var(--ease-out) backwards; }
+::view-transition { pointer-events: none; }
+::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) { animation: vt-in .28s var(--ease-out) both; mix-blend-mode: normal; }
+
+/* Menus and popups: the command search drops from its field, the quick-launch dial scales in with its rows following
+   one by one, the full-screen player eases up, and the cue editor opens with the rest of its panel. */
+@keyframes pop-in { from { opacity: 0; transform: translateY(-8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes pop-out { to { opacity: 0; transform: translateY(-6px) scale(.97); } }
+.cmd-list { transform-origin: 50% 0; animation: pop-in var(--t-fast) var(--ease-out) backwards; }
+.cmd-list.is-leaving { animation: pop-out var(--t-leave) var(--ease-in) forwards; pointer-events: none; }
+
+@keyframes dial-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes dial-out { to { opacity: 0; transform: scale(.96); } }
+.dial-wrap { animation: fade var(--t-med) var(--ease-out) backwards; }
+.dial { animation: dial-in var(--t-slow) var(--ease-out) backwards; }
+.dial-row { animation: rise var(--t-slow) var(--ease-out) backwards; animation-delay: calc(var(--i) * 45ms + 120ms); }
+.dial-wrap.is-leaving { animation: fade-out var(--t-leave) var(--ease-in) forwards; pointer-events: none; }
+.dial-wrap.is-leaving .dial { animation: dial-out var(--t-leave) var(--ease-in) forwards; }
+.dial-wrap.is-leaving .dial-row { animation: none; }
+
+@keyframes npf-in { from { opacity: 0; transform: scale(1.025); } to { opacity: 1; transform: none; } }
+@keyframes npf-out { to { opacity: 0; transform: scale(1.015); } }
+.npf { animation: npf-in var(--t-slow) var(--ease-out) backwards; }
+.npf.is-leaving { animation: npf-out var(--t-leave) var(--ease-in) forwards; pointer-events: none; }
+.npf-top, .npf-foot { animation: rise .5s var(--ease-out) .1s backwards; }
+.npf.is-leaving .npf-top, .npf.is-leaving .npf-foot { animation: none; }
+#npf-cue-editor:not([hidden]) { animation: rise var(--t-med) var(--ease-out) backwards; }
+
+/* Toasts pop up, then slide away while the stack closes the gap (--h is the toast's own height, set by app.js). */
+@keyframes toast-in { from { opacity: 0; transform: translateY(16px) scale(.95); } to { opacity: 1; transform: none; } }
+@keyframes toast-out {
+  from { opacity: 1; max-height: var(--h, 80px); }
+  to { opacity: 0; transform: translateX(18px) scale(.96); max-height: 0; margin-bottom: -8px; padding-top: 0; padding-bottom: 0; }
+}
+.toast { animation: toast-in var(--t-med) var(--ease-pop) backwards; }
+.toast.out { animation: toast-out .34s var(--ease-in) forwards; overflow: hidden; }
+
 @media (prefers-reduced-motion: reduce) {
   :not(.orb, .orb *), :not(.orb, .orb *)::before, :not(.orb, .orb *)::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
 }

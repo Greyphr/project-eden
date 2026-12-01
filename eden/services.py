@@ -29,3 +29,6 @@ class Services:
     devices: Any = None  # DeviceStore (wake-word devices), set in api.py
     events: Any = None   # EventBus (voice-session event feed), set in api.py
     errors: Any = None   # ErrorLog (eden.* warnings and errors), set in api.py
+    anime: Any = None        # AnimeLibrary, set in api.py
+    anime_watch: Any = None  # AnimeWatch (what each person is watching), set in api.py
+    panel: Any = None        # PanelBus (messages to a person's open panel), set in api.py

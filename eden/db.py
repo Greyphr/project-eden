@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS voice_events (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_voice_events_user ON voice_events(user_id, id);
+CREATE TABLE IF NOT EXISTS anime_watch (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session TEXT NOT NULL,
+    title TEXT NOT NULL,
+    episode_session TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (user_id, session)
+);
 CREATE TABLE IF NOT EXISTS audit_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,

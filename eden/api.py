@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent import ChatAgent
 from . import anime as anime_lib
+from . import anime_picks
+from .anime_watch import AnimeWatch, PanelBus, ws_sender
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
@@ -34,7 +37,7 @@ from .profile import clean_name, parse_image
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
-from .tools import builtin, diagnostics, spotify, web as webtools
+from .tools import anime as anime_tools, builtin, diagnostics, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
@@ -97,6 +100,18 @@ class SpotifySeekBody(Strict):
     position_ms: int = Field(ge=0, le=36_000_000)
 
 
+class AnimePicksBody(Strict):
+    watched: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=12)
+    refresh: bool = False
+
+
+class AnimeWatchedBody(Strict):
+    session: str = Field(max_length=120)
+    title: str = Field(min_length=1, max_length=200)
+    episode_session: str = Field(default="", max_length=120)
+    number: int = Field(default=0, ge=0, le=9999)
+
+
 class ProfileBody(Strict):
     """Partial update. Omitted fields stay as they are; an empty string clears an image."""
     display_name: str | None = Field(default=None, max_length=200)
@@ -126,6 +141,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.web = webtools.WebService(services)
     videos = YouTubeVideos(settings.youtube_api_key, http)
     anime = anime_lib.AnimeLibrary(settings.anime_base, http, enabled=settings.anime_enabled, bridge_url=settings.anime_bridge_url)
+    services.anime, services.anime_watch, services.panel = anime, AnimeWatch(db), PanelBus()
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
     services.devices = DeviceStore(db)
@@ -135,6 +151,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     spotify.register(registry)
     webtools.register(registry)
     diagnostics.register(registry)
+    anime_tools.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -577,6 +594,45 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         except anime_lib.AnimeError as e:
             raise HTTPException(502, str(e)) from None
 
+    @app.post("/api/anime/watched")
+    async def anime_watched(body: AnimeWatchedBody, user: Mutating):
+        """The panel tells Eden what was just played, so Eden knows what this person is watching."""
+        anime_household(user)
+        anime_limit(user, "watched", 30)
+        session, episode = body.session.strip().lower(), body.episode_session.strip().lower()
+        if not anime_lib.SLUG.fullmatch(session) or (episode and not anime_lib.SLUG.fullmatch(episode)):
+            raise HTTPException(400, "That anime link is not valid.")
+        title = anime_lib._text(body.title, 200)
+        if not title:
+            raise HTTPException(422, "That title is empty.")
+        services.anime_watch.upsert(user.id, session, title, body.number, episode)
+        return {"ok": True}
+
+    picks_cache: dict[int, tuple[float, tuple, dict]] = {}   # per person: when, watched titles, last personal picks
+
+    @app.post("/api/anime/recommend")
+    async def anime_recommend(body: AnimePicksBody, user: Mutating):
+        """What Eden thinks this person would like: memory and watch history in, catalogue titles out."""
+        anime_household(user)
+        anime_limit(user, "recommend", 6)
+        known = [r["title"] for r in services.anime_watch.list(user.id, 12)]   # what Eden has seen them play or track
+        watched = anime_picks.clean_watched(list(body.watched) + known)
+        cached = picks_cache.get(user.id)
+        if cached and not body.refresh and cached[1] == tuple(watched) and time.monotonic() - cached[0] < 1800:
+            return cached[2]
+        shown = [r["title"] for r in cached[2]["results"]] if cached and body.refresh else []
+        try:
+            out = await anime_picks.recommend(services.memory, router, anime, user.id, watched, shown)
+            if out is None:   # no model, or nothing it chose is in the catalogue: show what is airing instead
+                rows = anime_picks.without_watched(await anime.airing(), watched)
+                return {"results": rows, "personal": False}
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+        picks_cache[user.id] = (time.monotonic(), tuple(watched), out)
+        if len(picks_cache) > 50:
+            picks_cache.pop(next(iter(picks_cache)))
+        return out
+
     @app.get("/api/anime/details")
     async def anime_details(user: Authed, session: str = ""):
         anime_household(user)
@@ -857,6 +913,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 reserved = False
 
         forget_launcher = services.spotify.add_launcher(user.id, launch_sender(ws))
+        forget_panel = services.panel.add(user.id, ws_sender(ws, launch_tasks))
         hub = WakeHub(browser=ws, user=user, services=services, registry=registry, gateway=gateway,
                       agent=agent, speaker=services.speaker, token=token,
                       url=settings.wake_service_url, try_reserve=try_reserve, release=release)
@@ -866,6 +923,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             log.warning("wake-live session error: %s", type(exc).__name__)
         finally:
             forget_launcher()
+            forget_panel()
             release()
             try:
                 await ws.close()

@@ -481,6 +481,10 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .anime-card button:focus-visible { outline: 2px solid rgba(168,85,247,.75); outline-offset: 2px; }
 .anime-search { position: relative; display: flex; align-items: center; gap: 10px; max-width: 420px; }
 .anime-search > .ico { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
+.anime-refresh { flex: none; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border-radius: 12px; }
+.anime-refresh .ico { width: 18px; height: 18px; }
+.anime-refresh.spin .ico { animation: anime-spin .9s linear infinite; }
+@keyframes anime-spin { to { transform: rotate(360deg); } }
 .anime-search input:not([type=checkbox]):not([type=range]) { flex: 1; min-width: 0; margin: 0; padding: .7rem .9rem .7rem 3.2rem; }
 .anime-feature { position: relative; flex: none; min-height: clamp(340px, 44vw, 460px); display: flex; align-items: flex-end; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 20px; background: #0b0911; touch-action: pan-y; }
 .anime-track { position: absolute; inset: 0; overflow: hidden; }
@@ -530,6 +534,9 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .anime-item.active { border-color: rgba(168,85,247,.75); background: var(--v-wash); }
 .anime-item img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .anime-item strong { position: absolute; inset: auto 0 0 0; padding: 34px 10px 24px; font-size: 13px; font-weight: 500; line-height: 1.25; background: linear-gradient(0deg, rgba(8,6,16,.94) 35%, transparent); }
+.anime-item .anime-reason { position: absolute; inset: 0 0 auto 0; padding: 10px 10px 30px; font-size: 11px; line-height: 1.3; background: linear-gradient(180deg, rgba(8,6,16,.92) 40%, transparent); opacity: 0; transition: opacity .2s; pointer-events: none; }
+.anime-item:hover .anime-reason, .anime-item:focus-visible .anime-reason { opacity: 1; }
+@media (hover: none) { .anime-item .anime-reason { opacity: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; } }
 .anime-item .muted { position: absolute; left: 10px; bottom: 7px; font-size: 11px; }
 .anime-detail { display: flex; flex-direction: column; gap: 16px; }
 .anime-back { align-self: flex-start; }
@@ -588,6 +595,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
   .anime-slide.moving { transition: none; }
   .anime-feature-body.swap { animation: none; }
   .anime-ep img { transition: none; }
+  .anime-refresh.spin .ico { animation: none; }
 }
 
 /* ------------------------------------------------------------------ small screens: the sidebar becomes a bottom bar */

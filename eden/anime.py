@@ -164,7 +164,7 @@ class _Details(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.data: dict = {"title": None, "synopsis": None, "genres": [], "status": None,
-                           "type": None, "poster": None}
+                           "type": None, "poster": None, "banner": None}
         self.field: str | None = None
         self.genre_text = ""
         self.in_genres = False
@@ -175,6 +175,8 @@ class _Details(HTMLParser):
         name = tag.lower()
         if name == "img" and attrs.get("itemprop") == "image" and not self.data["poster"]:
             self.data["poster"] = attrs.get("src")
+        elif name == "meta" and attrs.get("property") == "og:image" and not self.data["banner"]:
+            self.data["banner"] = attrs.get("content")   # the share picture is often larger than the listing thumbnail
         elif name == "div" and "genxed" in classes:
             self.in_genres = True
         elif name == "a" and self.in_genres:
@@ -381,7 +383,8 @@ class AnimeLibrary:
                 "status": _text(data.get("status"), 40) or "",
                 "type": _text(data.get("type"), 40) or "",
                 "poster": _image_url(data.get("poster")),
-                "art": _image_url(data.get("poster"), hq=True)}
+                "art": _image_url(data.get("poster"), hq=True),
+                "banner": _image_url(data.get("banner") or data.get("backdrop") or data.get("cover"), hq=True)}
 
     def _card_rows(self, page: str) -> list[dict]:
         parser = _Cards()
@@ -442,6 +445,21 @@ class AnimeLibrary:
         parser = _Episodes()
         parser.feed(await self._html(f"/series/{ident}/"))
         return self._page(self._episode_rows(parser.rows), page)
+
+    async def episode_list(self, session: str) -> list[dict]:
+        """Every episode of a title, oldest first (the page-by-page view is for the panel; Eden wants the latest)."""
+        ident = _slug(session)
+        if not ident:
+            raise AnimeError("That anime link is not valid.")
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            rows = self._episode_rows(await self._bridge_json("/episodes", {"session": ident, "page": 1}))
+        else:
+            parser = _Episodes()
+            parser.feed(await self._html(f"/series/{ident}/"))
+            rows = self._episode_rows(parser.rows)
+        return sorted(rows, key=lambda r: r["number"])
 
     async def sources(self, anime_session: str, episode_session: str) -> list[dict]:
         anime_id, episode_id = _slug(anime_session), _slug(episode_session)

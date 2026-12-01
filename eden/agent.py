@@ -37,7 +37,15 @@ class ChatAgent:
         summaries = self.s.memory.list_summaries(user.id, limit=3)
         return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries,
                                    spotify_connected=self._spotify_ready(user), web_enabled=self._web_ready(user),
-                                   weather_enabled=self._weather_ready())
+                                   weather_enabled=self._weather_ready(), anime=self._anime_titles(user))
+
+    def _anime_titles(self, user: User) -> list[dict] | None:
+        """What this person is watching, or None when Eden has no anime tools for them."""
+        watch = getattr(self.s, "anime_watch", None)
+        lib = getattr(self.s, "anime", None)
+        if not watch or not lib or not lib.enabled or user.role not in ("owner", "family"):
+            return None
+        return watch.list(user.id, 8)
 
     def _web_ready(self, user: User) -> bool:
         web = getattr(self.s, "web", None)
@@ -70,6 +78,7 @@ class ChatAgent:
 
         tainted, approvals, used, provider, reply, detail = False, [], [], "none", "", ""
         images: list = []   # pictures found by web_images this turn, shown by the panel
+        opened: dict | None = None   # an anime episode the panel should open (anime_play)
         try:
             for step in range(MAX_TOOL_STEPS + 1):
                 comp = await self.router.complete(system, messages, tools if step < MAX_TOOL_STEPS else [])
@@ -87,6 +96,8 @@ class ChatAgent:
                         tainted = True
                     if call.name == "web_images" and result.status == "ok" and isinstance(result.data, dict):
                         images.extend(result.data.get("images", []))
+                    if call.name == "anime_play" and result.status == "ok" and isinstance(result.data, dict):
+                        opened = result.data.get("open") or opened
                     if result.approval_id:
                         approvals.append({"id": result.approval_id, "tool": call.name})
                     messages.append(Message(role="tool", name=call.name, call_id=call.id,
@@ -105,6 +116,8 @@ class ChatAgent:
         out = {"reply": reply, "provider": provider, "tools_used": used, "approvals": approvals, "detail": detail}
         if images:
             out["images"] = images[:6]
+        if opened and channel == "text":
+            out["anime"] = opened
         return out
 
     async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list) -> tuple[str, str]:

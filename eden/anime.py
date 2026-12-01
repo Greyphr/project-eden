@@ -6,7 +6,7 @@ import logging
 import math
 import re
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse, urlunparse
 
 import httpx
 
@@ -20,6 +20,8 @@ IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp)\Z", re.I)
 PLAYER_PATH = re.compile(r"/video\.g\Z")
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_HQ_IMAGE_BYTES = 8 * 1024 * 1024   # full-size originals for the banner and detail page
+SIZE_SUFFIX = re.compile(r"-\d{2,4}x\d{2,4}(?=\.(?:jpe?g|png|webp)\Z)", re.I)  # WordPress thumbnail suffix
 MAX_PAGE = 10
 MAX_ITEMS = 60
 EPISODES_PER_PAGE = 60
@@ -74,7 +76,7 @@ def _player_url(value: object) -> str | None:
     return raw if any(len(token) >= 20 for token in tokens) else None
 
 
-def _image_url(value: object) -> str | None:
+def _image_url(value: object, hq: bool = False) -> str | None:
     if not isinstance(value, str):
         return None
     parts = urlparse(value)
@@ -82,7 +84,16 @@ def _image_url(value: object) -> str | None:
             or not IMAGE_EXT.search(parts.path)
             or parts.username or parts.password or parts.port):
         return None
-    return "/api/anime/image?u=" + quote(value, safe="")
+    return "/api/anime/image?u=" + quote(value, safe="") + ("&hq=1" if hq else "")
+
+
+def _original_image(url: str) -> str | None:
+    """The full-size upload behind a resized thumbnail (name-247x350.jpg -> name.jpg), or None."""
+    parts = urlparse(url)
+    path = SIZE_SUFFIX.sub("", parts.path)
+    if path == parts.path and not parts.query:
+        return None
+    return urlunparse(parts._replace(path=path, query="", fragment=""))
 
 
 def _number(value: object) -> int | None:
@@ -309,7 +320,8 @@ class AnimeLibrary:
             year = _year(row.get("year"))
             out.append({"id": ident if isinstance(ident, int) else None, "title": title,
                         "session": session, "year": year,
-                        "type": _text(row.get("type"), 40), "poster": _image_url(row.get("poster"))})
+                        "type": _text(row.get("type"), 40), "poster": _image_url(row.get("poster")),
+                        "art": _image_url(row.get("poster"), hq=True)})
         return out
 
     def _episode_rows(self, rows: object) -> list[dict]:
@@ -368,7 +380,8 @@ class AnimeLibrary:
                 "genres": genres[:8],
                 "status": _text(data.get("status"), 40) or "",
                 "type": _text(data.get("type"), 40) or "",
-                "poster": _image_url(data.get("poster"))}
+                "poster": _image_url(data.get("poster")),
+                "art": _image_url(data.get("poster"), hq=True)}
 
     def _card_rows(self, page: str) -> list[dict]:
         parser = _Cards()
@@ -443,7 +456,7 @@ class AnimeLibrary:
         parser.feed(await self._html(f"/{episode_id}/"))
         return self._sources(parser.sources)
 
-    async def image(self, url: str) -> tuple[bytes, str]:
+    async def image(self, url: str, hq: bool = False) -> tuple[bytes, str]:
         parts = urlparse(url)
         if (parts.scheme != "https" or parts.hostname not in ANIME_IMAGE_HOSTS
                 or not IMAGE_EXT.search(parts.path)
@@ -451,6 +464,15 @@ class AnimeLibrary:
             raise AnimeError("That picture link is not valid.")
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
+        original = _original_image(url) if hq else None
+        if original:
+            try:
+                return await self._fetch_image(original, MAX_HQ_IMAGE_BYTES)
+            except AnimeError:
+                log.info("anime full-size picture unavailable; using the thumbnail")
+        return await self._fetch_image(url, MAX_IMAGE_BYTES)
+
+    async def _fetch_image(self, url: str, limit: int) -> tuple[bytes, str]:
         try:
             target = self.bridge + "/image" if self.bridge else url
             params = {"u": url} if self.bridge else None
@@ -462,9 +484,9 @@ class AnimeLibrary:
             raise AnimeError("That picture is no longer available.")
         ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
         declared = r.headers.get("content-length", "")
-        if ctype not in IMAGE_TYPES or (declared.isdigit() and int(declared) > MAX_IMAGE_BYTES):
+        if ctype not in IMAGE_TYPES or (declared.isdigit() and int(declared) > limit):
             raise AnimeError("That picture is no longer available.")
         body = r.content
-        if not body or len(body) > MAX_IMAGE_BYTES:
+        if not body or len(body) > limit:
             raise AnimeError("That picture is no longer available.")
         return body, ctype

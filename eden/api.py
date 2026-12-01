@@ -612,17 +612,17 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(502, str(e)) from None
 
     @app.get("/api/anime/image")
-    async def anime_image(user: Authed, u: str = ""):
+    async def anime_image(user: Authed, u: str = "", hq: bool = False):
         """Posters are fetched by Eden, so the browser never contacts the catalogue site."""
         anime_household(user)
         anime_limit(user, "image", 60)
         try:
-            body, ctype = await anime.image(u)
+            body, ctype = await anime.image(u, hq)
         except anime_lib.AnimeError as e:
             raise HTTPException(404, str(e)) from None
         return Response(body, media_type=ctype, headers={
-            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; sandbox"})
+            "Cache-Control": "private, max-age=86400" if hq else "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.post("/api/spotify/control")
     async def spotify_control(body: SpotifyControlBody, user: Mutating):

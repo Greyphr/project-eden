@@ -1708,7 +1708,8 @@
   let animeFeatured = null, animeCurrent = null;
   let animeSlides = [], animeQuery = '';
   const animeInfo = new Map();     // title details already fetched for the banner
-  const ANIME_SLIDES = 4, ANIME_HISTORY = 12;
+  const ANIME_SLIDES = 5, ANIME_HISTORY = 12, ANIME_ROTATE_MS = 7000, ANIME_SLIDE_MS = 700;
+  let animeIndex = 0, animeTimer = null, animeHover = false, animeMovedAt = 0, animeTouchX = null;
 
   function animeSafeUrl(value) {
     try {
@@ -1722,9 +1723,14 @@
     $('anime-status').textContent = err.status === 429 ? 'Too many requests. Wait a moment.' : (err.message || 'Could not load anime.');
   }
 
-  function animeSetImage(node, src) {
-    if (src) { node.src = src; node.hidden = false; }
-    else { node.removeAttribute('src'); node.hidden = true; }
+  // `src` is the full-size picture; the thumbnail steps in if it cannot be loaded.
+  function animeSetImage(node, src, fallback = '') {
+    node.onerror = null;
+    const first = src || fallback;
+    if (!first) { node.removeAttribute('src'); node.hidden = true; return; }
+    if (src && fallback && fallback !== src) node.onerror = () => { node.onerror = null; node.src = fallback; };
+    node.src = first;
+    node.hidden = false;
   }
 
   function closeAnimePlayer() {
@@ -1784,8 +1790,10 @@
     animeFeatured = a || null;
     $('anime-feature').hidden = !a || !!animeQuery;
     if (!a) return;
-    animeSetImage($('anime-feature-art'), a.poster);
-    animeSetImage($('anime-feature-poster'), a.poster);
+    const body = $('anime-feature-body');
+    body.classList.remove('swap');
+    void body.offsetWidth;               // restart the text entrance
+    body.classList.add('swap');
     $('anime-feature-kicker').textContent = 'Recently updated';
     $('anime-feature-title').textContent = a.title;
     [...$('anime-dots').children].forEach((d, i) => d.setAttribute('aria-current', String(animeSlides[i] === a)));
@@ -1803,15 +1811,70 @@
     } catch (_) { /* the banner works without a description */ }
   }
 
+  function animeRotate() {
+    clearTimeout(animeTimer);
+    animeTimer = null;
+    if (animeSlides.length < 2 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    animeTimer = setTimeout(animeAdvance, ANIME_ROTATE_MS);
+  }
+
+  function animeAdvance() {
+    const idle = animeHover || document.hidden || $('tab-anime').hidden || $('anime-feature').hidden;
+    if (idle) animeRotate(); else animeShow(animeIndex + 1, 1);
+  }
+
+  // Slides sit side by side off screen; classes move them, so the slide animation is pure CSS.
+  function animeShow(to, dir = 0, instant = false) {
+    const count = animeSlides.length;
+    if (!count) return;
+    to = ((to % count) + count) % count;
+    const slides = [...$('anime-feature-art').children];
+    const from = animeIndex;
+    const place = (node, pos) => {
+      node.classList.remove('pos-left', 'pos-active', 'pos-right');
+      node.classList.add(pos);
+    };
+    if (!instant && to !== from) {
+      if (Date.now() - animeMovedAt < ANIME_SLIDE_MS * 0.6) return;   // let the move in progress finish
+      animeMovedAt = Date.now();
+      const forward = dir ? dir > 0 : to > from;
+      slides.forEach((s) => s.classList.remove('moving'));
+      slides.forEach((s, i) => { if (i !== from) place(s, forward ? 'pos-right' : 'pos-left'); });
+      void slides[to].offsetWidth;       // commit the start position before the move
+      slides[to].classList.add('moving');
+      slides[from].classList.add('moving');
+      place(slides[to], 'pos-active');
+      place(slides[from], forward ? 'pos-left' : 'pos-right');
+    } else {
+      slides.forEach((s, i) => place(s, i === to ? 'pos-active' : (i < to ? 'pos-left' : 'pos-right')));
+    }
+    slides.forEach((s, i) => s.setAttribute('aria-hidden', String(i !== to)));
+    animeIndex = to;
+    animeFeature(animeSlides[to]);
+    animeRotate();
+  }
+
   function animeBanner(rows) {
     animeSlides = rows.slice(0, ANIME_SLIDES);
-    $('anime-dots').replaceChildren(...(animeSlides.length > 1 ? animeSlides : []).map((a, i) => {
+    animeIndex = 0;
+    $('anime-feature-art').replaceChildren(...animeSlides.map((a) => {
+      const bg = el('img', { className: 'anime-slide-bg', alt: '', decoding: 'async' });
+      const poster = el('img', { className: 'anime-slide-poster', alt: '', decoding: 'async' });
+      animeSetImage(bg, a.art, a.poster);
+      animeSetImage(poster, a.art, a.poster);
+      return el('div', { className: 'anime-slide pos-right' }, bg, poster);
+    }));
+    const many = animeSlides.length > 1;
+    $('anime-prev').hidden = !many;
+    $('anime-next').hidden = !many;
+    $('anime-dots').replaceChildren(...(many ? animeSlides : []).map((a, i) => {
       const dot = el('button', { type: 'button', title: a.title });
       dot.setAttribute('aria-label', 'Show ' + a.title);
-      dot.addEventListener('click', () => animeFeature(a));
+      dot.addEventListener('click', () => animeShow(i));
       return dot;
     }));
-    animeFeature(animeSlides[0] || null);
+    if (!animeSlides.length) { animeFeature(null); return; }
+    animeShow(0, 0, true);
   }
 
   function animeCard(a) {
@@ -1842,6 +1905,27 @@
     finally { animeBusy = false; }
   }
 
+  const animeSeen = (session) => animeHistory().find((r) => r.session === session) || null;
+
+  function animeStartEpisode(cur) {
+    const seen = animeSeen(cur.session);
+    const first = [...cur.episodes].sort((x, y) => x.number - y.number)[0] || null;
+    return (seen && cur.episodes.find((ep) => ep.session === seen.episode)) || first;
+  }
+
+  // Watched episodes fill their bar; the last one played is marked as the place to resume.
+  function animePaintProgress() {
+    if (!animeCurrent) return;
+    const seen = animeSeen(animeCurrent.session);
+    const last = seen ? seen.number : 0;
+    [...$('anime-episodes').children].forEach((b) => {
+      const n = Number(b.dataset.number);
+      b.classList.toggle('watched', n <= last);
+      b.classList.toggle('current', !!seen && n === last);
+    });
+    $('anime-detail-play-label').textContent = seen ? 'Resume EP ' + seen.number : 'Watch Now';
+  }
+
   async function animeOpen(a, autoplay = false, resume = null) {
     if (animeOpening || !a || !a.session) return;
     animeOpening = true;
@@ -1855,18 +1939,40 @@
       const current = Object.assign({}, a, details, { episodes: eps.episodes });
       animeCurrent = current;
       closeAnimePlayer();
-      animeSetImage($('anime-detail-art'), current.poster || a.poster);
-      $('anime-detail-kicker').textContent = [current.status, current.type].filter(Boolean).join(' · ');
+      const thumb = current.poster || a.poster;
+      animeSetImage($('anime-detail-art'), current.art || a.art, thumb);
+      animeSetImage($('anime-detail-bg'), current.art || a.art, thumb);
+      $('anime-detail-kicker').textContent = current.status || '';
+      $('anime-detail-kicker').hidden = !current.status;
       $('anime-title').textContent = current.title || a.title;
       $('anime-synopsis').textContent = current.synopsis || 'No synopsis available.';
+      $('anime-synopsis').classList.remove('open');
+      $('anime-detail-info').textContent = 'More Info';
+      $('anime-detail-info').setAttribute('aria-expanded', 'false');
       $('anime-genres').replaceChildren(...(current.genres || []).map(
         (g) => el('span', { className: 'chip', textContent: g })));
-      $('anime-episodes').replaceChildren(...current.episodes.map((ep) => {
-        const b = el('button', { type: 'button', textContent: 'EP ' + ep.number });
+      const count = current.episodes.length;
+      $('anime-detail-badges').replaceChildren(...[current.type, current.year ? String(current.year) : '',
+        count ? count + (count === 1 ? ' episode' : ' episodes') : ''].filter(Boolean).map(
+        (t) => el('span', { className: 'anime-badge', textContent: t })));
+      const art = current.art || a.art;
+      $('anime-episodes').replaceChildren(...[...current.episodes].sort((x, y) => x.number - y.number).map((ep, i) => {
+        const img = el('img', { alt: '', decoding: 'async', loading: 'lazy' });
+        animeSetImage(img, art, ep.snapshot || thumb);
+        const name = ep.title && ep.title !== 'Episode ' + ep.number ? ': ' + ep.title : '';
+        const b = el('button', { type: 'button', className: 'anime-ep crop-' + (i % 4) },
+          el('span', { className: 'anime-ep-thumb' }, img,
+            el('span', { className: 'anime-ep-num', textContent: 'EP ' + ep.number }),
+            el('span', { className: 'anime-ep-play' }, icon('play'))),
+          el('span', { className: 'anime-ep-bar' }),
+          el('span', { className: 'anime-ep-title', textContent: 'Episode ' + ep.number + name }));
+        b.dataset.number = String(ep.number);
         b.title = ep.title || ('Episode ' + ep.number);
         b.addEventListener('click', () => animePlay(current, ep));
         return b;
       }));
+      $('anime-episodes').scrollLeft = 0;
+      animePaintProgress();
       [...$('anime-results').children].forEach((card) => {
         card.classList.toggle('active', card.dataset.session === a.session);
       });
@@ -1875,13 +1981,13 @@
       $('anime-list-head').hidden = true;
       $('anime-continue').hidden = true;
       $('anime-detail').hidden = false;
-      $('anime-status').textContent = current.episodes.length
-        ? current.episodes.length + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
+      $('anime-status').textContent = count
+        ? count + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
       $('anime-detail').scrollIntoView({ block: 'start', behavior: 'smooth' });
       if (resume) {
         await animePlay(current, current.episodes.find((ep) => ep.session === resume.session) || resume);
-      } else if (autoplay && current.episodes.length) {
-        await animePlay(current, current.episodes[current.episodes.length - 1]);
+      } else if (autoplay && count) {
+        await animePlay(current, animeStartEpisode(current));
       }
     } catch (err) { animeFail(err); }
     finally { animeOpening = false; }
@@ -1905,6 +2011,8 @@
       $('anime-source').textContent = (source.quality || 'video') + ' · ' + (source.fansub || 'unknown fansub');
       $('anime-player').hidden = false;
       animeRemember(a, ep);
+      animePaintProgress();
+      [...$('anime-episodes').children].forEach((b) => b.classList.toggle('playing', b.dataset.number === String(ep.number)));
       $('anime-status').textContent = '';
       $('anime-player').scrollIntoView({ block: 'nearest' });
     } catch (err) { animeFail(err); }
@@ -1920,6 +2028,34 @@
     $('anime-feature-info').addEventListener('click', () => animeOpen(animeFeatured));
     $('anime-feature-play').addEventListener('click', () => animeOpen(animeFeatured, true));
     $('anime-back').addEventListener('click', animeCatalogue);
+    $('anime-detail-play').addEventListener('click', () => {
+      const ep = animeCurrent && animeStartEpisode(animeCurrent);
+      if (ep) animePlay(animeCurrent, ep); else $('anime-status').textContent = 'No episodes yet.';
+    });
+    $('anime-detail-info').addEventListener('click', () => {
+      const open = !$('anime-synopsis').classList.contains('open');
+      $('anime-synopsis').classList.toggle('open', open);
+      $('anime-detail-info').textContent = open ? 'Less Info' : 'More Info';
+      $('anime-detail-info').setAttribute('aria-expanded', String(open));
+    });
+    for (const [button, dir] of [['anime-eps-prev', -1], ['anime-eps-next', 1]]) {
+      $(button).addEventListener('click', () => $('anime-episodes').scrollBy({
+        left: dir * $('anime-episodes').clientWidth * 0.8, behavior: 'smooth' }));
+    }
+    const feature = $('anime-feature');
+    $('anime-prev').addEventListener('click', () => animeShow(animeIndex - 1, -1));
+    $('anime-next').addEventListener('click', () => animeShow(animeIndex + 1, 1));
+    feature.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') animeHover = true; });
+    feature.addEventListener('pointerleave', () => { animeHover = false; });
+    feature.addEventListener('focusin', () => { animeHover = true; });
+    feature.addEventListener('focusout', () => { animeHover = false; });
+    feature.addEventListener('touchstart', (e) => { animeTouchX = e.touches[0].clientX; }, { passive: true });
+    feature.addEventListener('touchend', (e) => {
+      if (animeTouchX === null) return;
+      const dx = e.changedTouches[0].clientX - animeTouchX;
+      animeTouchX = null;
+      if (Math.abs(dx) > 45) animeShow(animeIndex + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
+    }, { passive: true });
     $('anime-close').addEventListener('click', closeAnimePlayer);
     for (const [button, row] of [['anime-continue-all', 'anime-continue-row'], ['anime-list-all', 'anime-results']]) {
       $(button).addEventListener('click', () => animeExpand($(button), $(row), !$(row).classList.contains('all')));

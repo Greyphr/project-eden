@@ -324,10 +324,9 @@
               <button type="submit" class="sr">Search</button>
             </form>
             <p id="anime-status" class="muted small" role="status"></p>
-            <section id="anime-feature" class="anime-feature" hidden>
-              <img id="anime-feature-art" class="anime-feature-art" alt="" loading="lazy">
-              <img id="anime-feature-poster" class="anime-feature-poster" alt="" loading="lazy">
-              <div class="anime-feature-body">
+            <section id="anime-feature" class="anime-feature" hidden aria-roledescription="carousel" aria-label="Recently updated">
+              <div id="anime-feature-art" class="anime-track"></div>
+              <div id="anime-feature-body" class="anime-feature-body">
                 <p id="anime-feature-kicker" class="anime-pill"></p>
                 <div id="anime-feature-genres" class="anime-genres"></div>
                 <h3 id="anime-feature-title"></h3>
@@ -337,6 +336,8 @@
                   <button id="anime-feature-info" type="button" class="anime-more" aria-label="More info" title="More info">&#8943;</button>
                 </div>
               </div>
+              <button id="anime-prev" type="button" class="anime-arrow prev" aria-label="Previous title"><i class="ico" data-icon="chevron-left"></i></button>
+              <button id="anime-next" type="button" class="anime-arrow next" aria-label="Next title"><i class="ico" data-icon="chevron-left"></i></button>
               <div id="anime-dots" class="anime-dots"></div>
             </section>
             <section id="anime-continue" class="anime-shelf" hidden>
@@ -348,21 +349,33 @@
             <section id="anime-detail" class="anime-detail" hidden>
               <button id="anime-back" type="button" class="ghost anime-back">Back to catalogue</button>
               <div class="anime-detail-hero">
-                <img id="anime-detail-art" class="anime-detail-art" alt="" loading="lazy">
+                <img id="anime-detail-bg" class="anime-detail-bg" alt="" decoding="async">
+                <img id="anime-detail-art" class="anime-detail-art" alt="" decoding="async">
                 <div class="anime-detail-copy">
-                  <p id="anime-detail-kicker" class="muted small"></p>
+                  <p id="anime-detail-kicker" class="anime-detail-kicker"></p>
                   <h3 id="anime-title"></h3>
-                  <p id="anime-synopsis"></p>
                   <div id="anime-genres" class="anime-genres"></div>
+                  <div id="anime-detail-badges" class="anime-badges"></div>
+                  <p id="anime-synopsis" class="anime-synopsis"></p>
+                  <div class="anime-feature-actions">
+                    <button id="anime-detail-play" type="button" class="anime-cta primary"><i class="ico" data-icon="play"></i><span id="anime-detail-play-label">Watch Now</span></button>
+                    <button id="anime-detail-info" type="button" class="anime-cta secondary" aria-expanded="false">More Info</button>
+                  </div>
                 </div>
               </div>
-              <h4 class="anime-section-title">Episodes</h4>
+              <section id="anime-player" class="anime-player" hidden>
+                <div id="anime-frame" class="anime-frame"></div>
+                <p id="anime-source" class="muted small"></p>
+                <button id="anime-close" type="button" class="ghost">Close player</button>
+              </section>
+              <header class="anime-shelf-head">
+                <h4 class="anime-section-title">Episodes</h4>
+                <div class="anime-row-tools">
+                  <button id="anime-eps-prev" type="button" class="anime-see" aria-label="Scroll episodes back"><i class="ico" data-icon="chevron-left"></i></button>
+                  <button id="anime-eps-next" type="button" class="anime-see next" aria-label="Scroll episodes forward"><i class="ico" data-icon="chevron-left"></i></button>
+                </div>
+              </header>
               <div id="anime-episodes" class="anime-episodes"></div>
-            </section>
-            <section id="anime-player" class="anime-player" hidden>
-              <div id="anime-frame" class="anime-frame"></div>
-              <p id="anime-source" class="muted small"></p>
-              <button id="anime-close" type="button" class="ghost">Close player</button>
             </section>
           </article>
         </section>

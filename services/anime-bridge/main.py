@@ -28,7 +28,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,119}\Z")
 IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp)\Z", re.I)
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_IMAGE_BYTES = 8 * 1024 * 1024   # Eden enforces its own, smaller limit for ordinary thumbnails
 EPISODES_PER_PAGE = 60
 app = FastAPI(title="anime-bridge", docs_url=None, redoc_url=None)
 

@@ -274,3 +274,84 @@ def test_csp_widens_only_frame_src_and_keeps_images_and_media_local():
     assert "frame-src https://www.youtube-nocookie.com https://www.blogger.com;" in caddy
     assert "media-src" not in caddy and "img-src 'self' data:;" in caddy
     assert "script-src 'self';" in caddy and "connect-src 'self'" in caddy
+
+
+THUMB_HTML = SEARCH_HTML.replace("uploads/a.jpg", "uploads/2024/05/a-247x350.jpg")
+BIG = b"\xff\xd8\xff\xe0" + b"x" * (3 * 1024 * 1024)   # a 3 MB original: fine for the banner, too big for a thumbnail
+
+
+def sized_handler(seen, original=JPEG, original_status=200):
+    def reply(req):
+        seen.append(req)
+        if req.url.path == "/wp-content/uploads/2024/05/a.jpg":
+            return httpx.Response(original_status, content=original, headers={"content-type": "image/jpeg"})
+        if req.url.path == "/wp-content/uploads/2024/05/a-247x350.jpg":
+            return httpx.Response(200, content=b"\xff\xd8\xff\xe0thumb", headers={"content-type": "image/jpeg"})
+        if req.url.path == "/" and "s" in req.url.params:
+            return httpx.Response(200, text=THUMB_HTML)
+        return httpx.Response(503, text="no")
+    return reply
+
+
+def test_banner_art_points_at_the_full_size_upload_and_posters_stay_small(panel):
+    c = panel(custom=sized_handler([]))
+    item = c.get("/api/anime/search", params={"q": "a"}).json()["results"][0]
+    assert item["poster"].endswith("a-247x350.jpg") or "a-247x350.jpg" in item["poster"]
+    assert "hq=1" not in item["poster"]
+    assert item["art"].startswith("/api/anime/image?u=") and item["art"].endswith("&hq=1")
+
+
+def test_hq_image_fetches_the_original_first_and_allows_a_bigger_file(panel):
+    seen = []
+    c = panel(custom=sized_handler(seen, original=BIG))
+    item = c.get("/api/anime/search", params={"q": "a"}).json()["results"][0]
+    seen.clear()
+    r = c.get(item["art"])
+    assert r.status_code == 200 and r.content == BIG
+    assert [q.url.path for q in seen] == ["/wp-content/uploads/2024/05/a.jpg"]
+    assert r.headers["cache-control"] == "private, max-age=86400"
+    assert "sandbox" in r.headers["content-security-policy"]
+    # the same 3 MB file is refused for an ordinary thumbnail request
+    plain = c.get("/api/anime/image", params={"u": "https://kickassanime.com.es/wp-content/uploads/2024/05/a.jpg"})
+    assert plain.status_code == 404
+
+
+def test_hq_image_falls_back_to_the_thumbnail_when_the_original_is_missing(panel):
+    seen = []
+    c = panel(custom=sized_handler(seen, original_status=404))
+    item = c.get("/api/anime/search", params={"q": "a"}).json()["results"][0]
+    seen.clear()
+    r = c.get(item["art"])
+    assert r.status_code == 200 and r.content.endswith(b"thumb")
+    assert [q.url.path for q in seen] == ["/wp-content/uploads/2024/05/a.jpg",
+                                          "/wp-content/uploads/2024/05/a-247x350.jpg"]
+
+
+def test_hq_never_leaves_the_allowlisted_image_host(panel):
+    seen = []
+    c = panel(custom=handler(seen))
+    r = c.get("/api/anime/image?hq=1&u=https://evil.test/a-247x350.jpg")
+    assert r.status_code == 404 and not seen
+
+
+def test_details_carry_an_art_url_for_the_detail_page(panel):
+    data = panel(custom=handler([])).get("/api/anime/details?session=abc12345").json()
+    assert data["art"].startswith("/api/anime/image?u=") and data["art"].endswith("&hq=1")
+
+
+def test_banner_slides_with_classes_only_and_detail_page_has_hero_and_episode_row():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
+    for control in ("anime-prev", "anime-next", "anime-dots", "anime-detail-play", "anime-detail-info",
+                    "anime-detail-badges", "anime-eps-prev", "anime-eps-next"):
+        assert f'id="{control}"' in html
+    assert html.index('id="anime-player"') > html.index('id="anime-detail"')   # the player lives in the detail page
+    block = js[js.index("// ---------- anime tab"):js.index("function initUi()")]
+    assert "function animeShow(" in block and "ANIME_ROTATE_MS" in block and "prefers-reduced-motion" in block
+    assert "pos-active" in block and "a.art" in block and "node.onerror" in block
+    anime = css[css.index("/* ------------------------------------------------------------------ anime tab */"):
+                css.index("/* ------------------------------------------------------------------ small screens")]
+    for rule in (".anime-slide.pos-left", ".anime-slide.pos-right", ".anime-slide.moving", ".anime-ep-bar",
+                 ".anime-card button.anime-cta.primary"):
+        assert rule in anime

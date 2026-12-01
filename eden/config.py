@@ -36,6 +36,16 @@ ANIME_HOSTS = frozenset({"kickassanime.com.es"})
 ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es"})
 ANIME_PLAYER_HOSTS = frozenset({"www.blogger.com"})  # must match Caddy's frame-src
 
+# Manga tab. Only these exact hosts are reachable; no redirects and no remote script execution.
+MANGA_HOSTS = frozenset({"www.mgeko.cc", "mgeko.cc"})
+MANGA_IMAGE_HOSTS = frozenset({
+    "www.mgeko.cc", "mgeko.cc",
+    "imgsrv1.com", "imgsrv2.com", "imgsrv3.com", "imgsrv4.com", "imgsrv5.com",
+    "imgsrv6.com", "imgsrv7.com", "imgsrv8.com", "imgsrv9.com", "imgsrv10.com",
+    "imgsrv11.com", "imgsrv12.com", "imgsrv13.com", "imgsrv14.com", "imgsrv15.com",
+    "imgsrv16.com", "imgsrv17.com", "imgsrv18.com", "imgsrv19.com", "imgsrv20.com",
+})
+
 
 def read_secret(name: str, default: str = "") -> str:
     path = os.environ.get(f"{name}_FILE")
@@ -103,6 +113,8 @@ class Settings:
     anime_enabled: bool = True              # Anime tab: fixed KickAssAnime/Blogger hosts, no keys, no remote scripts
     anime_base: str = "https://kickassanime.com.es"  # must be a host in ANIME_HOSTS
     anime_bridge_url: str = ""              # optional self-hosted bridge; when set, Eden uses it instead of scraping KickAssAnime
+    manga_enabled: bool = True              # Manga tab: fixed mgeko hosts, no keys, no remote scripts
+    manga_base: str = "https://www.mgeko.cc"  # must be a host in MANGA_HOSTS
     web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
@@ -168,6 +180,7 @@ class Settings:
         images = frozenset(self.brave_image_hosts) if self.brave_api_key else frozenset()
         video = frozenset({"www.googleapis.com"}) if self.youtube_api_key else frozenset()
         anime = (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS) if self.anime_enabled else frozenset()
+        manga = (MANGA_HOSTS | MANGA_IMAGE_HOSTS) if self.manga_enabled else frozenset()
         bridge = frozenset()
         if self.anime_enabled and self.anime_bridge_url:
             try:
@@ -176,7 +189,7 @@ class Settings:
                     bridge = frozenset({h})
             except ValueError:
                 pass
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | bridge
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | manga | bridge
 
     @classmethod
     def load(cls) -> "Settings":
@@ -190,6 +203,14 @@ class Settings:
             log.warning("ANIME_BASE host is not allowed; using %s", cls.anime_base)
             anime_base = cls.anime_base
         anime_bridge_url = e("ANIME_BRIDGE_URL", "").strip().rstrip("/")
+        manga_base = e("MANGA_BASE", cls.manga_base).strip().rstrip("/")
+        try:
+            manga_host = urlparse(manga_base).hostname
+        except ValueError:
+            manga_host = None
+        if manga_host not in MANGA_HOSTS:
+            log.warning("MANGA_BASE host is not allowed; using %s", cls.manga_base)
+            manga_base = cls.manga_base
         return cls(
             data_dir=Path(e("DATA_DIR", "/data")),
             public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
@@ -221,6 +242,8 @@ class Settings:
             anime_enabled=_bool("ANIME_ENABLED", True),
             anime_base=anime_base,
             anime_bridge_url=anime_bridge_url,
+            manga_enabled=_bool("MANGA_ENABLED", True),
+            manga_base=manga_base,
             brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
             brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
             web_fetch=_bool("WEB_FETCH", True),

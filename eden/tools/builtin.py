@@ -35,6 +35,15 @@ class ForgetArgs(ToolArgs):
     fact_id: int = Field(ge=1, description="Id of the fact to forget.")
 
 
+class ReminderArgs(ToolArgs):
+    text: str = Field(min_length=1, max_length=200,
+                      description="What to remind them about, as a short task such as 'call the plumber'.")
+
+
+class ReminderIdArgs(ToolArgs):
+    reminder_id: int = Field(ge=1, description="Id of the reminder from your reminder list.")
+
+
 class WeatherArgs(ToolArgs):
     place: str | None = Field(None, max_length=80,
                               description="A place name such as Lagos; leave empty for home.")
@@ -118,6 +127,29 @@ async def forget_all_facts(ctx: ToolContext, args: NoArgs) -> dict:
     return {"deleted_count": ctx.services.memory.delete_all_facts(ctx.user.id)}
 
 
+def _todos(ctx: ToolContext):
+    store = getattr(ctx.services, "todos", None)
+    if store is None:
+        raise ToolError("The reminder list is not available.")
+    return store
+
+
+async def add_reminder(ctx: ToolContext, args: ReminderArgs) -> dict:
+    todo, created = _todos(ctx).add_once(ctx.user.id, args.text)
+    return {"reminder": todo, "created": created}
+
+
+async def list_reminders(ctx: ToolContext, args: NoArgs) -> dict:
+    rows = [t for t in _todos(ctx).list(ctx.user.id, limit=50) if not t["done"]]
+    return {"reminders": [{"id": t["id"], "text": t["text"]} for t in rows]}
+
+
+async def complete_reminder(ctx: ToolContext, args: ReminderIdArgs) -> dict:
+    if not _todos(ctx).set_done(ctx.user.id, args.reminder_id, True):
+        raise ToolError("I could not find that reminder.")
+    return {"completed": args.reminder_id}
+
+
 def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("get_time", "Get the current local date and time.", NoArgs, Risk.LOW, ANYONE, get_time))
     reg.register(ToolSpec("get_weather", "Get the current weather at home or at a named place.", WeatherArgs,
@@ -130,3 +162,10 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("forget_fact", "Forget one saved fact by its id.", ForgetArgs, Risk.LOW, ALL, forget_fact))
     reg.register(ToolSpec("forget_all_facts", "Erase ALL saved facts about the person. Needs approval in the admin panel.",
                           NoArgs, Risk.MEDIUM, HOUSEHOLD, forget_all_facts))
+    reg.register(ToolSpec("add_reminder", "Add a reminder to the person's Home To-do widget. Use it when they ask "
+                          "to be reminded about something; it also appears in your reminder list.",
+                          ReminderArgs, Risk.LOW, ALL, add_reminder))
+    reg.register(ToolSpec("list_reminders", "List the person's open reminders from the Home To-do widget.",
+                          NoArgs, Risk.LOW, ALL, list_reminders))
+    reg.register(ToolSpec("complete_reminder", "Mark one of the person's reminders as done.", ReminderIdArgs,
+                          Risk.LOW, ALL, complete_reminder))

@@ -34,6 +34,7 @@ from .llm.types import Message, ProviderError, api_error_text, scrub
 from .memory import MemoryStore
 from .security import Vault
 from .services import Services
+from .todos import TodoStore
 from .tools import builtin, spotify
 from .tools import web as webtools
 from .tools.base import Risk, ToolRegistry
@@ -115,6 +116,7 @@ async def _tool_lab(settings: Settings, registry: ToolRegistry):
         http = EgressClient(frozenset())
         services = Services(settings=safe, db=db, users=UserStore(db), memory=MemoryStore(db),
                             audit=AuditLog(db), vault=Vault(safe.master_key), http=http)
+        services.todos = TodoStore(db)
         services.spotify = spotify.SpotifyService(services)
         services.web = webtools.WebService(services)
         with db.tx() as c:

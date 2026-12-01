@@ -193,3 +193,69 @@ def test_status_shows_each_providers_limit_and_how_often_it_was_hit(make_client)
     c, _ = make_client([])
     row = c.get("/api/status", headers=login(c)).json()["providers"][0]
     assert row["name"] == "gemini" and row["rate_limit_per_min"] == 30 and row["rate_limited"] == 0   # the default limit
+
+
+def test_home_widgets_defaults_save_clean_and_persist(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    assert c.get("/api/me").json()["home_widgets"] == ["nowplaying", "chat", "approvals"]
+    r = c.put("/api/home/widgets", json={"widgets": ["todo", "nowplaying", "todo", "bogus", "manga"]}, headers=h)
+    assert r.status_code == 200 and r.json()["widgets"] == ["todo", "nowplaying", "manga"]
+    assert c.get("/api/home/widgets").json()["widgets"] == ["todo", "nowplaying", "manga"]
+    assert c.get("/api/me").json()["home_widgets"] == ["todo", "nowplaying", "manga"]
+    assert c.put("/api/home/widgets", json={"widgets": []}, headers=h).json()["widgets"] == []
+    assert c.get("/api/me").json()["home_widgets"] == []
+
+
+def test_home_widget_layout_sizes_orders_and_preserves(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    assert c.get("/api/me").json()["home_layout"] == {}
+    r = c.put("/api/home/widgets", json={"widgets": ["todo", "chat"], "layout": {
+        "todo": "wide", "chat": "tall", "bogus": "wide"}}, headers=h)
+    assert r.status_code == 200 and r.json()["layout"] == {"todo": "wide", "chat": "tall"}
+    assert c.get("/api/home/widgets").json()["layout"] == {"todo": "wide", "chat": "tall"}
+    assert c.get("/api/me").json()["home_layout"] == {"todo": "wide", "chat": "tall"}
+    # An older client that sends only widgets must not wipe the sizes.
+    r = c.put("/api/home/widgets", json={"widgets": ["chat", "todo"]}, headers=h)
+    assert r.json()["layout"] == {"chat": "tall", "todo": "wide"}
+    # Bad sizes and removed widgets are dropped.
+    r = c.put("/api/home/widgets", json={"widgets": ["chat"], "layout": {"chat": "huge", "todo": "wide"}}, headers=h)
+    assert r.json()["layout"] == {}
+    assert c.put("/api/home/widgets", json={"widgets": [], "layout": {"chat": "wide"}},
+                 headers=h).json()["layout"] == {}
+
+
+def test_home_widgets_are_saved_per_person(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    c.put("/api/home/widgets", json={"widgets": ["todo"]}, headers=h)
+    h = login(c, "gue")
+    assert c.get("/api/home/widgets").json()["widgets"] == ["nowplaying", "chat", "approvals"]
+    c.put("/api/home/widgets", json={"widgets": ["system"]}, headers=h)
+    h = login(c)
+    assert c.get("/api/home/widgets").json()["widgets"] == ["todo"]
+
+
+def test_todos_add_list_toggle_and_delete(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    assert c.get("/api/todos").json() == {"todos": []}
+    todo = c.post("/api/todos", json={"text": "  buy milk  "}, headers=h).json()["todo"]
+    assert todo["text"] == "buy milk" and todo["done"] == 0
+    assert [t["id"] for t in c.get("/api/todos").json()["todos"]] == [todo["id"]]
+    assert c.post(f"/api/todos/{todo['id']}", json={"done": True}, headers=h).status_code == 200
+    assert c.get("/api/todos").json()["todos"][0]["done"] == 1
+    assert c.delete(f"/api/todos/{todo['id']}", headers=h).status_code == 200
+    assert c.get("/api/todos").json() == {"todos": []}
+
+
+def test_todos_are_per_person_and_bad_updates_are_404(make_client):
+    c, _ = make_client([])
+    h = login(c)
+    todo_id = c.post("/api/todos", json={"text": "private"}, headers=h).json()["todo"]["id"]
+    h = login(c, "gue")
+    assert c.get("/api/todos").json() == {"todos": []}
+    assert c.post(f"/api/todos/{todo_id}", json={"done": True}, headers=h).status_code == 404
+    assert c.delete(f"/api/todos/{todo_id}", headers=h).status_code == 404
+    assert c.post("/api/todos", json={"text": "   "}, headers=h).status_code == 422

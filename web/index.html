@@ -47,6 +47,7 @@
         <button data-tab="voicelog"><i class="ico" data-icon="activity"></i><span class="lbl">Voice log</span></button>
         <button data-tab="spotify"><i class="ico" data-icon="music"></i><span class="lbl">Spotify</span></button>
         <button data-tab="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span class="lbl">Anime</span></button>
+          <button data-tab="manga" id="manga-tab"><i class="ico" data-icon="book"></i><span class="lbl">Manga</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
         <button data-tab="owner" id="owner-tab" hidden><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
         <button data-tab="settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
       </nav>
@@ -101,44 +102,87 @@
             </div>
           </article>
 
-          <article class="widget glass nowplaying">
-            <header class="w-head"><h2>Now playing</h2><button type="button" class="ghost sm" data-go="spotify">Open</button></header>
-            <div class="np" data-player data-state="off">
-              <div class="np-top">
-                <div class="p-stage"><div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div></div>
-                <div class="p-meta">
-                  <h3 data-f="title">Spotify is not connected</h3>
-                  <p class="muted" data-f="artist"></p>
+          <div class="home-widgets-head">
+            <div>
+              <h2>Your home</h2>
+              <p class="muted small">Add widgets, remove what you do not need, and keep the essentials close.</p>
+            </div>
+            <button type="button" id="home-customize" class="icon-btn glass-btn" aria-label="Add or remove widgets" aria-haspopup="dialog" aria-expanded="false">
+              <i class="ico" data-icon="plus"></i>
+            </button>
+          </div>
+
+          <div id="home-customize-panel" class="home-customize glass" role="dialog" aria-modal="true" aria-labelledby="home-customize-title" hidden>
+            <header class="w-head">
+              <h2 id="home-customize-title">Add widgets</h2>
+              <button type="button" id="home-customize-close" class="icon-btn ghost" aria-label="Close"><i class="ico" data-icon="x"></i></button>
+            </header>
+            <p class="muted small">Changes save to your account.</p>
+            <div id="home-catalog" class="home-catalog"></div>
+            <h3 class="home-layout-title">On Home</h3>
+            <p class="muted small">Move widgets up or down, and make one wide or tall.</p>
+            <div id="home-layout" class="home-layout"></div>
+          </div>
+
+          <div id="home-widgets" class="home-widgets">
+            <article class="widget glass nowplaying" data-widget="nowplaying">
+              <header class="w-head"><h2>Now playing</h2><button type="button" class="ghost sm" data-go="spotify">Open</button></header>
+              <div class="np" data-player data-state="off">
+                <div class="np-top">
+                  <div class="p-stage"><div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div></div>
+                  <div class="p-meta">
+                    <h3 data-f="title">Spotify is not connected</h3>
+                    <p class="muted" data-f="artist"></p>
+                  </div>
                 </div>
+                <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
+                <div class="p-ctrl">
+                  <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
+                  <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
+                  <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+                </div>
+                <p class="muted small p-msg" data-f="msg"></p>
               </div>
-              <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
-              <div class="p-ctrl">
-                <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
-                <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
-                <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+            </article>
+
+            <article class="widget glass recent" data-widget="chat">
+              <header class="w-head"><h2>Recent chat</h2><button type="button" class="ghost sm" data-go="chat">Open chat</button></header>
+              <div id="home-chat" class="mini-log" aria-live="polite"></div>
+              <form id="home-form" class="compose">
+                <input id="home-input" placeholder="Message Eden" maxlength="2000" autocomplete="off" aria-label="Message Eden">
+                <button type="submit" class="icon-btn" aria-label="Send"><i class="ico" data-icon="send"></i></button>
+              </form>
+              <div id="home-ideas" class="ideas">
+                <button type="button" class="chip" data-say="What's the weather like today?">Weather today</button>
+                <button type="button" class="chip" data-say="What do you remember about me?">What do you remember?</button>
+                <button type="button" class="chip" data-say="Play something I might like">Play something</button>
               </div>
-              <p class="muted small p-msg" data-f="msg"></p>
-            </div>
-          </article>
+            </article>
 
-          <article class="widget glass recent">
-            <header class="w-head"><h2>Recent chat</h2><button type="button" class="ghost sm" data-go="chat">Open chat</button></header>
-            <div id="home-chat" class="mini-log" aria-live="polite"></div>
-            <form id="home-form" class="compose">
-              <input id="home-input" placeholder="Message Eden" maxlength="2000" autocomplete="off" aria-label="Message Eden">
-              <button type="submit" class="icon-btn" aria-label="Send"><i class="ico" data-icon="send"></i></button>
-            </form>
-            <div id="home-ideas" class="ideas">
-              <button type="button" class="chip" data-say="What's the weather like today?">Weather today</button>
-              <button type="button" class="chip" data-say="What do you remember about me?">What do you remember?</button>
-              <button type="button" class="chip" data-say="Play something I might like">Play something</button>
-            </div>
-          </article>
+            <article class="widget glass approvals-card" data-widget="approvals">
+              <header class="w-head"><h2>Approvals</h2><span id="home-approvals-count" class="muted small">All clear</span></header>
+              <div id="home-approvals" class="ap-list"></div>
+            </article>
 
-          <article class="widget glass approvals-card">
-            <header class="w-head"><h2>Approvals</h2><span id="home-approvals-count" class="muted small">All clear</span></header>
-            <div id="home-approvals" class="ap-list"></div>
-          </article>
+            <article class="widget glass manga-widget" data-widget="manga" hidden>
+              <header class="w-head"><h2>Manga releases</h2><button type="button" class="ghost sm" id="home-manga-open">Open bookmarks</button></header>
+              <div id="home-manga" class="home-manga"></div>
+            </article>
+
+            <article class="widget glass todo-widget" data-widget="todo" hidden>
+              <header class="w-head"><h2>To-do</h2><span id="home-todo-count" class="muted small"></span></header>
+              <form id="home-todo-form" class="compose">
+                <input id="home-todo-input" placeholder="Add a reminder" maxlength="200" autocomplete="off" aria-label="Add a reminder">
+                <button type="submit" class="icon-btn" aria-label="Add reminder"><i class="ico" data-icon="plus"></i></button>
+              </form>
+              <div id="home-todos" class="home-todos" aria-live="polite"></div>
+            </article>
+
+            <article class="widget glass status-widget" data-widget="system" hidden>
+              <header class="w-head"><h2>System status</h2><button type="button" class="ghost sm" id="home-status-refresh">Refresh</button></header>
+              <div id="home-status" class="home-status"></div>
+            </article>
+          </div>
         </section>
 
         <!-- ============================ Chat -->
@@ -218,24 +262,19 @@
           </article>
 
           <div id="sp-body" class="sp glass" hidden>
-            <aside class="sp-nav">
-              <h2>Discover</h2>
-              <nav id="sp-sections" aria-label="Spotify sections">
-                <button type="button" data-sec="discover" class="active"><i class="ico" data-icon="home"></i><span>Discover</span></button>
-                <button type="button" data-sec="search"><i class="ico" data-icon="search"></i><span>Search</span></button>
-                <button type="button" data-sec="playlists"><i class="ico" data-icon="list"></i><span>Playlists</span></button>
-                <button type="button" data-sec="top"><i class="ico" data-icon="trend"></i><span>Top tracks</span></button>
-                <button type="button" data-sec="recent"><i class="ico" data-icon="clock"></i><span>Recently played</span></button>
-              </nav>
-            </aside>
-
             <div class="sp-main">
               <header class="sp-top">
+                <div id="sp-sections" class="sp-view-switch" role="tablist" aria-label="Spotify view">
+                  <button type="button" data-sec="discover" class="ghost active" role="tab" aria-selected="true">Overview</button>
+                  <button type="button" data-sec="playlists" class="ghost" role="tab" aria-selected="false">Playlists</button>
+                  <button type="button" data-sec="top" class="ghost" role="tab" aria-selected="false">Top tracks</button>
+                  <button type="button" data-sec="recent" class="ghost" role="tab" aria-selected="false">Recently played</button>
+                </div>
+                <span id="sp-live" class="sp-live" data-state="off"><i></i><span id="sp-live-text">Not connected</span></span>
                 <form id="sp-form" class="sp-search" role="search">
                   <i class="ico" data-icon="search"></i>
                   <input id="sp-search" type="search" placeholder="Search songs on Spotify" maxlength="120" autocomplete="off" aria-label="Search Spotify">
                 </form>
-                <span id="sp-live" class="sp-live" data-state="off"><i></i><span id="sp-live-text">Not connected</span></span>
               </header>
 
               <div class="sp-scroll">
@@ -312,6 +351,63 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <!-- ============================ Manga -->
+        <section id="tab-manga" class="tab manga-tab" hidden>
+          <article class="card manga-card anime-card">
+            <h2 class="sr">Manga</h2>
+            <div class="manga-topbar">
+              <div class="manga-view-switch" role="tablist" aria-label="Manga view">
+                <button id="manga-view-recent" type="button" class="ghost is-on" role="tab" aria-selected="true">Recently Updated</button>
+                <button id="manga-view-bookmarks" type="button" class="ghost" role="tab" aria-selected="false">Bookmarks<span id="manga-new-badge" class="manga-new-badge" hidden></span></button>
+              </div>
+              <button id="manga-top-back" type="button" class="ghost manga-back-top" hidden aria-label="Go back">Back</button>
+            </div>
+            <form id="manga-form" class="anime-search manga-search" role="search">
+              <i class="ico" data-icon="search" aria-hidden="true"></i>
+              <input id="manga-search" type="search" maxlength="120" placeholder="Search for manga titles" autocomplete="off" aria-label="Search manga">
+            </form>
+            <p id="manga-status" class="muted small" role="status"></p>
+            <section id="manga-recent-read" class="manga-recent-read" hidden>
+              <header class="manga-shelf-head"><div><p class="manga-kicker">Pick up where you left off</p><h3>Recently Read</h3></div></header>
+              <div id="manga-recent-read-row" class="manga-recent-row"></div>
+            </section>
+            <header id="manga-list-head" class="manga-shelf-head"><div><p class="manga-kicker">Catalogue</p><h3>Recently Updated</h3></div></header>
+            <div id="manga-results" class="manga-grid"></div>
+            <section id="manga-detail" class="anime-detail manga-detail" hidden>
+              <button id="manga-back" type="button" class="ghost anime-back">Back to catalogue</button>
+              <div class="anime-detail-hero manga-hero">
+                <img id="manga-cover" class="anime-detail-bg manga-cover-bg" alt="" decoding="async">
+                <img id="manga-cover-art" class="anime-detail-art manga-cover" alt="" decoding="async">
+                <div class="anime-detail-copy manga-copy">
+                  <p class="anime-detail-kicker">Manga</p>
+                  <h3 id="manga-title"></h3>
+                  <div id="manga-genres" class="anime-genres"></div>
+                  <p id="manga-synopsis" class="anime-synopsis manga-synopsis"></p>
+                  <div class="anime-feature-actions manga-detail-actions">
+                    <button id="manga-continue-btn" type="button" class="anime-cta primary" hidden>Continue reading</button>
+                    <button id="manga-bookmark-toggle" type="button" class="ghost manga-bookmark-toggle">☆ Add to bookmarks</button>
+                  </div>
+                </div>
+              </div>
+              <header class="anime-shelf-head manga-chapters-head">
+                <h4 class="anime-section-title">Chapters</h4>
+              </header>
+              <div id="manga-chapters" class="anime-episodes manga-chapters"></div>
+            </section>
+            <section id="manga-reader" class="anime-player manga-reader" hidden>
+              <div class="manga-reader-head">
+                <button id="manga-reader-back" type="button" class="ghost anime-back">Back to chapters</button>
+                <strong id="manga-reader-title"></strong>
+              </div>
+              <div id="manga-pages" class="manga-pages"></div>
+              <div class="manga-reader-nav anime-feature-actions">
+                <button id="manga-prev-chapter" type="button" class="anime-cta secondary">Previous chapter</button>
+                <button id="manga-next-chapter" type="button" class="anime-cta primary">Next chapter</button>
+              </div>
+            </section>
+          </article>
         </section>
 
         <!-- ============================ Anime -->
@@ -398,8 +494,16 @@
               </div>
               <label>Username shown in Eden<input id="profile-display" type="text" maxlength="40" autocomplete="nickname"></label>
               <label>What Eden should call you<input id="profile-preferred" type="text" maxlength="40" placeholder="Your username"></label>
-              <label>Banner<input id="profile-banner-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp"></label>
-              <label>Profile picture<input id="profile-pfp-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp"></label>
+              <label class="profile-pick">Banner
+                <input id="profile-banner-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
+                <span id="profile-banner-name" class="pick-name" aria-live="polite"></span>
+                <span class="hint">Choose an image, then crop it to fit the banner. GIFs keep their animation.</span>
+              </label>
+              <label class="profile-pick">Profile picture
+                <input id="profile-pfp-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
+                <span id="profile-pfp-name" class="pick-name" aria-live="polite"></span>
+                <span class="hint">Choose an image, then crop it to fit the circle. GIFs keep their animation.</span>
+              </label>
               <p class="muted small">Login name: <span id="profile-login-name"></span>. Your login name, role and passphrase do not change here. Images stay on this server and must be under 2 MB.</p>
             </div>
             <div class="profile-actions">
@@ -417,6 +521,24 @@
               <p id="wake-state" class="muted small">Off</p>
             </div>
             <p id="wake-row" hidden><label class="switch"><input type="checkbox" id="wake-toggle"><span class="track"></span><span class="sr">Always listening</span></label></p>
+          </div>
+          <div class="set-row manga-settings">
+            <div class="set-text">
+              <strong>Manga account</strong>
+              <p class="muted small">Sign in to mgeko to import your saved bookmarks. Credentials are encrypted and stay on this server.</p>
+              <section id="manga-account" class="manga-account" hidden>
+                <p id="manga-account-status" class="muted small" role="status"></p>
+                <form id="manga-login-form" class="manga-login" autocomplete="off">
+                  <input id="manga-login-user" type="text" maxlength="120" autocomplete="username" placeholder="mgeko username" aria-label="mgeko username">
+                  <input id="manga-login-pass" type="password" maxlength="200" autocomplete="current-password" placeholder="mgeko password" aria-label="mgeko password">
+                  <button type="submit" class="anime-cta primary">Sign in</button>
+                </form>
+                <div id="manga-account-actions" class="manga-account-actions" hidden>
+                  <button id="manga-import-btn" type="button" class="anime-cta primary">Import bookmarks</button>
+                  <button id="manga-signout-btn" type="button" class="ghost">Sign out</button>
+                </div>
+              </section>
+            </div>
           </div>
           <div class="set-row">
             <div class="set-text">
@@ -487,6 +609,24 @@
         <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
       </div>
     </footer>
+  </div>
+
+  <div id="crop-modal" class="crop-modal" role="dialog" aria-modal="true" aria-labelledby="crop-title" hidden>
+    <div class="crop-card glass">
+      <header class="w-head">
+        <h2 id="crop-title">Crop image</h2>
+        <button type="button" id="crop-close" class="icon-btn ghost" aria-label="Cancel"><i class="ico" data-icon="x"></i></button>
+      </header>
+      <div id="crop-stage" class="crop-stage">
+        <canvas id="crop-canvas" aria-label="Image crop preview"></canvas>
+      </div>
+      <p id="crop-hint" class="muted small">Drag to reposition the image, then use the slider to zoom.</p>
+      <label class="crop-zoom">Zoom <input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1"></label>
+      <div class="crop-actions">
+        <button type="button" id="crop-cancel" class="ghost">Cancel</button>
+        <button type="button" id="crop-apply">Use this crop</button>
+      </div>
+    </div>
   </div>
 
   <div id="dial" class="dial-wrap" role="dialog" aria-modal="true" aria-label="Quick launch" hidden></div>

@@ -84,7 +84,7 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "anime", "owner", "settings"]
+    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "anime", "manga", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
     for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-top", "sp-recent", "sp-range"):
@@ -229,6 +229,11 @@ def test_settings_profile_builder_supports_names_banners_pfps_and_gifs():
     assert "const profileDraft = { banner: null, pfp: null }" in js
     assert "function paintProfile(resetForm = false)" in js and "paintProfile(true)" in js  # typing is not lost on preview
     assert ".avatar img" in css and '.hero[data-banner="true"]::before' in css
+    for control in ("crop-modal", "crop-stage", "crop-canvas", "crop-zoom", "crop-apply", "crop-cancel"):
+        assert f'id="{control}"' in html
+    assert "function openCrop(" in js and "canvas.toDataURL" in js and "imageSmoothingQuality = 'high'" in js
+    assert "if (file.type === 'image/gif')" in js                # a crop would drop the animation
+    assert "cropEditor.panX" in js and "touch-action: none" in css
 
 
 def test_music_commands_open_the_spotify_app():
@@ -263,6 +268,79 @@ def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label
     assert ".cmd input:not([type=checkbox]):not([type=range]) {" in css                      # search text clears the icon
     assert ".field input:not([type=checkbox]):not([type=range]) { padding-right" in css
     assert "#tabs button:hover .lbl, .shell.collapsed" not in css and "left: calc(100% + 16px)" not in css   # tooltip removed
+
+
+def test_left_panel_hover_is_violet_with_no_white_wash():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert "color: var(--text); background: var(--grad);" in css               # primary buttons are not white-faced
+    assert "#tabs button:hover { color: var(--text); background: var(--v-wash);" in css
+    assert "#sp-sections button:hover { color: var(--text); background: var(--v-wash);" in css
+    assert ".manga-chapter.anime-ep:hover { background: var(--v-wash);" in css
+
+
+def test_quick_launch_and_command_search_cover_every_panel():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "function tabActions()" in js and "document.querySelectorAll('#tabs button[data-tab]')" in js
+    assert "function commands() {\n    const list = tabActions();" in js
+    assert "function dialActions() {\n    const list = tabActions();" in js       # the dial follows the sidebar too
+    assert "manga: 'Read & bookmarks'" in js and "anime: 'Watch episodes'" in js
+
+
+def test_home_widgets_customize_and_profile_images_crop_to_fill():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    for widget in ("nowplaying", "chat", "approvals", "manga", "todo", "system"):
+        assert f'data-widget="{widget}"' in html
+    for node in ("home-customize", "home-catalog", "home-widgets", "home-manga-open", "home-todo-form",
+                 "home-status-refresh", "profile-banner-name", "profile-pfp-name"):
+        assert f'id="{node}"' in html
+    assert "async function homeSetWidget" in js and "api('/home/widgets'" in js
+    assert "async function loadTodos" in js and "api('/todos'" in js
+    assert "function paintMangaWidget" in js and "mangaPending = { slug }" in js
+    assert "async function paintStatusWidget" in js and "api('/health')" in js
+    assert ".avatar img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center;" in css
+    assert ".profile-banner-preview img { width: 100%; height: 100%; object-fit: cover; object-position: center; }" in css
+    assert ".home-widgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+
+
+def test_home_widgets_can_be_reordered_and_resized_and_hide_on_mobile():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert 'id="home-layout"' in html and 'id="home-customize-panel"' in html
+    for needle in ("const HOME_SIZES = ['normal', 'wide', 'tall'];", "function homeMoveWidget(",
+                   "function homeSetSize(", "function paintHomeLayout(", "layout: homeLayout"):
+        assert needle in js
+    assert ".home-widgets [data-size=\"wide\"] { grid-column: span 2; }" in css
+    assert ".home-widgets [data-size=\"tall\"] { grid-row: span 2; }" in css
+    mobile = css[css.index("@media (max-width: 820px) {"):css.index("/* Short screens")]
+    assert ".home-widgets-head, #home-customize-panel, #home-widgets { display: none; }" in mobile
+
+
+def test_manga_recents_continue_button_and_settings_account_are_wired():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    tab = html[html.index('id="tab-manga"'):html.index('id="tab-settings"')]
+    settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
+    for control in ("manga-tab-badge", "manga-recent-read", "manga-recent-read-row", "manga-continue-btn"):
+        assert f'id="{control}"' in html
+    for control in ("manga-account", "manga-login-form", "manga-import-btn", "manga-signout-btn"):
+        assert f'id="{control}"' in settings
+    assert 'id="manga-account"' not in tab
+    assert "mangaHistory = []" in js and "api('/manga/history')" in js
+    assert "function mangaNoteRead(" in js and "function mangaPaintContinue(" in js
+    assert "function mangaPaintRecentRead(" in js and "function mangaLoadAccount(" in js
+    assert "if (t.dataset.tab === 'settings') mangaLoadAccount();" in js
+    assert "mangaPaintNewBadge(d.total_new || 0)" in js and "mangaPaintNewBadge(d.updated || 0)" not in js
+    for badge in ("manga-new-badge", "manga-tab-badge"):
+        assert f"'{badge}'" in js
+    seen = js.index("api('/manga/seen'")
+    assert seen > js.index("async function mangaRead(") and seen < js.index("function loadManga()")
+    for needle in (".manga-recent-row {", ".manga-history-item {", ".manga-chapter-num {",
+                   ".manga-item-meta {", ".manga-cover.anime-detail-art { position: relative; inset: auto; z-index: 1;"):
+        assert needle in css
 
 
 def test_no_white_line_artifacts_across_panels_and_search_fields():

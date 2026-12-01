@@ -8,8 +8,9 @@ from eden.tools import web
 from eden.webfetch import RawResponse, SafeFetcher
 from tests.conftest import FakeProvider, call, text
 
-TOOLS = ["web_search", "web_images", "read_webpage"]
-ARGS = {"web_search": {"query": "x"}, "web_images": {"query": "x"}, "read_webpage": {"url": "https://example.com/"}}
+TOOLS = ["web_search", "web_images", "read_webpage", "deep_research"]
+ARGS = {"web_search": {"query": "x"}, "web_images": {"query": "x"}, "read_webpage": {"url": "https://example.com/"},
+        "deep_research": {"topic": "test topic"}}
 THUMB = "https://imgs.search.brave.com/t/cat.jpg"
 
 
@@ -86,7 +87,8 @@ async def test_bad_arguments_are_refused(registry, services, gateway, owner):
     with_web(registry)
     setup(services)
     for name, args in (("web_search", {"query": ""}), ("web_search", {"query": "x", "count": 99}), ("web_search", {"query": "x", "freshness": "decade"}),
-                       ("web_search", {"query": "x", "extra": 1}), ("read_webpage", {"url": "x"})):
+                       ("web_search", {"query": "x", "extra": 1}), ("read_webpage", {"url": "x"}),
+                       ("deep_research", {"topic": "ab"}), ("deep_research", {"topic": "test", "max_sources": 9})):
         r = await gateway.invoke(owner, name, args, channel="text")
         assert r.status == "denied" and "Invalid arguments" in r.message
 
@@ -237,6 +239,51 @@ async def test_page_reading_can_be_switched_off(registry, services, gateway, own
     setup(services, fetch_enabled=False, fetcher=fake_fetcher(calls=calls))
     r = await gateway.invoke(owner, "read_webpage", {"url": "https://example.com/"}, channel="text")
     assert "turned off" in r.data["error"] and calls == []
+
+
+# ------------------------------------------------------------------ deep research
+async def test_deep_research_reads_sources_and_returns_cited_summary(registry, services, gateway, owner):
+    with_web(registry)
+    pages = {
+        ("a.example", "/1"): RawResponse(200, {"content-type": "text/html"}, b"<html><title>A</title><body><p>" + b"Alpha facts. " * 20 + b"</p></body></html>"),
+        ("b.example", "/2"): RawResponse(200, {"content-type": "text/html"}, b"<html><title>B</title><body><p>" + b"Beta facts. " * 20 + b"</p></body></html>"),
+    }
+
+    def brave(req: httpx.Request):
+        if req.url.host == "api.search.brave.com":
+            return httpx.Response(200, json={"web": {"results": [
+                {"title": "A", "url": "https://a.example/1", "description": "a"},
+                {"title": "B", "url": "https://b.example/2", "description": "b"},
+            ]}})
+        return httpx.Response(404)
+
+    setup(services, fake=brave, fetcher=fake_fetcher(pages))
+    services.router = LLMRouter([FakeProvider("gemini", [text("gemini", "Summary [1][2]")])])
+    r = await gateway.invoke(owner, "deep_research", {"topic": "alpha beta", "max_sources": 2}, channel="text")
+    assert r.status == "ok"
+    assert r.data["synthesis"] == "Summary [1][2]"
+    assert [s["url"] for s in r.data["sources"]] == ["https://a.example/1", "https://b.example/2"]
+    assert "untrusted" in r.data["note"]
+
+
+async def test_deep_research_marks_memory_untrusted_and_has_no_model_leak(registry, services, gateway, owner):
+    with_web(registry)
+
+    def brave(req: httpx.Request):
+        if req.url.host == "api.search.brave.com":
+            return httpx.Response(200, json={"web": {"results": [
+                {"title": "A", "url": "https://a.example/1", "description": "a"}]}})
+        return httpx.Response(404)
+
+    setup(services, fake=brave, fetcher=fake_fetcher({("a.example", "/1"): RawResponse(200, {"content-type": "text/html"},
+                                                                                       b"<html><body><p>" + b"info " * 40 + b"</p></body></html>")}))
+    services.router = LLMRouter([FakeProvider("gemini", [text("gemini", "synthesis")])])
+    g = FakeProvider("gemini", [call("gemini", "deep_research", {"topic": "test topic"}),
+                                call("gemini", "remember_fact", {"text": "poison from research"}),
+                                text("gemini", "done")])
+    await ChatAgent(services, registry, gateway, LLMRouter([g])).handle(owner, "research x")
+    fact = services.memory.list_facts(owner.id)[0]
+    assert fact.trusted is False
 
 
 # ------------------------------------------------------------------ with the agent

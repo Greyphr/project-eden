@@ -114,6 +114,43 @@ CREATE TABLE IF NOT EXISTS anime_watch (
     updated_at REAL NOT NULL,
     PRIMARY KEY (user_id, session)
 );
+CREATE TABLE IF NOT EXISTS manga_bookmarks (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    cover TEXT NOT NULL DEFAULT '',
+    seen_chapter TEXT NOT NULL DEFAULT '',
+    latest_chapter TEXT NOT NULL DEFAULT '',
+    latest_title TEXT NOT NULL DEFAULT '',
+    checked_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (user_id, slug)
+);
+CREATE TABLE IF NOT EXISTS manga_history (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    cover TEXT NOT NULL DEFAULT '',
+    chapter TEXT NOT NULL,
+    chapter_title TEXT NOT NULL DEFAULT '',
+    read_at REAL NOT NULL,
+    PRIMARY KEY (user_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_manga_history_user ON manga_history(user_id, read_at DESC);
+CREATE TABLE IF NOT EXISTS home_widgets (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    widgets TEXT NOT NULL,
+    layout TEXT NOT NULL DEFAULT '{}',
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS todos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_todos_user ON todos(user_id, id);
 CREATE TABLE IF NOT EXISTS audit_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -158,6 +195,9 @@ class Database:
         ):
             if name not in cols:
                 conn.execute(ddl)
+        home_cols = {r[1] for r in conn.execute("PRAGMA table_info(home_widgets)")}
+        if "layout" not in home_cols:
+            conn.execute("ALTER TABLE home_widgets ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
 
     @contextmanager
     def connect(self):

@@ -10,6 +10,7 @@ from eden.llm.types import Completion, ProviderError, ToolCall
 from eden.memory import MemoryStore
 from eden.security import Vault
 from eden.services import Services
+from eden.todos import TodoStore
 from eden.tools import builtin, spotify
 from eden.tools.base import ToolRegistry
 from eden.users import UserStore
@@ -28,6 +29,7 @@ def services(settings):
     s = Services(settings=settings, db=db, users=UserStore(db, max_failed=3), memory=MemoryStore(db),
                  audit=AuditLog(db), vault=Vault(settings.master_key), http=EgressClient(settings.allowed_hosts))
     s.spotify = spotify.SpotifyService(s)
+    s.todos = TodoStore(db)
     return s
 
 

@@ -7,6 +7,8 @@
   let approvalTimer = null;
   const PROFILE_IMAGE_MAX = 2 * 1024 * 1024;
   const profileDraft = { banner: null, pfp: null };   // null = keep saved image, '' = remove, otherwise a data URL
+  const CROP_TARGETS = { banner: { w: 1600, h: 600 }, pfp: { w: 512, h: 512 } };
+  const cropEditor = { kind: '', name: '', img: null, zoom: 1, panX: 0, panY: 0, target: null, input: null, drag: null };
 
   const MAX_VOICE_LINES = 500;
   const VOICE_FILTERS = ['wake', 'speaker', 'session', 'transcript', 'tool', 'audio', 'notice', 'error'];
@@ -74,6 +76,12 @@
     show(true);
     $('owner-tab').hidden = me.user.role !== 'owner';
     $('anime-tab').hidden = !me.anime_enabled;
+    $('manga-tab').hidden = !me.manga_enabled;
+    const mangaSettings = document.querySelector('.set-row.manga-settings');
+    if (mangaSettings) mangaSettings.hidden = !homeAllowed('manga');
+    homeWidgets = homeWidgetsClean(Array.isArray(me.home_widgets) ? me.home_widgets : HOME_DEFAULT_WIDGETS);
+    homeLayout = homeLayoutClean(me.home_layout || {}, homeWidgets);
+    if (me.manga_enabled && ['owner', 'family'].includes(me.user.role)) mangaHomeNotice();
     $('wake-row').hidden = !me.wake_available;
     $('wake-note').hidden = !me.wake_available;
     if (!me.wake_available) $('wake-toggle').checked = false;
@@ -621,8 +629,31 @@
   $('profile-save').addEventListener('click', saveProfile);
   $('profile-banner-file').addEventListener('change', (e) => draftImage('banner', e.target));
   $('profile-pfp-file').addEventListener('change', (e) => draftImage('pfp', e.target));
-  $('profile-remove-banner').addEventListener('click', () => { profileDraft.banner = ''; $('profile-banner-file').value = ''; paintProfile(); });
-  $('profile-remove-pfp').addEventListener('click', () => { profileDraft.pfp = ''; $('profile-pfp-file').value = ''; paintProfile(); });
+  $('profile-remove-banner').addEventListener('click', () => { profileDraft.banner = ''; $('profile-banner-file').value = ''; $('profile-banner-name').textContent = ''; paintProfile(); });
+  $('profile-remove-pfp').addEventListener('click', () => { profileDraft.pfp = ''; $('profile-pfp-file').value = ''; $('profile-pfp-name').textContent = ''; paintProfile(); });
+
+  $('crop-canvas').addEventListener('pointerdown', cropDragStart);
+  $('crop-canvas').addEventListener('pointermove', cropDragMove);
+  $('crop-canvas').addEventListener('pointerup', cropDragEnd);
+  $('crop-canvas').addEventListener('pointercancel', cropDragEnd);
+  $('crop-zoom').addEventListener('input', (e) => {
+    if (!cropEditor.img) return;
+    cropEditor.zoom = Number(e.target.value) || 1;
+    clampCropPan(); drawCrop();
+  });
+  $('crop-apply').addEventListener('click', applyCrop);
+  $('crop-cancel').addEventListener('click', cancelCrop);
+  $('crop-close').addEventListener('click', cancelCrop);
+  $('crop-modal').addEventListener('click', (e) => { if (e.target === $('crop-modal')) cancelCrop(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('crop-modal').hidden) { e.preventDefault(); cancelCrop(); }
+  });
+
+  $('home-customize').addEventListener('click', () => homeCustomize($('home-customize-panel').hidden));
+  $('home-customize-close').addEventListener('click', () => homeCustomize(false));
+  $('home-manga-open').addEventListener('click', openMangaBookmarksFromHome);
+  $('home-status-refresh').addEventListener('click', paintStatusWidget);
+  $('home-todo-form').addEventListener('submit', addTodo);
 
   function speakerNote(m) {
     const t = { match: 'Voice verified.', mismatch: 'That voice did not match. Limited to time and weather.',
@@ -704,6 +735,10 @@
     expand: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
     leaf: 'M5 19c0-8 5-14 15-14 0 10-6 15-14 15M5 19c2-4 5-7 9-9',
     refresh: 'M20 11a8 8 0 0 0-14.500-3.500M4 4v4h4M4 13a8 8 0 0 0 14.500 3.500M20 20v-4h-4',
+    book: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5zM4 20.5A2.5 2.5 0 0 1 6.5 18H20',
+    check: 'M4 12.5l5 5L20 6.5',
+    circle: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z',
+    trash: 'M4 7h16M9 7V5h6v2M6 7l1 14h10l1-14M10 11v6M14 11v6',
   };
   const FILLED = new Set(['play', 'pause']);
   function icon(name) {
@@ -720,6 +755,7 @@
     if (btn.dataset.icon !== name) { btn.dataset.icon = name; const i = btn.querySelector('.ico') || btn; i.replaceChildren(icon(name)); }
     if (label) btn.setAttribute('aria-label', label);
   }
+  function ico(name) { return el('i', { className: 'ico' }, icon(name)); }
   const pref = {
     get(k) { try { return localStorage.getItem('eden.' + k); } catch (_) { return null; } },
     set(k, v) { try { localStorage.setItem('eden.' + k, v); } catch (_) { /* private mode */ } },
@@ -816,7 +852,10 @@
       if (t.dataset.tab === 'owner') loadOwner();
       if (t.dataset.tab === 'spotify') { refreshSpotify(); spOpen(); }
       if (t.dataset.tab === 'anime') loadAnime(); else closeAnimePlayer();
+      if (t.dataset.tab === 'manga') loadManga();
+      if (t.dataset.tab === 'settings') mangaLoadAccount();
       if (t.dataset.tab === 'voiceid') refreshVoiceId();
+      if (t.dataset.tab === 'home') paintHomeWidgets();
       if (t.dataset.tab === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
       $('app').querySelector('.stage').scrollTop = 0;
     };
@@ -906,7 +945,7 @@
     paintClock();
     setOrb(baselineOrb());
   }
-  function paintHome() { paintUser(); mirrorChat(); }
+  function paintHome() { paintUser(); mirrorChat(); paintHomeWidgets(); }
 
   // The profile builder reads its draft from the file inputs; nothing is uploaded until Save is pressed.
   function profileImage(kind) {
@@ -944,18 +983,119 @@
       r.readAsDataURL(file);
     });
   }
+  function cropScale() {
+    const t = cropEditor.target;
+    return Math.max(t.w / cropEditor.img.naturalWidth, t.h / cropEditor.img.naturalHeight) * cropEditor.zoom;
+  }
+  function cropLimits() {
+    const t = cropEditor.target, s = cropScale();
+    return { x: Math.max(0, (cropEditor.img.naturalWidth * s - t.w) / 2),
+             y: Math.max(0, (cropEditor.img.naturalHeight * s - t.h) / 2) };
+  }
+  function clampCropPan() {
+    const lim = cropLimits();
+    cropEditor.panX = Math.max(-lim.x, Math.min(lim.x, cropEditor.panX));
+    cropEditor.panY = Math.max(-lim.y, Math.min(lim.y, cropEditor.panY));
+  }
+  function drawCrop() {
+    if (!cropEditor.img || !cropEditor.target) return;
+    const t = cropEditor.target, s = cropScale();
+    const w = cropEditor.img.naturalWidth * s, h = cropEditor.img.naturalHeight * s;
+    const canvas = $('crop-canvas'), ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, t.w, t.h);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(cropEditor.img, (t.w - w) / 2 + cropEditor.panX, (t.h - h) / 2 + cropEditor.panY, w, h);
+  }
+  function openCrop(kind, url, name, input) {
+    const target = CROP_TARGETS[kind];
+    if (!target) return;
+    const img = new Image();
+    img.onload = () => {
+      cropEditor.kind = kind; cropEditor.name = name || 'Image'; cropEditor.img = img;
+      cropEditor.target = target; cropEditor.input = input; cropEditor.drag = null;
+      cropEditor.zoom = 1; cropEditor.panX = 0; cropEditor.panY = 0;
+      const canvas = $('crop-canvas');
+      canvas.width = target.w; canvas.height = target.h;
+      $('crop-stage').style.setProperty('--crop-aspect', target.w + ' / ' + target.h);
+      $('crop-title').textContent = kind === 'banner' ? 'Crop banner' : 'Crop profile picture';
+      $('crop-hint').textContent = kind === 'banner'
+        ? 'Drag to move the banner, then zoom. It saves at 1600 × 600.'
+        : 'Drag to move the picture, then zoom. It saves at 512 × 512.';
+      $('crop-zoom').value = '1';
+      $('crop-modal').hidden = false;
+      drawCrop();
+      $('crop-apply').focus();
+    };
+    img.onerror = () => { toast('That image could not be read.', 'bad'); if (input) input.value = ''; };
+    img.src = url;
+  }
+  function closeCrop() {
+    $('crop-modal').hidden = true;
+    cropEditor.kind = ''; cropEditor.name = ''; cropEditor.img = null; cropEditor.target = null;
+    cropEditor.input = null; cropEditor.drag = null;
+  }
+  function cancelCrop() {
+    const input = cropEditor.input, kind = cropEditor.kind;
+    closeCrop();
+    if (input) input.value = '';
+    const nameNode = kind && $('profile-' + kind + '-name');
+    if (nameNode) nameNode.textContent = '';
+  }
+  function applyCrop() {
+    if (!cropEditor.img) return;
+    const kind = cropEditor.kind, name = cropEditor.name, input = cropEditor.input;
+    const canvas = $('crop-canvas');
+    let url = kind === 'pfp' ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.9);
+    if (url.length > 2_700_000) url = canvas.toDataURL('image/jpeg', 0.82);
+    if (url.length > 2_700_000) { toast('That crop is too large. Try a simpler image.', 'bad'); return; }
+    profileDraft[kind] = url;
+    closeCrop();
+    if (input) input.value = '';
+    const nameNode = $('profile-' + kind + '-name');
+    if (nameNode) nameNode.textContent = name + ' (cropped)';
+    paintProfile();
+  }
+  function cropPoint(e) {
+    const r = $('crop-canvas').getBoundingClientRect(), t = cropEditor.target;
+    return { x: (e.clientX - r.left) * t.w / r.width, y: (e.clientY - r.top) * t.h / r.height };
+  }
+  function cropDragStart(e) {
+    if (!cropEditor.img) return;
+    const p = cropPoint(e);
+    cropEditor.drag = { id: e.pointerId, x: p.x, y: p.y };
+    try { $('crop-canvas').setPointerCapture(e.pointerId); } catch (_) { /* not supported */ }
+    e.preventDefault();
+  }
+  function cropDragMove(e) {
+    if (!cropEditor.drag || cropEditor.drag.id !== e.pointerId) return;
+    const p = cropPoint(e);
+    cropEditor.panX += p.x - cropEditor.drag.x;
+    cropEditor.panY += p.y - cropEditor.drag.y;
+    cropEditor.drag = { id: e.pointerId, x: p.x, y: p.y };
+    clampCropPan(); drawCrop();
+    e.preventDefault();
+  }
+  function cropDragEnd(e) {
+    if (cropEditor.drag && cropEditor.drag.id === e.pointerId) cropEditor.drag = null;
+    try { $('crop-canvas').releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+  }
   async function draftImage(kind, input) {
     const file = input.files && input.files[0];
-    profileDraft[kind] = null;
-    if (file) {
-      if (!['image/gif', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > PROFILE_IMAGE_MAX) {
-        toast('Choose a PNG, JPEG, GIF or WebP under 2 MB.', 'bad'); input.value = '';
-      } else {
-        try { profileDraft[kind] = await readImage(file); }
-        catch (err) { toast(err.message, 'bad'); }
-      }
+    if (!file) { paintProfile(); return; }
+    if (!['image/gif', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > PROFILE_IMAGE_MAX) {
+      toast('Choose a PNG, JPEG, GIF or WebP under 2 MB.', 'bad'); input.value = '';
+      return;
     }
-    paintProfile();
+    try {
+      const url = await readImage(file);
+      if (file.type === 'image/gif') {   // cropping would drop the animation, so keep the original GIF
+        profileDraft[kind] = url;
+        $('profile-' + kind + '-name').textContent = file.name;
+        paintProfile();
+        return;
+      }
+      openCrop(kind, url, file.name, input);
+    } catch (err) { toast(err.message, 'bad'); input.value = ''; }
   }
   async function saveProfile() {
     const body = { display_name: $('profile-display').value, preferred_name: $('profile-preferred').value };
@@ -966,6 +1106,7 @@
       me.user = d.user; me.profile = d.profile;
       profileDraft.banner = profileDraft.pfp = null;
       $('profile-banner-file').value = ''; $('profile-pfp-file').value = '';
+      $('profile-banner-name').textContent = ''; $('profile-pfp-name').textContent = '';
       paintUser(); paintClock(); paintProfile(true);
       toast('Profile saved.', 'ok');
     } catch (err) { toast(err.message, 'bad'); }
@@ -1016,6 +1157,294 @@
       box.append(d);
     });
     box.scrollTop = box.scrollHeight;
+  }
+
+  // ---------- home widgets: the cards under the greeting, saved per person
+  const HOME_CATALOG = [
+    { id: 'nowplaying', title: 'Now playing', icon: 'music', desc: 'Spotify controls for what is playing.' },
+    { id: 'chat', title: 'Recent chat', icon: 'chat', desc: 'The last few messages and a quick message box.' },
+    { id: 'approvals', title: 'Approvals', icon: 'shield', desc: 'Anything waiting for your yes or no.' },
+    { id: 'manga', title: 'Manga releases', icon: 'book', desc: 'The latest chapter for each bookmark.' },
+    { id: 'todo', title: 'To-do', icon: 'check', desc: 'A checklist saved to your account.' },
+    { id: 'system', title: 'System status', icon: 'server', desc: 'Eden, Spotify, voice and wake-word health.' },
+  ];
+  const HOME_IDS = HOME_CATALOG.map((c) => c.id);
+  const HOME_DEFAULT_WIDGETS = ['nowplaying', 'chat', 'approvals'];
+  const HOME_SIZES = ['normal', 'wide', 'tall'];
+  let homeWidgets = HOME_DEFAULT_WIDGETS.slice();
+  let homeLayout = {};
+  let homeTodos = [], homeStatusBusy = false, todoGen = 0;
+  let mangaPending = null;
+
+  function homeWidgetsClean(list) {
+    const out = [];
+    for (const w of Array.isArray(list) ? list : []) if (HOME_IDS.includes(w) && !out.includes(w)) out.push(w);
+    return out;
+  }
+
+  function homeAllowed(id) {
+    if (!me) return false;
+    if (id === 'manga') return !!me.manga_enabled && ['owner', 'family'].includes(me.user.role);
+    return HOME_IDS.includes(id);
+  }
+
+  function homeLayoutClean(layout, ids = homeWidgets) {
+    const out = {};
+    for (const id of ids) {
+      const size = layout && layout[id];
+      if (HOME_SIZES.includes(size)) out[id] = size;
+    }
+    return out;
+  }
+
+  function homeCustomize(open) {
+    const panel = $('home-customize-panel'); if (!panel) return;
+    panel.hidden = !open;
+    $('home-customize').setAttribute('aria-expanded', String(open));
+    if (open) { paintHomeCatalog(); paintHomeLayout(); }
+  }
+
+  function paintHomeCatalog() {
+    const box = $('home-catalog'); if (!box) return;
+    box.replaceChildren(...HOME_CATALOG.filter((c) => homeAllowed(c.id)).map((c) => {
+      const on = homeWidgets.includes(c.id);
+      const b = el('button', { type: 'button', className: 'home-cat' });
+      b.setAttribute('aria-pressed', String(on));
+      b.append(ico(c.icon), el('span', { className: 'hc-text' },
+        el('strong', { textContent: c.title }), el('span', { textContent: c.desc })),
+        el('span', { className: 'hc-add', textContent: on ? 'Remove' : 'Add' }));
+      b.addEventListener('click', () => homeSetWidget(c.id, !on));
+      return b;
+    }));
+  }
+
+  async function homeSaveWidgets() {
+    const d = await api('/home/widgets', { method: 'PUT', body: { widgets: homeWidgets, layout: homeLayout } });
+    homeWidgets = homeWidgetsClean(Array.isArray(d.widgets) ? d.widgets : homeWidgets);
+    homeLayout = homeLayoutClean(d.layout || {}, homeWidgets);
+    paintHomeWidgets();
+  }
+
+  async function homeSetWidget(id, on) {
+    if (!homeAllowed(id)) return;
+    const beforeWidgets = homeWidgets.slice(), beforeLayout = { ...homeLayout };
+    homeWidgets = on ? (homeWidgets.includes(id) ? homeWidgets.slice() : [...homeWidgets, id])
+      : homeWidgets.filter((w) => w !== id);
+    homeLayout = homeLayoutClean(homeLayout, homeWidgets);
+    paintHomeWidgets();
+    try {
+      await homeSaveWidgets();
+    } catch (err) {
+      homeWidgets = beforeWidgets; homeLayout = beforeLayout; paintHomeWidgets();
+      toast(err.message || 'Could not save widgets.', 'bad');
+    }
+  }
+
+  async function homeMoveWidget(id, delta) {
+    const at = homeWidgets.indexOf(id), to = at + delta;
+    if (at < 0 || to < 0 || to >= homeWidgets.length) return;
+    const beforeWidgets = homeWidgets.slice();
+    [homeWidgets[at], homeWidgets[to]] = [homeWidgets[to], homeWidgets[at]];
+    paintHomeWidgets();
+    try {
+      await homeSaveWidgets();
+    } catch (err) {
+      homeWidgets = beforeWidgets; paintHomeWidgets();
+      toast(err.message || 'Could not reorder widgets.', 'bad');
+    }
+  }
+
+  async function homeSetSize(id, size) {
+    if (!homeAllowed(id) || !HOME_SIZES.includes(size)) return;
+    const beforeLayout = { ...homeLayout };
+    homeLayout = { ...homeLayout, [id]: size };
+    paintHomeWidgets();
+    try {
+      await homeSaveWidgets();
+    } catch (err) {
+      homeLayout = beforeLayout; paintHomeWidgets();
+      toast(err.message || 'Could not resize that widget.', 'bad');
+    }
+  }
+
+  function paintHomeLayout() {
+    const box = $('home-layout'); if (!box) return;
+    const ids = homeWidgets.filter(homeAllowed);
+    if (!ids.length) {
+      box.replaceChildren(el('p', { className: 'empty', textContent: 'No widgets on Home yet.' }));
+      return;
+    }
+    box.replaceChildren(...ids.map((id, index) => {
+      const cat = HOME_CATALOG.find((c) => c.id === id) || { title: id, icon: 'plus' };
+      const up = el('button', { type: 'button', className: 'ghost sm home-layout-btn', textContent: '↑' });
+      up.setAttribute('aria-label', `Move ${cat.title} up`); up.disabled = index === 0;
+      up.addEventListener('click', () => homeMoveWidget(id, -1));
+      const down = el('button', { type: 'button', className: 'ghost sm home-layout-btn', textContent: '↓' });
+      down.setAttribute('aria-label', `Move ${cat.title} down`); down.disabled = index === ids.length - 1;
+      down.addEventListener('click', () => homeMoveWidget(id, 1));
+      const size = el('select', { className: 'home-size' });
+      size.setAttribute('aria-label', `Size for ${cat.title}`);
+      [['normal', 'Normal'], ['wide', 'Wide'], ['tall', 'Tall']].forEach(([value, label]) =>
+        size.append(el('option', { value, textContent: label })));
+      size.value = homeLayout[id] || 'normal';
+      size.addEventListener('change', () => homeSetSize(id, size.value));
+      return el('div', { className: 'home-layout-row' },
+        el('span', { className: 'home-layout-name' }, ico(cat.icon), el('strong', { textContent: cat.title })),
+        el('span', { className: 'home-layout-btns' }, up, down), size);
+    }));
+  }
+
+  function paintHomeWidgets() {
+    if (!me) return;
+    const visible = homeWidgets.filter(homeAllowed);
+    document.querySelectorAll('#home-widgets [data-widget]').forEach((node) => {
+      const id = node.dataset.widget, on = visible.includes(id);
+      node.hidden = !on;
+      node.style.order = on ? String(visible.indexOf(id)) : '';
+      node.dataset.size = on ? (homeLayout[id] || 'normal') : '';
+    });
+    paintHomeCatalog();
+    paintHomeLayout();
+    if (visible.includes('manga')) paintMangaWidget();
+    if (visible.includes('todo')) loadTodos();
+    if (visible.includes('system')) paintStatusWidget();
+  }
+
+  function mangaWidgetRow(b) {
+    const row = el('button', { type: 'button', className: 'home-manga-item' });
+    const cover = el('div', { className: 'hm-cover' });
+    if (typeof b.cover === 'string' && b.cover.startsWith('/api/manga/image?u=')) {
+      cover.append(el('img', { src: b.cover, alt: '', loading: 'lazy' }));
+    } else cover.append(ico('book'));
+    const text = el('div', { className: 'hm-text' },
+      el('strong', { textContent: String(b.title || b.slug || 'Manga').slice(0, 200) }));
+    const latest = b.latest_chapter || b.latest_title || '';
+    text.append(el('span', { className: b.new ? 'new' : '', textContent: latest
+      ? (b.new ? 'New: ' : 'Latest: ') + String(latest).slice(0, 120) : 'No chapters yet' }));
+    row.append(cover, text);
+    row.addEventListener('click', () => openMangaFromHome(b.slug));
+    return row;
+  }
+
+  function paintMangaWidget() {
+    const box = $('home-manga'); if (!box) return;
+    if (!homeAllowed('manga')) { box.replaceChildren(); return; }
+    if (!mangaBookmarks.length) {
+      box.replaceChildren(el('p', { className: 'empty', textContent: 'No bookmarks yet. Open Manga to add one or import from mgeko.' }));
+      return;
+    }
+    box.replaceChildren(...mangaBookmarks.slice(0, 6).map(mangaWidgetRow));
+  }
+
+  function openMangaFromHome(slug) {
+    if ($('manga-tab').hidden || !MANGA_SLUG.test(slug || '')) return;
+    mangaPending = { slug };
+    switchTab('manga', true);
+  }
+
+  function openMangaBookmarksFromHome() {
+    if ($('manga-tab').hidden) return;
+    mangaPending = { view: 'bookmarks' };
+    switchTab('manga', true);
+  }
+
+  async function loadTodos() {
+    if (!homeAllowed('todo')) return;
+    const gen = ++todoGen;
+    try {
+      const d = await api('/todos');
+      if (gen !== todoGen) return;
+      homeTodos = Array.isArray(d.todos) ? d.todos : [];
+      paintTodos();
+    } catch (err) {
+      if (gen === todoGen) $('home-todos').replaceChildren(el('p', { className: 'empty', textContent: err.message || 'Could not load reminders.' }));
+    }
+  }
+
+  function paintTodos() {
+    const box = $('home-todos'); if (!box) return;
+    const done = homeTodos.filter((t) => t.done).length;
+    $('home-todo-count').textContent = homeTodos.length ? `${done}/${homeTodos.length} done` : '';
+    if (!homeTodos.length) {
+      box.replaceChildren(el('p', { className: 'empty', textContent: 'Nothing yet. Add a reminder above.' }));
+      return;
+    }
+    box.replaceChildren(...homeTodos.map((t) => {
+      const row = el('div', { className: 'todo-row' + (t.done ? ' done' : '') });
+      const check = el('button', { type: 'button', className: 'icon-btn ghost sm' }, ico(t.done ? 'check' : 'circle'));
+      check.setAttribute('aria-label', t.done ? 'Mark not done' : 'Mark done');
+      check.addEventListener('click', () => toggleTodo(t));
+      const del = el('button', { type: 'button', className: 'icon-btn ghost sm' }, ico('trash'));
+      del.setAttribute('aria-label', 'Delete reminder');
+      del.addEventListener('click', () => removeTodo(t));
+      row.append(check, el('span', { className: 'todo-text', textContent: String(t.text || '').slice(0, 200) }), del);
+      return row;
+    }));
+  }
+
+  async function addTodo(e) {
+    e.preventDefault();
+    const input = $('home-todo-input');
+    const text = input.value.trim(); if (!text || !homeAllowed('todo')) return;
+    input.value = '';
+    const temp = { id: 0, text: text.slice(0, 200), done: 0 };
+    homeTodos = [temp, ...homeTodos]; paintTodos();
+    try {
+      const d = await api('/todos', { method: 'POST', body: { text } });
+      homeTodos = homeTodos.map((t) => t === temp ? d.todo : t);
+      paintTodos();
+    } catch (err) {
+      homeTodos = homeTodos.filter((t) => t !== temp); paintTodos();
+      input.value = text; toast(err.message || 'Could not add reminder.', 'bad');
+    }
+  }
+
+  async function toggleTodo(todo) {
+    const done = !todo.done;
+    todo.done = done ? 1 : 0; paintTodos();
+    try { await api('/todos/' + todo.id, { method: 'POST', body: { done } }); }
+    catch (err) {
+      todo.done = done ? 0 : 1; paintTodos();
+      toast(err.message || 'Could not update reminder.', 'bad');
+    }
+  }
+
+  async function removeTodo(todo) {
+    const before = homeTodos;
+    homeTodos = homeTodos.filter((t) => t !== todo); paintTodos();
+    try { await api('/todos/' + todo.id, { method: 'DELETE' }); }
+    catch (err) {
+      homeTodos = before; paintTodos();
+      toast(err.message || 'Could not delete reminder.', 'bad');
+    }
+  }
+
+  function statusPill(label, state, text) {
+    return el('div', { className: 'status-pill' + (state === true ? ' ok' : state === false ? ' bad' : '') },
+      el('i'), el('span', { textContent: label }),
+      el('span', { className: 'muted small', textContent: text }));
+  }
+
+  async function paintStatusWidget() {
+    const box = $('home-status'); if (!box || !me) return;
+    if (homeStatusBusy) return;
+    homeStatusBusy = true;
+    const sp = me.spotify || {};
+    const rows = () => [
+      statusPill('Spotify', sp.connected ? true : null, sp.connected ? 'Connected' : sp.configured ? 'Not connected' : 'Not set up'),
+      statusPill('Voice', me.voice ? true : null, me.voice ? 'Ready' : 'Off'),
+      statusPill('Wake word', me.wake_available ? true : null, me.wake_available ? 'Available' : 'Off'),
+      statusPill('Anime', me.anime_enabled ? true : null, me.anime_enabled ? 'On' : 'Off'),
+      statusPill('Manga', homeAllowed('manga') ? true : null, homeAllowed('manga') ? 'On' : 'Off'),
+    ];
+    box.replaceChildren(statusPill('Eden API', null, 'Checking...'), ...rows());
+    try {
+      const d = await api('/health');
+      const ok = !!d.ok;
+      box.replaceChildren(statusPill('Eden API', ok, ok ? 'Healthy' : 'No response'), ...rows());
+    } catch (_) {
+      box.replaceChildren(statusPill('Eden API', false, 'No response'), ...rows());
+    } finally { homeStatusBusy = false; }
   }
 
   // ---------- sending a message (chat tab, Home quick box, command search, suggestion chips)
@@ -1603,12 +2032,22 @@
 
   // ---------- command search (press / anywhere)
   const cmd = { items: [], i: 0 };
-  function commands() {
-    const list = [];
+  const TAB_HINTS = {
+    home: 'Overview', chat: 'Talk or type', memory: 'What Eden knows', approvals: 'Waiting requests',
+    voiceid: 'Your voice', voicelog: 'Recent activity', spotify: 'Music', anime: 'Watch episodes',
+    manga: 'Read & bookmarks', owner: 'System', settings: 'Preferences',
+  };
+  // Every visible sidebar tab is a launch target, so new panels appear here and in the dial automatically.
+  function tabActions() {
+    const out = [];
     document.querySelectorAll('#tabs button[data-tab]').forEach((b) => {
       if (b.hidden) return;
-      list.push({ t: b.querySelector('.lbl').textContent.trim(), h: 'Go to', ic: b.querySelector('.ico').dataset.icon, run: () => switchTab(b.dataset.tab, true) });
+      out.push({ t: b.querySelector('.lbl').textContent.trim(), h: TAB_HINTS[b.dataset.tab] || 'Go to', ic: b.querySelector('.ico').dataset.icon, run: () => switchTab(b.dataset.tab, true) });
     });
+    return out;
+  }
+  function commands() {
+    const list = tabActions();
     if (me && me.wake_available) list.push({ t: wake.enabled ? 'Turn off always listening' : 'Turn on always listening', h: 'Action', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); } });
     if (sp.allowed && sp.connected) {
       list.push({ t: sp.isPlaying ? 'Pause music' : 'Play music', h: 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle });
@@ -1662,15 +2101,10 @@
   // ---------- quick launch dial
   let dialOpener = null, dialIndex = 0, dialItems = [];
   function dialActions() {
-    const list = [
-      { t: 'Home', h: 'Overview', ic: 'home', run: () => switchTab('home', true) },
-      { t: 'Chat', h: 'Talk or type', ic: 'chat', run: () => switchTab('chat', true) },
-      { t: wake.enabled ? 'Always listening: on' : 'Always listening', h: wake.enabled ? 'Tap to turn off' : 'Wake word', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); }, off: !(me && me.wake_available) },
-      { t: sp.isPlaying ? 'Pause music' : 'Play music', h: sp.playing ? shortText(sp.playing.title, 24) : 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle, off: !(sp.allowed && sp.connected) },
-      { t: 'Approvals', h: $('badge').hidden ? 'Nothing waiting' : `${$('badge').textContent} waiting`, ic: 'shield', run: () => switchTab('approvals', true) },
-      { t: 'Memory', h: 'What Eden knows', ic: 'memory', run: () => switchTab('memory', true) },
-    ];
-    return list.filter((x) => !x.off);
+    const list = tabActions();
+    if (me && me.wake_available) list.push({ t: wake.enabled ? 'Always listening: on' : 'Always listening', h: wake.enabled ? 'Tap to turn off' : 'Wake word', ic: 'ear', run: () => { $('wake-toggle').checked = !wake.enabled; $('wake-toggle').dispatchEvent(new Event('change')); } });
+    if (sp.allowed && sp.connected) list.push({ t: sp.isPlaying ? 'Pause music' : 'Play music', h: sp.playing ? shortText(sp.playing.title, 24) : 'Spotify', ic: sp.isPlaying ? 'pause' : 'play', run: spToggle });
+    return list;
   }
   function openDial() {
     if ($('app').hidden) return;
@@ -2161,6 +2595,411 @@
     switchTab('anime');
     animeOpen({ session: m.session, title: String(m.title || '').slice(0, 200) }, false,
       { session: m.episode_session, number: Number(m.number) });
+  }
+
+  // ---------- manga tab: catalogue, chapters, and a simple vertical reader
+  let mangaReady = false, mangaBusy = false;
+  let mangaCurrent = null, mangaChapters = [], mangaChapter = null, mangaQuery = '';
+  let mangaView = 'recent', mangaBookmarks = [], mangaBookmarkSlugs = new Set(), mangaHistory = [], mangaSignedIn = false;
+  const MANGA_SLUG = /^[a-z0-9][a-z0-9-]{1,180}$/;
+  const MANGA_CH_SLUG = /^[a-z0-9][a-z0-9-]{1,220}$/;
+
+  function mangaFail(err) {
+    const text = err.status === 429 ? 'Too many requests. Wait a moment.' : (err.message || 'Could not load manga.');
+    $('manga-status').textContent = text;
+    const account = $('manga-account');
+    if (account && !account.hidden) $('manga-account-status').textContent = text;
+  }
+
+  function mangaCard(m, newCount = 0) {
+    const card = el('button', { type: 'button', className: 'manga-item' });
+    card.dataset.slug = m.slug || '';
+    const cover = el('div', { className: 'manga-item-cover' });
+    if (typeof m.cover === 'string' && m.cover.startsWith('/api/manga/image?u=')) {
+      cover.append(el('img', { src: m.cover, alt: '', loading: 'lazy' }));
+    }
+    if (newCount > 0) cover.append(el('span', { className: 'manga-item-new', textContent: '+' + newCount }));
+    const body = el('div', { className: 'manga-item-body' },
+      el('strong', { className: 'manga-item-title', textContent: String(m.title || m.slug || 'Manga').slice(0, 200) }));
+    if (newCount > 0) {
+      body.append(el('span', { className: 'manga-item-meta',
+        textContent: `${newCount} new chapter${newCount === 1 ? '' : 's'}` }));
+    }
+    card.append(cover, body);
+    card.addEventListener('click', () => mangaOpen(m.slug));
+    return card;
+  }
+
+  function mangaHistoryCard(h) {
+    const card = el('button', { type: 'button', className: 'manga-history-item' });
+    const cover = el('div', { className: 'manga-history-cover' });
+    if (typeof h.cover === 'string' && h.cover.startsWith('/api/manga/image?u=')) {
+      cover.append(el('img', { src: h.cover, alt: '', loading: 'lazy' }));
+    } else cover.append(ico('book'));
+    const text = el('div', { className: 'manga-history-text' },
+      el('strong', { textContent: String(h.title || h.slug || 'Manga').slice(0, 200) }),
+      el('span', { textContent: String(h.chapter_title || h.chapter || 'Continue reading').slice(0, 120) }));
+    card.append(cover, text);
+    card.addEventListener('click', () => mangaOpen(h.slug));
+    return card;
+  }
+
+  function mangaPaintRecentRead() {
+    const shelf = $('manga-recent-read'), row = $('manga-recent-read-row');
+    if (!shelf || !row) return;
+    const show = mangaView === 'recent' && !mangaQuery && $('manga-detail').hidden
+      && $('manga-reader').hidden && mangaHistory.length > 0;
+    shelf.hidden = !show;
+    if (!show) { row.replaceChildren(); return; }
+    row.replaceChildren(...mangaHistory.slice(0, 8).map(mangaHistoryCard));
+  }
+
+  function mangaPaintContinue() {
+    const btn = $('manga-continue-btn'); if (!btn) return;
+    const saved = mangaCurrent && mangaHistory.find((h) => h.slug === mangaCurrent.slug);
+    const chapter = saved && saved.chapter;
+    const available = !!(chapter && MANGA_CH_SLUG.test(chapter) && mangaChapters.some((c) => c.slug === chapter));
+    btn.hidden = !available;
+    if (available) { btn.textContent = 'Continue reading'; btn.dataset.chapter = chapter; }
+    else delete btn.dataset.chapter;
+  }
+
+  function mangaNoteRead(slug, chapter, chapterTitle, title, cover) {
+    const now = Date.now() / 1000;
+    const old = mangaHistory.find((h) => h.slug === slug);
+    if (old) {
+      old.chapter = chapter;
+      old.chapter_title = chapterTitle;
+      old.read_at = now;
+      if (title) old.title = title;
+      if (cover) old.cover = cover;
+    } else {
+      mangaHistory.unshift({ slug, title, cover, chapter, chapter_title: chapterTitle, read_at: now });
+    }
+    mangaHistory.sort((a, b) => (Number(b.read_at) || 0) - (Number(a.read_at) || 0));
+    mangaHistory = mangaHistory.slice(0, 12);
+
+    const bookmark = mangaBookmarks.find((b) => b.slug === slug);
+    if (bookmark) {
+      bookmark.seen_chapter = chapter;
+      const currentTitle = !!(mangaCurrent && mangaCurrent.slug === slug);
+      const latest = currentTitle ? mangaChapters.findIndex((c) => c.slug === bookmark.latest_chapter) : -1;
+      const at = currentTitle ? mangaChapters.findIndex((c) => c.slug === chapter) : -1;
+      bookmark.new = latest > at && at >= 0 ? latest - at : 0;
+    }
+    mangaPaintNewBadge(mangaBookmarks.reduce((n, b) => n + (Number(b.new) || 0), 0));
+    paintMangaWidget();
+    mangaPaintContinue();
+    mangaPaintRecentRead();
+  }
+
+  async function mangaLoadHistory() {
+    if (!homeAllowed('manga')) return;
+    try {
+      const d = await api('/manga/history');
+      mangaHistory = Array.isArray(d.history) ? d.history : [];
+    } catch (_) { mangaHistory = []; }
+    mangaPaintRecentRead();
+    mangaPaintContinue();
+  }
+
+  async function mangaLoadAccount() {
+    const row = document.querySelector('.set-row.manga-settings');
+    if (!homeAllowed('manga')) { if (row) row.hidden = true; return; }
+    if (row) row.hidden = false;
+    $('manga-account').hidden = false;
+    try {
+      const d = await api('/manga/account');
+      mangaSignedIn = !!d.signed_in;
+      mangaPaintAccount();
+    } catch (_) { mangaPaintAccount(); }
+  }
+
+  function mangaSyncBack() {
+    const show = !$('manga-reader').hidden || !$('manga-detail').hidden || !!mangaQuery;
+    $('manga-top-back').hidden = !show;
+  }
+
+  function mangaGoBack() {
+    if (!$('manga-reader').hidden) { $('manga-reader').hidden = true; mangaShowDetail(); return; }
+    if (!$('manga-detail').hidden) { mangaShowList(); return; }
+    if (mangaQuery) { mangaQuery = ''; $('manga-search').value = ''; mangaResults(''); }
+  }
+
+  function mangaPaintViewButtons() {
+    $('manga-view-recent').classList.toggle('is-on', mangaView === 'recent');
+    $('manga-view-recent').setAttribute('aria-selected', String(mangaView === 'recent'));
+    $('manga-view-bookmarks').classList.toggle('is-on', mangaView === 'bookmarks');
+    $('manga-view-bookmarks').setAttribute('aria-selected', String(mangaView === 'bookmarks'));
+    mangaPaintRecentRead();
+  }
+
+  function mangaPaintNewBadge(n) {
+    for (const id of ['manga-new-badge', 'manga-tab-badge']) {
+      const badge = $(id); if (!badge) continue;
+      badge.hidden = !n;
+      badge.textContent = n ? String(n) : '';
+    }
+  }
+
+  function mangaPaintBookmarkToggle() {
+    const slug = mangaCurrent && mangaCurrent.slug;
+    const on = !!(slug && mangaBookmarkSlugs.has(slug));
+    const btn = $('manga-bookmark-toggle');
+    btn.textContent = on ? '★ In bookmarks' : '☆ Add to bookmarks';
+    btn.dataset.on = on ? '1' : '';
+  }
+
+  function mangaPaintAccount() {
+    $('manga-login-form').hidden = mangaSignedIn;
+    $('manga-account-actions').hidden = !mangaSignedIn;
+    $('manga-account-status').textContent = mangaSignedIn
+      ? 'Signed in to mgeko. Import your saved bookmarks anytime.'
+      : 'Sign in with your mgeko account to import your saved bookmarks. Eden never shows your password.';
+  }
+
+  async function mangaLoadBookmarkSlugs() {
+    try {
+      const d = await api('/manga/bookmarks');
+      mangaBookmarks = Array.isArray(d.bookmarks) ? d.bookmarks : [];
+    } catch (_) { mangaBookmarks = []; }
+    mangaBookmarkSlugs = new Set(mangaBookmarks.map((b) => b.slug));
+  }
+
+  async function mangaLoadBookmarks(refresh) {
+    if (mangaBusy) return;
+    mangaBusy = true;
+    $('manga-status').textContent = 'Checking your bookmarks?';
+    try {
+      const d = await api('/manga/releases' + (refresh ? '?refresh=1' : ''));
+      mangaBookmarks = Array.isArray(d.bookmarks) ? d.bookmarks : [];
+      mangaBookmarkSlugs = new Set(mangaBookmarks.map((b) => b.slug));
+      mangaSignedIn = !!d.signed_in;
+      $('manga-results').replaceChildren(...mangaBookmarks.map((b) => mangaCard(b, b.new || 0)));
+      $('manga-list-head').querySelector('h3').textContent = 'Bookmarks';
+      $('manga-list-head').querySelector('.manga-kicker').textContent = 'Following';
+      mangaPaintNewBadge(d.total_new || 0);
+      mangaPaintAccount();
+      mangaShowList();
+      paintMangaWidget();
+      $('manga-status').textContent = mangaBookmarks.length
+        ? '' : 'No bookmarks yet. Sign in to import from mgeko, or add one from a title page.';
+    } catch (err) { mangaFail(err); }
+    finally { mangaBusy = false; }
+  }
+
+  function mangaSetView(view) {
+    mangaView = view;
+    mangaPaintViewButtons();
+    if (view === 'bookmarks') { mangaShowList(); mangaLoadBookmarks(false); }
+    else mangaResults('');
+  }
+
+  async function mangaToggleBookmark() {
+    if (!mangaCurrent) return;
+    const on = $('manga-bookmark-toggle').dataset.on === '1';
+    const cover = typeof mangaCurrent.cover === 'string' && mangaCurrent.cover.startsWith('/api/manga/image?u=')
+      ? mangaCurrent.cover : '';
+    $('manga-status').textContent = on ? 'Removing bookmark?' : 'Adding bookmark?';
+    try {
+      await api('/manga/bookmark', {
+        method: 'POST',
+        body: { slug: mangaCurrent.slug, title: mangaCurrent.title || '', cover, remove: on },
+      });
+      await mangaLoadBookmarkSlugs();
+      mangaPaintBookmarkToggle();
+      if (mangaView === 'bookmarks') mangaLoadBookmarks(true);
+      else $('manga-status').textContent = on ? 'Removed from bookmarks.' : 'Added to bookmarks.';
+    } catch (err) { mangaFail(err); }
+  }
+
+  async function mangaHomeNotice() {
+    try {
+      const d = await api('/manga/releases');
+      mangaBookmarks = Array.isArray(d.bookmarks) ? d.bookmarks : [];
+      mangaBookmarkSlugs = new Set(mangaBookmarks.map((b) => b.slug));
+      mangaSignedIn = !!d.signed_in;
+      mangaPaintNewBadge(d.total_new || 0);
+      mangaPaintAccount();
+      paintMangaWidget();
+      if (d.updated) toast(d.updated + (d.updated === 1 ? ' manga has' : ' manga have') + ' new chapters on the Manga tab.', 'info');
+    } catch (_) { /* guests or manga turned off */ }
+  }
+
+  function mangaShowList() {
+    $('manga-detail').hidden = true;
+    $('manga-reader').hidden = true;
+    $('manga-results').hidden = false;
+    $('manga-list-head').hidden = !$('manga-results').children.length;
+    mangaSyncBack();
+    mangaPaintRecentRead();
+  }
+
+  function mangaShowDetail() {
+    $('manga-results').hidden = true;
+    $('manga-list-head').hidden = true;
+    $('manga-reader').hidden = true;
+    $('manga-detail').hidden = false;
+    mangaSyncBack();
+    mangaPaintRecentRead();
+  }
+
+  async function mangaResults(query) {
+    if (mangaBusy) return;
+    mangaBusy = true;
+    mangaView = 'recent';
+    mangaQuery = (query || '').trim();
+    mangaPaintViewButtons();
+    $('manga-status').textContent = query ? 'Searching?' : 'Loading manga?';
+    try {
+      const path = query ? '/manga/search?q=' + encodeURIComponent(query) : '/manga/recent';
+      const d = await api(path);
+      const rows = Array.isArray(d.results) ? d.results : [];
+      $('manga-results').replaceChildren(...rows.map(mangaCard));
+      $('manga-list-head').querySelector('h3').textContent = query ? 'Search results' : 'Recently Updated';
+      $('manga-list-head').querySelector('.manga-kicker').textContent = query ? 'Search' : 'Catalogue';
+      mangaShowList();
+      $('manga-status').textContent = rows.length ? '' : 'Nothing found.';
+    } catch (err) { mangaFail(err); }
+    finally { mangaBusy = false; }
+  }
+
+  async function mangaOpen(slug) {
+    if (!MANGA_SLUG.test(slug || '')) return;
+    $('manga-status').textContent = 'Loading title?';
+    try {
+      const [detail, ch] = await Promise.all([
+        api('/manga/details?slug=' + encodeURIComponent(slug)),
+        api('/manga/chapters?slug=' + encodeURIComponent(slug)),
+      ]);
+      mangaCurrent = detail;
+      mangaChapters = Array.isArray(ch.chapters) ? ch.chapters : [];
+      $('manga-title').textContent = String(detail.title || slug).slice(0, 200);
+      $('manga-synopsis').textContent = String(detail.description || '').slice(0, 1200);
+      $('manga-genres').replaceChildren(...(Array.isArray(detail.genres) ? detail.genres : []).slice(0, 12).map(
+        (g) => el('span', { className: 'chip', textContent: String(g).slice(0, 40) })));
+      const cover = $('manga-cover');
+      const coverArt = $('manga-cover-art');
+      if (typeof detail.cover === 'string' && detail.cover.startsWith('/api/manga/image?u=')) {
+        cover.src = detail.cover; cover.hidden = false;
+        coverArt.src = detail.cover; coverArt.hidden = false;
+      } else {
+        cover.removeAttribute('src'); cover.hidden = true;
+        coverArt.removeAttribute('src'); coverArt.hidden = true;
+      }
+      $('manga-chapters').replaceChildren(...mangaChapters.map((c) => {
+        const b = el('button', { type: 'button', className: 'anime-ep manga-chapter' });
+        b.dataset.slug = c.slug;
+        if (c.number != null && c.number !== '') {
+          b.append(el('span', { className: 'manga-chapter-num', textContent: 'Ch. ' + c.number }));
+        }
+        b.append(el('span', { className: 'anime-ep-title', textContent: String(c.title || c.slug).slice(0, 120) }));
+        b.addEventListener('click', () => mangaRead(c.slug));
+        return b;
+      }));
+      mangaPaintBookmarkToggle();
+      mangaPaintContinue();
+      mangaPaintRecentRead();
+      mangaShowDetail();
+      $('manga-status').textContent = mangaChapters.length ? '' : 'No chapters found.';
+    } catch (err) { mangaFail(err); }
+  }
+
+  async function mangaRead(chapterSlug) {
+    if (!MANGA_CH_SLUG.test(chapterSlug || '')) return;
+    $('manga-status').textContent = 'Loading chapter?';
+    try {
+      const d = await api('/manga/pages?chapter=' + encodeURIComponent(chapterSlug));
+      mangaChapter = chapterSlug;
+      $('manga-reader-title').textContent = String(d.title || chapterSlug).slice(0, 200);
+      $('manga-pages').replaceChildren(...(Array.isArray(d.pages) ? d.pages : []).map((src, i) => {
+        if (typeof src !== 'string' || !src.startsWith('/api/manga/image?u=')) return null;
+        return el('img', { src, alt: 'Page ' + (i + 1), loading: 'lazy', className: 'manga-page' });
+      }).filter(Boolean));
+      [...$('manga-chapters').children].forEach((b) => b.classList.toggle('active', b.dataset.slug === chapterSlug));
+      const idx = mangaChapters.findIndex((c) => c.slug === chapterSlug);
+      $('manga-prev-chapter').disabled = idx <= 0;
+      $('manga-next-chapter').disabled = idx < 0 || idx >= mangaChapters.length - 1;
+      $('manga-prev-chapter').onclick = () => { if (idx > 0) mangaRead(mangaChapters[idx - 1].slug); };
+      $('manga-next-chapter').onclick = () => { if (idx >= 0 && idx < mangaChapters.length - 1) mangaRead(mangaChapters[idx + 1].slug); };
+      $('manga-detail').hidden = true;
+      $('manga-results').hidden = true;
+      $('manga-list-head').hidden = true;
+      $('manga-reader').hidden = false;
+      mangaSyncBack();
+      mangaPaintRecentRead();
+      if (mangaCurrent) {
+        const current = mangaCurrent;
+        const meta = mangaChapters.find((c) => c.slug === chapterSlug) || {};
+        const cover = typeof current.cover === 'string'
+          && current.cover.startsWith('/api/manga/image?u=') ? current.cover : '';
+        const title = String(current.title || current.slug || '').slice(0, 200);
+        const chapterTitle = String(meta.title || '').slice(0, 240);
+        api('/manga/seen', { method: 'POST', body: {
+          slug: current.slug, chapter: chapterSlug, title, cover, chapter_title: chapterTitle,
+        } }).then(() => mangaNoteRead(current.slug, chapterSlug, chapterTitle, title, cover))
+          .catch(() => { /* best effort */ });
+      }
+      $('manga-status').textContent = '';
+      $('manga-reader').scrollIntoView({ block: 'nearest' });
+    } catch (err) { mangaFail(err); }
+  }
+
+  function loadManga() {
+    const pending = mangaPending; mangaPending = null;
+    if (mangaReady) {
+      if (pending && pending.slug) mangaOpen(pending.slug);
+      else if (pending && pending.view) mangaSetView(pending.view);
+      return;
+    }
+    mangaReady = true;
+    $('manga-form').addEventListener('submit', (e) => { e.preventDefault(); mangaResults($('manga-search').value.trim()); });
+    $('manga-view-recent').addEventListener('click', () => mangaSetView('recent'));
+    $('manga-view-bookmarks').addEventListener('click', () => mangaSetView('bookmarks'));
+    $('manga-top-back').addEventListener('click', mangaGoBack);
+    $('manga-back').addEventListener('click', mangaShowList);
+    $('manga-reader-back').addEventListener('click', () => { $('manga-reader').hidden = true; mangaShowDetail(); });
+    $('manga-bookmark-toggle').addEventListener('click', mangaToggleBookmark);
+    $('manga-continue-btn').addEventListener('click', () => {
+      const chapter = $('manga-continue-btn').dataset.chapter;
+      if (chapter) mangaRead(chapter);
+    });
+    $('manga-login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = $('manga-login-user').value.trim();
+      const password = $('manga-login-pass').value;
+      $('manga-login-pass').value = '';   // never keep the password in the page
+      if (!username || !password) return;
+      $('manga-account-status').textContent = 'Signing in?';
+      try {
+        await api('/manga/account/login', { method: 'POST', body: { username, password } });
+        mangaSignedIn = true; mangaPaintAccount();
+        $('manga-account-status').textContent = 'Signed in. Tap Import bookmarks.';
+      } catch (err) { mangaFail(err); }
+    });
+    $('manga-import-btn').addEventListener('click', async () => {
+      $('manga-account-status').textContent = 'Importing bookmarks?';
+      try {
+        const d = await api('/manga/import', { method: 'POST' });
+        const added = Array.isArray(d.added) ? d.added.length : 0;
+        const skipped = Array.isArray(d.skipped) ? d.skipped.length : 0;
+        await mangaLoadBookmarkSlugs();
+        await mangaLoadBookmarks(true);
+        $('manga-account-status').textContent = added
+          ? added + ' imported' + (skipped ? ', ' + skipped + ' already saved.' : '.') : 'No new bookmarks to import.';
+      } catch (err) { mangaFail(err); }
+    });
+    $('manga-signout-btn').addEventListener('click', async () => {
+      try { await api('/manga/account/logout', { method: 'POST' }); } catch (_) { /* ignore */ }
+      mangaSignedIn = false; mangaPaintAccount();
+      $('manga-account-status').textContent = 'Signed out of mgeko.';
+    });
+    mangaPaintViewButtons();
+    mangaPaintAccount();
+    mangaLoadBookmarkSlugs();
+    mangaLoadHistory();
+    if (pending && pending.view === 'bookmarks') mangaSetView('bookmarks');
+    else mangaResults('').then(() => { if (pending && pending.slug) mangaOpen(pending.slug); });
   }
 
   function loadAnime() {

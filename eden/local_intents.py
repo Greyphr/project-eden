@@ -14,7 +14,14 @@ RULES: list[tuple[re.Pattern, str, callable]] = [
     (re.compile(r"^\s*(?:next|skip)(?:\s+(?:song|track|one))?" + _END, re.I), "spotify_next", lambda m: {}),
     (re.compile(r"^\s*(?:previous|go back)(?:\s+(?:song|track|one))?" + _END, re.I), "spotify_previous", lambda m: {}),
     (re.compile(r"^\s*play\s+(?P<q>.+?)(\s+on spotify)?\s*$", re.I), "spotify_play", lambda m: {"query": m.group("q")[:120]}),
-    (re.compile(r"^\s*remember( that)?\s+(?P<t>.+)$", re.I), "remember_fact", lambda m: {"text": m.group("t")[:500]}),
+    (re.compile(r"^\s*(?:please\s+)?remind\s+me\s+(?:to|that)\s+(?P<t>.+)$", re.I), "add_reminder",
+     lambda m: {"text": m.group("t")[:200]}),
+    (re.compile(r"^\s*(?:please\s+)?(?:remember|don'?t\s+forget)\s+to\s+(?P<t>.+)$", re.I), "add_reminder",
+     lambda m: {"text": m.group("t")[:200]}),
+    (re.compile(r"^\s*(?:please\s+)?(?:set|add|make)\s+(?:a\s+)?reminder\s+(?:to\s+|that\s+)?(?P<t>.+)$", re.I),
+     "add_reminder", lambda m: {"text": m.group("t")[:200]}),
+    (re.compile(r"^\s*remember( that)?\s+(?!to\b)(?P<t>.+)$", re.I), "remember_fact",
+     lambda m: {"text": m.group("t")[:500]}),
 ]
 
 
@@ -39,4 +46,16 @@ def format_result(tool: str, data: dict | None, message: str, status: str) -> st
         return f"Playing {data['playing']}" + (f" by {data['by']}." if data.get("by") else ".")
     if tool == "remember_fact":
         return "Okay, I will remember that."
+    if tool == "add_reminder":
+        reminder = data.get("reminder") or {}
+        if data.get("created") is False:
+            return f"\"{reminder.get('text', 'That reminder')}\" is already on your list."
+        return f"Okay, I added \"{reminder.get('text', 'that')}\" to your reminders."
+    if tool == "list_reminders":
+        items = data.get("reminders") or []
+        if not items:
+            return "You have no open reminders."
+        return "Your reminders: " + "; ".join(f"{t['id']}. {t['text']}" for t in items[:10]) + "."
+    if tool == "complete_reminder":
+        return "Okay, I marked that reminder as done."
     return data.get("ok") or "Done."

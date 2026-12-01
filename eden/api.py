@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .agent import ChatAgent
 from . import anime as anime_lib
 from . import anime_picks
+from . import manga as manga_lib
 from .anime_watch import AnimeWatch, PanelBus, ws_sender
+from .manga_watch import MangaWatch
+from .mgeko_account import MgekoAccount, MgekoAuthError
+from .home_widgets import HomeWidgets
+from .todos import TodoStore
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
@@ -37,7 +42,7 @@ from .profile import clean_name, parse_image
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
-from .tools import anime as anime_tools, builtin, diagnostics, spotify, web as webtools
+from .tools import anime as anime_tools, builtin, diagnostics, manga as manga_tools, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
@@ -112,6 +117,39 @@ class AnimeWatchedBody(Strict):
     number: int = Field(default=0, ge=0, le=9999)
 
 
+class MangaBookmarkBody(Strict):
+    slug: str = Field(min_length=1, max_length=200)
+    title: str = Field(default="", max_length=200)
+    cover: str = Field(default="", max_length=2000)
+    remove: bool = False
+
+
+class MangaSeenBody(Strict):
+    slug: str = Field(min_length=1, max_length=200)
+    chapter: str = Field(default="", max_length=240)
+    title: str = Field(default="", max_length=200)
+    cover: str = Field(default="", max_length=2000)
+    chapter_title: str = Field(default="", max_length=240)
+
+
+class MangaLoginBody(Strict):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class HomeWidgetsBody(Strict):
+    widgets: list[Annotated[str, Field(max_length=32)]] = Field(default_factory=list, max_length=12)
+    layout: dict[str, str] | None = Field(default=None, max_length=12)
+
+
+class TodoBody(Strict):
+    text: str = Field(min_length=1, max_length=200)
+
+
+class TodoDoneBody(Strict):
+    done: bool = True
+
+
 class ProfileBody(Strict):
     """Partial update. Omitted fields stay as they are; an empty string clears an image."""
     display_name: str | None = Field(default=None, max_length=200)
@@ -141,7 +179,12 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.web = webtools.WebService(services)
     videos = YouTubeVideos(settings.youtube_api_key, http)
     anime = anime_lib.AnimeLibrary(settings.anime_base, http, enabled=settings.anime_enabled, bridge_url=settings.anime_bridge_url)
-    services.anime, services.anime_watch, services.panel = anime, AnimeWatch(db), PanelBus()
+    manga = manga_lib.MangaLibrary(settings.manga_base, http, enabled=settings.manga_enabled)
+    services.anime, services.anime_watch, services.panel, services.manga = anime, AnimeWatch(db), PanelBus(), manga
+    services.manga_watch = MangaWatch(db)
+    services.mgeko = MgekoAccount(settings.manga_base, http, db, services.vault, enabled=settings.manga_enabled)
+    services.home_widgets = HomeWidgets(db)
+    services.todos = TodoStore(db)
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
     services.devices = DeviceStore(db)
@@ -152,6 +195,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     webtools.register(registry)
     diagnostics.register(registry)
     anime_tools.register(registry)
+    manga_tools.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -160,6 +204,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             by_name["gemini-backup"] = GeminiProvider(settings, http, settings.gemini_fallback_model, "gemini-backup")
         providers = [by_name[n] for n in settings.provider_order if n in by_name]
     router = LLMRouter(providers, rate_limits=settings.llm_rate_limits())
+    services.router = router
     learner = Learner(services, router, enabled=settings.auto_learn, summary_every=settings.summary_every)
     agent = ChatAgent(services, registry, gateway, router, learner=learner)
     limiter: RateLimiter = services.limiter
@@ -287,8 +332,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                             "needs_reconnect": sp.needs_reconnect(user.id)},
                 "web": services.web.usage(),
                  "voice": bool(settings.gemini_api_key),
-                 "wake_available": settings.wake_available,
-                 "anime_enabled": anime.enabled}
+                "wake_available": settings.wake_available,
+                "anime_enabled": anime.enabled,
+                "manga_enabled": manga.enabled,
+                "home_widgets": services.home_widgets.get(user.id),
+                "home_layout": services.home_widgets.get_layout(user.id)}
 
     @app.post("/api/profile")
     async def update_profile(body: ProfileBody, user: Mutating):
@@ -679,6 +727,261 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         return Response(body, media_type=ctype, headers={
             "Cache-Control": "private, max-age=86400" if hq else "private, max-age=3600",
             "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    # ------------------------------------------------------------ manga (the separate Manga tab)
+    def manga_household(user: User) -> None:
+        if user.role not in {"owner", "family"}:
+            raise HTTPException(403, "Not allowed.")
+        if not manga.enabled:
+            raise HTTPException(404, "Manga is off.")
+
+    def manga_limit(user: User, key: str, per_min: int = 20) -> None:
+        if not limiter.allow(f"manga-{key}:{user.id}", per_min, 60):
+            raise HTTPException(429, "Slow down a little.")
+
+    @app.get("/api/manga/search")
+    async def manga_search(user: Authed, q: str = "", page: int = Query(1, ge=1, le=10)):
+        manga_household(user)
+        query = q.strip()[:120]
+        if not query:
+            return {"results": []}
+        manga_limit(user, "search")
+        try:
+            return {"results": await manga.search(query, page)}
+        except manga_lib.MangaError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/manga/recent")
+    async def manga_recent(user: Authed, page: int = Query(1, ge=1, le=10)):
+        manga_household(user)
+        manga_limit(user, "recent")
+        try:
+            return {"results": await manga.recent(page)}
+        except manga_lib.MangaError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/manga/details")
+    async def manga_details(user: Authed, slug: str = ""):
+        manga_household(user)
+        ident = slug.strip().lower()
+        if not manga_lib.SLUG.fullmatch(ident):
+            raise HTTPException(400, "That manga link is not valid.")
+        manga_limit(user, "details")
+        try:
+            return await manga.details(ident)
+        except manga_lib.MangaError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/manga/chapters")
+    async def manga_chapters(user: Authed, slug: str = ""):
+        manga_household(user)
+        ident = slug.strip().lower()
+        if not manga_lib.SLUG.fullmatch(ident):
+            raise HTTPException(400, "That manga link is not valid.")
+        manga_limit(user, "chapters")
+        try:
+            return {"chapters": await manga.chapters(ident)}
+        except manga_lib.MangaError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/manga/pages")
+    async def manga_pages(user: Authed, chapter: str = ""):
+        manga_household(user)
+        ident = chapter.strip().lower()
+        if not manga_lib.CHAPTER_SLUG.fullmatch(ident):
+            raise HTTPException(400, "That chapter link is not valid.")
+        manga_limit(user, "pages")
+        try:
+            return await manga.pages(ident)
+        except manga_lib.MangaError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/manga/image")
+    async def manga_image(user: Authed, u: str = ""):
+        """Covers/pages are fetched by Eden, so the browser never contacts the manga site/CDN."""
+        manga_household(user)
+        manga_limit(user, "image", 120)
+        try:
+            body, ctype = await manga.image(u)
+        except manga_lib.MangaError as e:
+            raise HTTPException(404, str(e)) from None
+        return Response(body, media_type=ctype, headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    manga_release_ttl = 900   # check the same bookmarks at most every 15 minutes unless asked to refresh
+
+    @app.get("/api/manga/bookmarks")
+    async def manga_bookmarks(user: Authed):
+        manga_household(user)
+        return {"bookmarks": services.manga_watch.list(user.id, 40)}
+
+    @app.post("/api/manga/bookmark")
+    async def manga_bookmark(body: MangaBookmarkBody, user: Mutating):
+        manga_household(user)
+        manga_limit(user, "bookmark", 30)
+        slug = body.slug.strip().lower()
+        if not manga_lib.SLUG.fullmatch(slug):
+            raise HTTPException(400, "That manga link is not valid.")
+        watch, title = services.manga_watch, manga_lib._text(body.title, 200) or slug
+        if body.remove:
+            return {"removed": watch.remove(user.id, slug), "title": title}
+        if watch.get(user.id, slug):
+            watch.add(user.id, slug, title, body.cover)
+            return {"bookmarked": True, "title": title}
+        latest_chapter = latest_title = ""
+        try:
+            chapters = await manga.chapters(slug)
+            if chapters:
+                latest_chapter, latest_title = chapters[-1]["slug"], chapters[-1]["title"]
+        except manga_lib.MangaError:
+            pass
+        watch.add(user.id, slug, title, body.cover, latest_chapter, latest_title)
+        return {"bookmarked": True, "title": title}
+
+    @app.post("/api/manga/seen")
+    async def manga_seen(body: MangaSeenBody, user: Mutating):
+        manga_household(user)
+        manga_limit(user, "seen", 60)
+        slug = body.slug.strip().lower()
+        chapter = body.chapter.strip().lower()
+        if not manga_lib.SLUG.fullmatch(slug):
+            raise HTTPException(400, "That manga link is not valid.")
+        if chapter and not manga_lib.CHAPTER_SLUG.fullmatch(chapter):
+            raise HTTPException(400, "That chapter link is not valid.")
+        services.manga_watch.mark_seen(user.id, slug, chapter)
+        title = manga_lib._text(body.title, 200) or slug
+        services.manga_watch.record_read(user.id, slug, title, chapter, body.cover.strip(),
+                                        manga_lib._text(body.chapter_title, 240) or "")
+        return {"ok": True}
+
+    @app.get("/api/manga/history")
+    async def manga_history(user: Authed):
+        manga_household(user)
+        return {"history": services.manga_watch.recent_reads(user.id, 12)}
+
+    @app.get("/api/manga/releases")
+    async def manga_releases(user: Authed, refresh: bool = False):
+        manga_household(user)
+        manga_limit(user, "releases", 30)
+        watch = services.manga_watch
+        rows = watch.list(user.id, 40)
+        gate, now = asyncio.Semaphore(4), time.time()
+
+        async def one(row: dict) -> dict:
+            fresh_count = 1 if row["latest_chapter"] and row["latest_chapter"] != row["seen_chapter"] else 0
+            if not refresh and row["checked_at"] and now - row["checked_at"] < manga_release_ttl:
+                return {**row, "new": fresh_count, "new_chapters": []}
+            async with gate:
+                try:
+                    chapters = await manga.chapters(row["slug"])
+                except manga_lib.MangaError as e:
+                    return {**row, "error": str(e), "new": 0, "new_chapters": []}
+            if not chapters:
+                return {**row, "new": 0, "new_chapters": []}
+            newest, seen = chapters[-1], row["seen_chapter"]
+            if not seen:
+                watch.record_check(user.id, row["slug"], newest["slug"], newest["title"], baseline=True)
+                return {**row, "latest_chapter": newest["slug"], "latest_title": newest["title"],
+                        "new": 0, "new_chapters": []}
+            idx = next((i for i, c in enumerate(chapters) if c["slug"] == seen), None)
+            fresh = chapters[idx + 1:] if idx is not None else (
+                [newest] if newest["slug"] != seen else [])
+            watch.record_check(user.id, row["slug"], newest["slug"], newest["title"])
+            return {**row, "latest_chapter": newest["slug"], "latest_title": newest["title"],
+                    "new": len(fresh),
+                    "new_chapters": [{"slug": c["slug"], "title": c["title"]} for c in fresh[-3:]]}
+
+        bookmarks = list(await asyncio.gather(*(one(r) for r in rows)))
+        return {"bookmarks": bookmarks, "updated": sum(1 for b in bookmarks if b.get("new")),
+                "total_new": sum(b.get("new", 0) for b in bookmarks),
+                "signed_in": services.mgeko.signed_in(user.id)}
+
+    @app.get("/api/manga/account")
+    async def manga_account(user: Authed):
+        manga_household(user)
+        return {"signed_in": services.mgeko.signed_in(user.id)}
+
+    @app.post("/api/manga/account/login")
+    async def manga_account_login(body: MangaLoginBody, user: Mutating):
+        manga_household(user)
+        manga_limit(user, "login", 6)
+        try:
+            await services.mgeko.login(user.id, body.username, body.password)
+        except MgekoAuthError as e:
+            raise HTTPException(401, str(e)) from None
+        return {"signed_in": True}
+
+    @app.post("/api/manga/account/logout")
+    async def manga_account_logout(user: Mutating):
+        manga_household(user)
+        services.mgeko.clear(user.id)
+        return {"signed_in": False}
+
+    @app.post("/api/manga/import")
+    async def manga_import(user: Mutating):
+        manga_household(user)
+        manga_limit(user, "import", 6)
+        try:
+            cards = await services.mgeko.import_bookmarks(user.id)
+        except MgekoAuthError as e:
+            raise HTTPException(400, str(e)) from None
+        watch = services.manga_watch
+        added, skipped = [], []
+        for card in cards:
+            slug = card.get("slug")
+            if not slug:
+                continue
+            if watch.get(user.id, slug):
+                skipped.append(slug)
+                continue
+            watch.add(user.id, slug, card.get("title") or slug, card.get("cover") or "")
+            added.append({"slug": slug, "title": card.get("title") or slug})
+        return {"added": added, "skipped": skipped, "signed_in": True}
+
+    # ------------------------------------------------------------ home widgets + to-do list
+    @app.get("/api/home/widgets")
+    async def get_home_widgets(user: Authed):
+        return {"widgets": services.home_widgets.get(user.id),
+                "layout": services.home_widgets.get_layout(user.id)}
+
+    @app.put("/api/home/widgets")
+    async def save_home_widgets(body: HomeWidgetsBody, user: Mutating):
+        if not limiter.allow(f"home-widgets:{user.id}", 30, 60):
+            raise HTTPException(429, "Slow down a little.")
+        widgets = services.home_widgets.set(user.id, body.widgets, body.layout)
+        layout = services.home_widgets.get_layout(user.id)
+        services.audit.append(f"user:{user.name}", "home.widgets", {"widgets": widgets, "layout": layout})
+        return {"widgets": widgets, "layout": layout}
+
+    @app.get("/api/todos")
+    async def list_todos(user: Authed):
+        return {"todos": services.todos.list(user.id)}
+
+    @app.post("/api/todos")
+    async def add_todo(body: TodoBody, user: Mutating):
+        if not limiter.allow(f"todos-write:{user.id}", 60, 60):
+            raise HTTPException(429, "Slow down a little.")
+        text = " ".join(body.text.split())
+        if not text:
+            raise HTTPException(422, "Enter a reminder.")
+        return {"todo": services.todos.add(user.id, text[:200])}
+
+    @app.post("/api/todos/{todo_id}")
+    async def set_todo(todo_id: int, body: TodoDoneBody, user: Mutating):
+        if not limiter.allow(f"todos-write:{user.id}", 60, 60):
+            raise HTTPException(429, "Slow down a little.")
+        if not services.todos.set_done(user.id, todo_id, body.done):
+            raise HTTPException(404, "Reminder not found.")
+        return {"ok": True}
+
+    @app.delete("/api/todos/{todo_id}")
+    async def delete_todo(todo_id: int, user: Mutating):
+        if not limiter.allow(f"todos-write:{user.id}", 60, 60):
+            raise HTTPException(429, "Slow down a little.")
+        if not services.todos.remove(user.id, todo_id):
+            raise HTTPException(404, "Reminder not found.")
+        return {"ok": True}
 
     @app.post("/api/spotify/control")
     async def spotify_control(body: SpotifyControlBody, user: Mutating):

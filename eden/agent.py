@@ -9,6 +9,7 @@ from .llm.router import AllProvidersFailed, LLMRouter
 from .llm.types import Message
 from .local_intents import format_result, match_intent
 from .persona import build_system_prompt
+from .reminders import extract_reminder
 from .services import Services
 from .tools.base import Risk, ToolRegistry
 from .users import User
@@ -37,7 +38,19 @@ class ChatAgent:
         summaries = self.s.memory.list_summaries(user.id, limit=3)
         return build_system_prompt(user, facts, self.builder_name(), self.s.settings.timezone, channel, summaries,
                                    spotify_connected=self._spotify_ready(user), web_enabled=self._web_ready(user),
-                                   weather_enabled=self._weather_ready(), anime=self._anime_titles(user))
+                                   weather_enabled=self._weather_ready(), anime=self._anime_titles(user),
+                                   reminders=self._reminders(user))
+
+    def _reminders(self, user: User) -> list[dict] | None:
+        """Open To-do reminders, or None when this deployment has no reminder list."""
+        store = getattr(self.s, "todos", None)
+        if store is None:
+            return None
+        try:
+            return [t for t in store.list(user.id, limit=40) if not t["done"]][:12]
+        except Exception:   # a database hiccup must never stop a chat
+            log.warning("Could not read reminders for user %s", user.name, exc_info=True)
+            return None
 
     def _anime_titles(self, user: User) -> list[dict] | None:
         """What this person is watching, or None when Eden has no anime tools for them."""
@@ -72,6 +85,15 @@ class ChatAgent:
             web.allow_urls(user.id, web.extract_urls(text))   # links the person typed may be opened by read_webpage
         history = mem.recent_messages(user.id, HISTORY_LIMIT)
         messages = [Message(role=m["role"], text=m["content"]) for m in history]
+        auto_reminder, auto_created = extract_reminder(text), False
+        if auto_reminder:
+            todos = getattr(self.s, "todos", None)
+            if todos is not None:
+                try:
+                    _, auto_created = todos.add_once(user.id, auto_reminder)
+                except Exception:
+                    auto_reminder = None
+                    log.warning("Could not save automatic reminder for user %s", user.name, exc_info=True)
         system = self.system_prompt(user, channel, text)
         max_risk = Risk.DESTRUCTIVE if channel == "text" else Risk.LOW
         tools = self.registry.declarations(user.role, max_risk=max_risk, services=self.s)
@@ -108,7 +130,7 @@ class ChatAgent:
                 reply = "I got tangled up in tool calls. Please try again."
         except AllProvidersFailed as e:
             detail = str(e)
-            provider, reply = await self._offline(user, text, channel, approvals, used)
+            provider, reply = await self._offline(user, text, channel, approvals, used, auto_reminder, auto_created)
 
         mem.add_message(user.id, "assistant", reply, channel)
         if self.learner and provider not in ("none", "local"):
@@ -120,11 +142,16 @@ class ChatAgent:
             out["anime"] = opened
         return out
 
-    async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list) -> tuple[str, str]:
+    async def _offline(self, user: User, text: str, channel: str, approvals: list, used: list,
+                       auto_reminder: str | None = None, auto_created: bool = False) -> tuple[str, str]:
         hit = match_intent(text)
         if not hit:
+            if auto_reminder:
+                if auto_created:
+                    return "local", f"Okay, I added \"{auto_reminder}\" to your reminders."
+                return "local", f"\"{auto_reminder}\" is already on your reminder list."
             return "none", ("I cannot reach my language models right now, so I can only do basic commands "
-                            "like the time, weather, music controls, or 'remember that ...'.")
+                            "like the time, weather, music controls, reminders, or 'remember that ...'.")
         tool, args = hit
         result = await self.gateway.invoke(user, tool, args, channel=channel)
         used.append(tool)

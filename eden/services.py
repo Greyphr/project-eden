@@ -25,6 +25,7 @@ class Services:
     limiter: RateLimiter = field(default_factory=RateLimiter)
     spotify: Any = None  # set in api.py
     web: Any = None      # WebService, set in api.py
+    router: Any = None   # LLMRouter, set in api.py (used by deep research synthesis)
     speaker: Any = None  # set in api.py
     devices: Any = None  # DeviceStore (wake-word devices), set in api.py
     events: Any = None   # EventBus (voice-session event feed), set in api.py
@@ -32,3 +33,8 @@ class Services:
     anime: Any = None        # AnimeLibrary, set in api.py
     anime_watch: Any = None  # AnimeWatch (what each person is watching), set in api.py
     panel: Any = None        # PanelBus (messages to a person's open panel), set in api.py
+    manga: Any = None        # MangaLibrary, set in api.py
+    manga_watch: Any = None  # MangaWatch (bookmarks + new chapters), set in api.py
+    mgeko: Any = None        # MgekoAccount (sign-in + bookmark import), set in api.py
+    home_widgets: Any = None # HomeWidgets (which widgets each person shows), set in api.py
+    todos: Any = None        # TodoStore (the Home reminder checklist), set in api.py

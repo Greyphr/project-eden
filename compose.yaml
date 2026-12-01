@@ -78,6 +78,34 @@ services:
       timeout: 5s
       retries: 5
 
+  proxy:                      # optional outbound HTTP proxy for eden egress (set OUTBOUND_PROXY in .env)
+    image: vimagick/tinyproxy:latest
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: 0.25
+    networks: [egress_net]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8888 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  anime-bridge:               # optional bridge for anime scraping; set ANIME_BRIDGE_URL=http://anime-bridge:8787
+    build:
+      context: ./services/anime-bridge
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      ANIME_BASES: ${ANIME_BASES:-https://kickassanime.com.es}
+      OUTBOUND_PROXY: ${ANIME_BRIDGE_PROXY:-}
+    networks: [egress_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   panel:                      # the admin panel: web UI + reverse proxy to eden
     <<: *hardened
     build:

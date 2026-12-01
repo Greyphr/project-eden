@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent import ChatAgent
+from . import anime as anime_lib
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
@@ -28,6 +29,7 @@ from .llm.router import LLMRouter
 from .learn import Learner
 from . import music
 from .memory import MemoryStore
+from .profile import clean_name, parse_image
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
@@ -94,6 +96,14 @@ class SpotifySeekBody(Strict):
     position_ms: int = Field(ge=0, le=36_000_000)
 
 
+class ProfileBody(Strict):
+    """Partial update. Omitted fields stay as they are; an empty string clears an image."""
+    display_name: str | None = Field(default=None, max_length=200)
+    preferred_name: str | None = Field(default=None, max_length=200)
+    banner: str | None = Field(default=None, max_length=4_000_000)
+    pfp: str | None = Field(default=None, max_length=4_000_000)
+
+
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
                speaker_client=None) -> FastAPI:
     configure_logging()
@@ -102,7 +112,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         raise RuntimeError("MASTER_KEY is missing. Run scripts/init_secrets.sh first.")
 
     db = Database(settings.db_path)
-    http = EgressClient(settings.allowed_hosts, transport=transport)
+    http = EgressClient(settings.allowed_hosts, transport=transport, proxy=settings.outbound_proxy or None)
     events = EventBus(db, retention_days=settings.voice_log_days)
     services = Services(
         settings=settings, db=db,
@@ -112,6 +122,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.spotify = spotify.SpotifyService(services)
     services.web = webtools.WebService(services)
     videos = YouTubeVideos(settings.youtube_api_key, http)
+    anime = anime_lib.AnimeLibrary(settings.anime_base, http, enabled=settings.anime_enabled, bridge_url=settings.anime_bridge_url)
     if speaker_client is None and settings.speaker_url:
         speaker_client = SpeakerClient(settings.speaker_url)
     services.devices = DeviceStore(db)
@@ -207,6 +218,13 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(403, "Owner only.")
         return user
 
+    def profile_view(user: User) -> dict:
+        """Only short URLs cross the wire; the image bytes stay in the database."""
+        def url(kind: str, when: float) -> str | None:
+            return f"/api/profile/media/{kind}?v={int(when * 1000)}" if when else None
+        return {"display_name": user.display_name, "preferred_name": user.preferred_name,
+                "banner": url("banner", user.banner_at), "pfp": url("pfp", user.pfp_at)}
+
     Authed = Annotated[User, Depends(current_user)]
     Mutating = Annotated[User, Depends(csrf_user)]
     Owner = Annotated[User, Depends(owner_only)]
@@ -243,12 +261,45 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def me(request: Request):
         user, csrf = session_of(request)
         sp = services.spotify
-        return {"user": user.__dict__, "csrf": csrf,
+        return {"user": user.__dict__, "csrf": csrf, "profile": profile_view(user),
                 "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
                             "needs_reconnect": sp.needs_reconnect(user.id)},
                 "web": services.web.usage(),
-                "voice": bool(settings.gemini_api_key),
-                "wake_available": settings.wake_available}
+                 "voice": bool(settings.gemini_api_key),
+                 "wake_available": settings.wake_available,
+                 "anime_enabled": anime.enabled}
+
+    @app.post("/api/profile")
+    async def update_profile(body: ProfileBody, user: Mutating):
+        """The profile builder. CSRF is required; the login name and passphrase cannot be changed here."""
+        changes = {}
+        try:
+            if body.display_name is not None:
+                changes["display_name"] = clean_name(body.display_name)
+            if body.preferred_name is not None:
+                changes["preferred_name"] = clean_name(body.preferred_name, allow_empty=True)
+            for kind in ("banner", "pfp"):
+                value = getattr(body, kind)
+                if value is not None:
+                    changes[kind] = parse_image(value) if value.strip() else None
+            if not changes:
+                raise ValueError("Nothing to save.")
+            updated = services.users.update_profile(user.id, **changes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        services.audit.append(f"user:{user.name}", "profile.updated", {"fields": sorted(changes)})
+        return {"user": updated.__dict__, "profile": profile_view(updated)}
+
+    @app.get("/api/profile/media/{kind}")
+    async def profile_media(kind: str, user: Authed):
+        """Serve the signed-in person's own banner or picture from our origin, so strict CSP still applies."""
+        got = services.users.get_media(user.id, kind)
+        if not got:
+            raise HTTPException(404, "No image set.")
+        data, content_type = got
+        return Response(data, media_type=content_type,
+                        headers={"Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff",
+                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")
@@ -489,6 +540,85 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             return {"configured": True, "video": await videos.find(title, artist)}
         except YouTubeError as e:
             return {"configured": True, "video": None, "error": str(e)}
+
+    # ------------------------------------------------------------ anime (the separate Anime tab)
+    def anime_household(user: User) -> None:
+        if user.role not in {"owner", "family"}:
+            raise HTTPException(403, "Not allowed.")
+        if not anime.enabled:
+            raise HTTPException(404, "Anime is off.")
+
+    def anime_limit(user: User, key: str, per_min: int = 20) -> None:
+        if not limiter.allow(f"anime-{key}:{user.id}", per_min, 60):
+            raise HTTPException(429, "Slow down a little.")
+
+    @app.get("/api/anime/search")
+    async def anime_search(user: Authed, q: str = "", page: int = Query(1, ge=1, le=10)):
+        anime_household(user)
+        query = q.strip()[:120]
+        if not query:
+            return {"results": []}
+        anime_limit(user, "search")
+        try:
+            return {"results": await anime.search(query, page)}
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/airing")
+    async def anime_airing(user: Authed, page: int = Query(1, ge=1, le=10)):
+        anime_household(user)
+        anime_limit(user, "airing")
+        try:
+            return {"results": await anime.airing(page)}
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/details")
+    async def anime_details(user: Authed, session: str = ""):
+        anime_household(user)
+        if not anime_lib.SLUG.fullmatch(session.strip().lower()):
+            raise HTTPException(400, "That anime link is not valid.")
+        anime_limit(user, "details")
+        try:
+            return await anime.details(session.strip())
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/episodes")
+    async def anime_episodes(user: Authed, session: str = "", page: int = Query(1, ge=1, le=10)):
+        anime_household(user)
+        if not anime_lib.SLUG.fullmatch(session.strip().lower()):
+            raise HTTPException(400, "That anime link is not valid.")
+        anime_limit(user, "episodes")
+        try:
+            return await anime.episodes(session.strip(), page)
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/sources")
+    async def anime_sources(user: Authed, anime_session: str = "", episode_session: str = ""):
+        anime_household(user)
+        if not (anime_lib.SLUG.fullmatch(anime_session.strip().lower())
+                and anime_lib.SLUG.fullmatch(episode_session.strip().lower())):
+            raise HTTPException(400, "That episode link is not valid.")
+        anime_limit(user, "sources")
+        try:
+            return {"sources": await anime.sources(anime_session.strip(), episode_session.strip())}
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/image")
+    async def anime_image(user: Authed, u: str = ""):
+        """Posters are fetched by Eden, so the browser never contacts the catalogue site."""
+        anime_household(user)
+        anime_limit(user, "image", 60)
+        try:
+            body, ctype = await anime.image(u)
+        except anime_lib.AnimeError as e:
+            raise HTTPException(404, str(e)) from None
+        return Response(body, media_type=ctype, headers={
+            "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.post("/api/spotify/control")
     async def spotify_control(body: SpotifyControlBody, user: Mutating):

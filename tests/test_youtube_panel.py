@@ -116,4 +116,4 @@ def test_panel_has_back_previous_and_full_screen_and_no_equaliser_bars():
     assert "b.dataset.sp === 'prev' ? 'previous' : b.dataset.sp" in js      # the server rejects "prev"
     assert 'class="viz"' not in html and ".viz" not in css and ".viz" not in js
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
-    assert "frame-src https://www.youtube-nocookie.com;" in caddy and "script-src 'self';" in caddy
+    assert "frame-src https://www.youtube-nocookie.com" in caddy and "script-src 'self';" in caddy

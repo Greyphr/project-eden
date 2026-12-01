@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from .db import Database
+from .profile import ProfileImage, is_kind
 from .security import hash_passphrase, new_token, token_hash, verify_passphrase
 
 ROLES = ("owner", "family", "guest")
@@ -20,10 +21,19 @@ class User:
     name: str
     display_name: str
     role: str
+    preferred_name: str = ""
+    banner_at: float = 0.0
+    pfp_at: float = 0.0
+
+
+def _field(row, key, default):
+    return row[key] if key in row.keys() else default
 
 
 def _user(row) -> User:
-    return User(row["id"], row["name"], row["display_name"], row["role"])
+    return User(row["id"], row["name"], row["display_name"], row["role"],
+                _field(row, "preferred_name", "") or "", _field(row, "banner_at", 0) or 0,
+                _field(row, "pfp_at", 0) or 0)
 
 
 class UserStore:
@@ -66,6 +76,46 @@ class UserStore:
     def list_users(self) -> list[User]:
         with self.db.connect() as c:
             return [_user(r) for r in c.execute("SELECT * FROM users ORDER BY id")]
+
+    def update_profile(self, user_id: int, **changes) -> User:
+        """Edit the profile only. The login name, role and passphrase are deliberately not editable here."""
+        allowed = {"display_name", "preferred_name", "banner", "pfp"}
+        if not changes or set(changes) - allowed:
+            raise ValueError("Unknown profile field.")
+        sets, args = [], []
+        if "display_name" in changes:
+            sets.append("display_name=?")
+            args.append(changes["display_name"])
+        if "preferred_name" in changes:
+            sets.append("preferred_name=?")
+            args.append(changes["preferred_name"])
+        for kind in ("banner", "pfp"):
+            if kind not in changes:
+                continue
+            image = changes[kind]
+            if image is None:
+                sets.append(f"{kind}=NULL, {kind}_type=NULL, {kind}_at=0")
+            elif isinstance(image, ProfileImage):
+                sets.append(f"{kind}=?, {kind}_type=?, {kind}_at=?")
+                args.extend((image.data, image.content_type, time.time()))
+            else:
+                raise ValueError("Unknown profile image.")
+        with self.db.tx() as c:
+            c.execute(f"UPDATE users SET {', '.join(sets)} WHERE id=?", (*args, user_id))
+            row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("No such user.")
+        return _user(row)
+
+    def get_media(self, user_id: int, kind: str) -> tuple[bytes, str] | None:
+        """Return profile image bytes for this user's own panel; `kind` is never taken from SQL text."""
+        if not is_kind(kind):
+            return None
+        with self.db.connect() as c:
+            row = c.execute(f"SELECT {kind}, {kind}_type FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row or not row[0] or not row[1]:
+            return None
+        return row[0], row[1]
 
     def authenticate(self, name: str, passphrase: str) -> User:
         """The (slow) argon2 check runs OUTSIDE any write transaction, so a flood of login attempts cannot hold the

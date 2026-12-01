@@ -5,6 +5,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 log = logging.getLogger("eden.config")
 
@@ -29,6 +30,11 @@ ALLOWED_HOSTS = frozenset({
     "geocoding-api.open-meteo.com",        # weather for a named place, no key needed
     "api.search.brave.com",                # web + image search (needs BRAVE_API_KEY)
 })
+
+# Anime tab. Only these exact hosts are reachable; no redirects and no remote script execution.
+ANIME_HOSTS = frozenset({"kickassanime.com.es"})
+ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es"})
+ANIME_PLAYER_HOSTS = frozenset({"www.blogger.com"})  # must match Caddy's frame-src
 
 
 def read_secret(name: str, default: str = "") -> str:
@@ -68,6 +74,7 @@ class Settings:
     groq_api_key: str = ""
     openrouter_api_key: str = ""
     master_key: str = ""  # Fernet key; encrypts stored tokens
+    outbound_proxy: str = ""  # optional e.g. http://user:pass@host:port; routes egress through your proxy
 
     gemini_model: str = "gemini-3.8-flash"
     gemini_fallback_model: str = ""   # optional second Gemini model, tried if the main one is overloaded
@@ -91,6 +98,9 @@ class Settings:
     brave_monthly_limit: int = 1000         # hard cap on search requests per month (Brave bills per request)
     brave_image_hosts: tuple[str, ...] = ("imgs.search.brave.com",)   # where Brave serves image thumbnails
     youtube_api_key: str = ""               # finds the music video for the full screen player; empty = no video
+    anime_enabled: bool = True              # Anime tab: fixed KickAssAnime/Blogger hosts, no keys, no remote scripts
+    anime_base: str = "https://kickassanime.com.es"  # must be a host in ANIME_HOSTS
+    anime_bridge_url: str = ""              # optional self-hosted bridge; when set, Eden uses it instead of scraping KickAssAnime
     web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
@@ -142,11 +152,29 @@ class Settings:
     def allowed_hosts(self) -> frozenset[str]:
         images = frozenset(self.brave_image_hosts) if self.brave_api_key else frozenset()
         video = frozenset({"www.googleapis.com"}) if self.youtube_api_key else frozenset()
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video
+        anime = (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS) if self.anime_enabled else frozenset()
+        bridge = frozenset()
+        if self.anime_enabled and self.anime_bridge_url:
+            try:
+                h = urlparse(self.anime_bridge_url).hostname
+                if h:
+                    bridge = frozenset({h})
+            except ValueError:
+                pass
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | bridge
 
     @classmethod
     def load(cls) -> "Settings":
         e = os.environ.get
+        anime_base = e("ANIME_BASE", cls.anime_base).strip().rstrip("/")
+        try:
+            anime_host = urlparse(anime_base).hostname
+        except ValueError:
+            anime_host = None
+        if anime_host not in ANIME_HOSTS:
+            log.warning("ANIME_BASE host is not allowed; using %s", cls.anime_base)
+            anime_base = cls.anime_base
+        anime_bridge_url = e("ANIME_BRIDGE_URL", "").strip().rstrip("/")
         return cls(
             data_dir=Path(e("DATA_DIR", "/data")),
             public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
@@ -157,6 +185,7 @@ class Settings:
             groq_api_key=read_secret("GROQ_API_KEY"),
             openrouter_api_key=read_secret("OPENROUTER_API_KEY"),
             master_key=read_secret("MASTER_KEY"),
+            outbound_proxy=read_secret("OUTBOUND_PROXY"),
             gemini_model=e("GEMINI_MODEL", cls.gemini_model),
             gemini_fallback_model=e("GEMINI_FALLBACK_MODEL", "").strip(),
             gemini_live_model=e("GEMINI_LIVE_MODEL", cls.gemini_live_model),
@@ -172,6 +201,9 @@ class Settings:
             spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
             brave_api_key=read_secret("BRAVE_API_KEY"),
             youtube_api_key=read_secret("YOUTUBE_API_KEY"),
+            anime_enabled=_bool("ANIME_ENABLED", True),
+            anime_base=anime_base,
+            anime_bridge_url=anime_bridge_url,
             brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
             brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
             web_fetch=_bool("WEB_FETCH", True),

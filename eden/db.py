@@ -10,6 +10,13 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     display_name TEXT NOT NULL,
+    preferred_name TEXT NOT NULL DEFAULT '',
+    banner BLOB,
+    banner_type TEXT,
+    banner_at REAL NOT NULL DEFAULT 0,
+    pfp BLOB,
+    pfp_type TEXT,
+    pfp_at REAL NOT NULL DEFAULT 0,
     role TEXT NOT NULL CHECK (role IN ('owner','family','guest')),
     pass_hash TEXT NOT NULL,
     failed_count INTEGER NOT NULL DEFAULT 0,
@@ -122,6 +129,18 @@ class Database:
     @staticmethod
     def _migrate(conn) -> None:
         """Upgrade databases created by an older version. CREATE TABLE IF NOT EXISTS does not add columns."""
+        user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+        for name, ddl in (
+            ("preferred_name", "ALTER TABLE users ADD COLUMN preferred_name TEXT NOT NULL DEFAULT ''"),
+            ("banner", "ALTER TABLE users ADD COLUMN banner BLOB"),
+            ("banner_type", "ALTER TABLE users ADD COLUMN banner_type TEXT"),
+            ("banner_at", "ALTER TABLE users ADD COLUMN banner_at REAL NOT NULL DEFAULT 0"),
+            ("pfp", "ALTER TABLE users ADD COLUMN pfp BLOB"),
+            ("pfp_type", "ALTER TABLE users ADD COLUMN pfp_type TEXT"),
+            ("pfp_at", "ALTER TABLE users ADD COLUMN pfp_at REAL NOT NULL DEFAULT 0"),
+        ):
+            if name not in user_cols:
+                conn.execute(ddl)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
         for name, ddl in (
             ("category", "ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"),

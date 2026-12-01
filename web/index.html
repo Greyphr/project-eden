@@ -43,10 +43,10 @@
         <button data-tab="chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
         <button data-tab="memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
         <button data-tab="approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
-        <span class="rule" aria-hidden="true"></span>
         <button data-tab="voiceid"><i class="ico" data-icon="user-check"></i><span class="lbl">Voice ID</span></button>
         <button data-tab="voicelog"><i class="ico" data-icon="activity"></i><span class="lbl">Voice log</span></button>
         <button data-tab="spotify"><i class="ico" data-icon="music"></i><span class="lbl">Spotify</span></button>
+        <button data-tab="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span class="lbl">Anime</span></button>
         <button data-tab="owner" id="owner-tab" hidden><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
         <button data-tab="settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
       </nav>
@@ -314,9 +314,76 @@
           </div>
         </section>
 
+        <!-- ============================ Anime -->
+        <section id="tab-anime" class="tab anime-tab" hidden>
+          <article class="card anime-card">
+            <header class="t-head anime-head">
+              <div><h2>Anime</h2><p class="muted small">Search the catalogue, open a title, and watch its episodes here.</p></div>
+            </header>
+            <form id="anime-form" class="anime-search" role="search">
+              <i class="ico" data-icon="search"></i>
+              <input id="anime-search" type="search" maxlength="120" placeholder="Search anime" autocomplete="off" aria-label="Search anime">
+              <button type="submit">Search</button>
+            </form>
+            <p id="anime-status" class="muted small" role="status"></p>
+            <section id="anime-feature" class="anime-feature" hidden>
+              <img id="anime-feature-art" class="anime-feature-art" alt="" loading="lazy">
+              <div class="anime-feature-body">
+                <p id="anime-feature-kicker" class="muted small"></p>
+                <h3 id="anime-feature-title"></h3>
+                <p id="anime-feature-meta" class="muted small"></p>
+                <div class="anime-feature-actions">
+                  <button id="anime-feature-info" type="button">More info</button>
+                  <button id="anime-feature-play" type="button" class="ghost">Play latest</button>
+                </div>
+              </div>
+            </section>
+            <div id="anime-results" class="anime-grid"></div>
+            <section id="anime-detail" class="anime-detail" hidden>
+              <button id="anime-back" type="button" class="ghost anime-back">Back to catalogue</button>
+              <div class="anime-detail-hero">
+                <img id="anime-detail-art" class="anime-detail-art" alt="" loading="lazy">
+                <div class="anime-detail-copy">
+                  <p id="anime-detail-kicker" class="muted small"></p>
+                  <h3 id="anime-title"></h3>
+                  <p id="anime-synopsis"></p>
+                  <div id="anime-genres" class="anime-genres"></div>
+                </div>
+              </div>
+              <h4 class="anime-section-title">Episodes</h4>
+              <div id="anime-episodes" class="anime-episodes"></div>
+            </section>
+            <section id="anime-player" class="anime-player" hidden>
+              <div id="anime-frame" class="anime-frame"></div>
+              <p id="anime-source" class="muted small"></p>
+              <button id="anime-close" type="button" class="ghost">Close player</button>
+            </section>
+          </article>
+        </section>
+
         <!-- ============================ Settings -->
         <section id="tab-settings" class="tab card settings" hidden>
-          <header class="t-head"><div><h2>Settings</h2><p class="muted small">Saved on this device.</p></div></header>
+          <header class="t-head"><div><h2>Settings</h2><p class="muted small">Preferences stay on this device; your profile is saved on the server.</p></div></header>
+          <div class="set-row profile-edit">
+            <div class="set-text">
+              <strong>Your profile</strong>
+              <p class="muted small">The name Eden shows, what it calls you, and your banner and picture. GIFs work for both images.</p>
+              <div class="profile-preview">
+                <div id="profile-banner-preview" class="profile-banner-preview" aria-hidden="true"></div>
+                <span id="profile-avatar-preview" class="avatar" aria-hidden="true">E</span>
+              </div>
+              <label>Username shown in Eden<input id="profile-display" type="text" maxlength="40" autocomplete="nickname"></label>
+              <label>What Eden should call you<input id="profile-preferred" type="text" maxlength="40" placeholder="Your username"></label>
+              <label>Banner<input id="profile-banner-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp"></label>
+              <label>Profile picture<input id="profile-pfp-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp"></label>
+              <p class="muted small">Login name: <span id="profile-login-name"></span>. Your login name, role and passphrase do not change here. Images stay on this server and must be under 2 MB.</p>
+            </div>
+            <div class="profile-actions">
+              <button type="button" id="profile-remove-banner" class="ghost sm" hidden>Remove banner</button>
+              <button type="button" id="profile-remove-pfp" class="ghost sm" hidden>Remove picture</button>
+              <button type="button" id="profile-save">Save profile</button>
+            </div>
+          </div>
           <div class="set-row">
             <div class="set-text">
               <strong>Always listening</strong>

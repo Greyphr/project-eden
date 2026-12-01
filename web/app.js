@@ -5,6 +5,8 @@
   const $ = (id) => document.getElementById(id);
   let csrf = '', me = null, outCtx = null, nextPlay = 0, playing = new Set();
   let approvalTimer = null;
+  const PROFILE_IMAGE_MAX = 2 * 1024 * 1024;
+  const profileDraft = { banner: null, pfp: null };   // null = keep saved image, '' = remove, otherwise a data URL
 
   const MAX_VOICE_LINES = 500;
   const VOICE_FILTERS = ['wake', 'speaker', 'session', 'transcript', 'tool', 'audio', 'notice', 'error'];
@@ -71,12 +73,13 @@
   function start() {
     show(true);
     $('owner-tab').hidden = me.user.role !== 'owner';
+    $('anime-tab').hidden = !me.anime_enabled;
     $('wake-row').hidden = !me.wake_available;
     $('wake-note').hidden = !me.wake_available;
     if (!me.wake_available) $('wake-toggle').checked = false;
     stopApprovalPolling();
     approvalTimer = setInterval(refreshApprovals, 5000);
-    loadHistory(); refreshApprovals(); refreshSpotify(); startPlayer(); paintHome(); switchTab('home');
+    loadHistory(); refreshApprovals(); refreshSpotify(); startPlayer(); paintHome(); paintProfile(true); switchTab('home');
     if (me.wake_available && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
     const q = new URLSearchParams(location.search).get('spotify');
     if (q) { addMsg('note', q === 'connected' ? 'Spotify connected.' : 'Spotify connection failed.'); history.replaceState({}, '', '/'); }
@@ -614,6 +617,12 @@
     if (on) startWake(); else stopWake();
   });
 
+  $('profile-save').addEventListener('click', saveProfile);
+  $('profile-banner-file').addEventListener('change', (e) => draftImage('banner', e.target));
+  $('profile-pfp-file').addEventListener('change', (e) => draftImage('pfp', e.target));
+  $('profile-remove-banner').addEventListener('click', () => { profileDraft.banner = ''; $('profile-banner-file').value = ''; paintProfile(); });
+  $('profile-remove-pfp').addEventListener('click', () => { profileDraft.pfp = ''; $('profile-pfp-file').value = ''; paintProfile(); });
+
   function speakerNote(m) {
     const t = { match: 'Voice verified.', mismatch: 'That voice did not match. Limited to time and weather.',
       unavailable: 'Voice check unavailable. Limited to time and weather.', not_enrolled: 'Tip: enrol your voice in the Voice ID tab so Eden can verify it is you.' }[m.status];
@@ -766,6 +775,7 @@
     if (t.dataset.tab === 'memory') loadFacts();
     if (t.dataset.tab === 'owner') loadOwner();
     if (t.dataset.tab === 'spotify') { refreshSpotify(); spOpen(); }
+    if (t.dataset.tab === 'anime') loadAnime(); else closeAnimePlayer();
     if (t.dataset.tab === 'voiceid') refreshVoiceId();
     if (t.dataset.tab === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
     $('app').querySelector('.stage').scrollTop = 0;
@@ -837,15 +847,85 @@
   }
 
   // ---------- who is signed in and the greeting
+  function paintAvatar(node, url, name) {
+    node.replaceChildren();
+    if (url) node.append(el('img', { src: url, alt: '' }));
+    else node.textContent = name.trim().charAt(0).toUpperCase() || '?';
+  }
   function paintUser() {
     const name = me.user.display_name || me.user.name || '?';
     $('wake-na').hidden = !!me.wake_available;
     $('who').textContent = name; $('who-role').textContent = me.user.role; $('chip-name').textContent = name;
-    $('avatar').textContent = $('chip-avatar').textContent = name.trim().charAt(0).toUpperCase() || '?';
+    const pfp = (me.profile && me.profile.pfp) || '';
+    paintAvatar($('avatar'), pfp, name); paintAvatar($('chip-avatar'), pfp, name);
     paintClock();
     setOrb(baselineOrb());
   }
   function paintHome() { paintUser(); mirrorChat(); }
+
+  // The profile builder reads its draft from the file inputs; nothing is uploaded until Save is pressed.
+  function profileImage(kind) {
+    const draft = profileDraft[kind];
+    return draft === null ? ((me.profile && me.profile[kind]) || '') : draft;
+  }
+  function paintProfile(resetForm = false) {
+    if (!me) return;
+    const p = me.profile || {}, name = p.display_name || me.user.display_name || me.user.name || '?';
+    // Only a fresh login or a successful save may replace what the person is typing.
+    if (resetForm) {
+      $('profile-display').value = name;
+      $('profile-preferred').value = p.preferred_name || '';
+      $('profile-login-name').textContent = me.user.name;
+    }
+    const banner = profileImage('banner'), pfp = profileImage('pfp');
+    const preview = $('profile-banner-preview');
+    preview.replaceChildren();
+    if (banner) preview.append(el('img', { src: banner, alt: '' }));
+    paintAvatar($('profile-avatar-preview'), pfp, name);
+    const hero = document.querySelector('#tab-home .hero');
+    if (hero) {
+      const saved = /^\/api\/profile\/media\/banner\?v=\d+$/.test(p.banner || '') ? p.banner : '';
+      hero.dataset.banner = saved ? 'true' : 'false';
+      hero.style.setProperty('--profile-banner', saved ? `url("${saved}")` : 'none');
+    }
+    $('profile-remove-banner').hidden = !banner;
+    $('profile-remove-pfp').hidden = !pfp;
+  }
+  function readImage(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(new Error('That image could not be read.'));
+      r.readAsDataURL(file);
+    });
+  }
+  async function draftImage(kind, input) {
+    const file = input.files && input.files[0];
+    profileDraft[kind] = null;
+    if (file) {
+      if (!['image/gif', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > PROFILE_IMAGE_MAX) {
+        toast('Choose a PNG, JPEG, GIF or WebP under 2 MB.', 'bad'); input.value = '';
+      } else {
+        try { profileDraft[kind] = await readImage(file); }
+        catch (err) { toast(err.message, 'bad'); }
+      }
+    }
+    paintProfile();
+  }
+  async function saveProfile() {
+    const body = { display_name: $('profile-display').value, preferred_name: $('profile-preferred').value };
+    for (const kind of ['banner', 'pfp']) if (profileDraft[kind] !== null) body[kind] = profileDraft[kind];
+    const btn = $('profile-save'); btn.disabled = true;
+    try {
+      const d = await api('/profile', { method: 'POST', body });
+      me.user = d.user; me.profile = d.profile;
+      profileDraft.banner = profileDraft.pfp = null;
+      $('profile-banner-file').value = ''; $('profile-pfp-file').value = '';
+      paintUser(); paintClock(); paintProfile(true);
+      toast('Profile saved.', 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
+    finally { btn.disabled = false; }
+  }
 
   // The clock, date and greeting. A wall terminal stays open for days, so they are repainted on a timer.
   function paintClock() {
@@ -853,7 +933,7 @@
     $('face-time').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     $('face-date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (!me) return;
-    const first = (me.user.display_name || me.user.name || '?').trim().split(/\s+/)[0];
+    const first = (me.user.preferred_name || me.user.display_name || me.user.name || '?').trim().split(/\s+/)[0];
     $('hello').textContent = `${h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}, ${first}`;
   }
 
@@ -1620,6 +1700,153 @@
       b.style.setProperty('--h', Math.max(2, Math.round((p.fail || 0) / top * 100)) + '%');
       return el('div', { className: 'bar-group' }, el('div', { className: 'bar-pair' }, a, b), el('span', { textContent: p.name }));
     }));
+  }
+
+  // ---------- anime tab: dashboard catalogue, title details and a sandboxed player
+  const ANIME_PLAYER_HOSTS = ['www.blogger.com'];
+  let animeReady = false, animeBusy = false, animeOpening = false;
+  let animeFeatured = null, animeCurrent = null;
+
+  function animeSafeUrl(value) {
+    try {
+      const u = new URL(value);
+      return u.protocol === 'https:' && ANIME_PLAYER_HOSTS.includes(u.hostname)
+        && u.pathname === '/video.g' && (u.searchParams.get('token') || '').length >= 20;
+    } catch (_) { return false; }
+  }
+
+  function animeFail(err) {
+    $('anime-status').textContent = err.status === 429 ? 'Too many requests. Wait a moment.' : (err.message || 'Could not load anime.');
+  }
+
+  function animeSetImage(node, src) {
+    if (src) { node.src = src; node.hidden = false; }
+    else { node.removeAttribute('src'); node.hidden = true; }
+  }
+
+  function closeAnimePlayer() {
+    $('anime-frame').replaceChildren();
+    $('anime-player').hidden = true;
+  }
+
+  function animeCatalogue() {
+    closeAnimePlayer();
+    $('anime-detail').hidden = true;
+    $('anime-feature').hidden = !animeFeatured;
+    $('anime-results').hidden = false;
+    $('anime-status').textContent = '';
+    $('anime-results').scrollIntoView({ block: 'nearest' });
+  }
+
+  function animeFeature(a) {
+    animeFeatured = a || null;
+    $('anime-feature').hidden = !a;
+    if (!a) return;
+    animeSetImage($('anime-feature-art'), a.poster);
+    $('anime-feature-kicker').textContent = [a.type, 'Featured'].filter(Boolean).join(' · ');
+    $('anime-feature-title').textContent = a.title;
+    $('anime-feature-meta').textContent = a.year ? 'Updated ' + a.year : 'Open the title to see episodes.';
+  }
+
+  function animeCard(a) {
+    const card = el('button', { type: 'button', className: 'anime-item' });
+    card.dataset.session = a.session;
+    if (a.poster) card.append(el('img', { src: a.poster, alt: '', loading: 'lazy' }));
+    card.append(el('strong', { textContent: a.title }));
+    if (a.year) card.append(el('span', { className: 'muted small', textContent: String(a.year) }));
+    card.addEventListener('click', () => animeOpen(a));
+    return card;
+  }
+
+  async function animeResults(query) {
+    if (animeBusy) return;
+    animeBusy = true;
+    $('anime-status').textContent = query ? 'Searching…' : 'Loading anime…';
+    try {
+      const d = await api(query ? '/anime/search?q=' + encodeURIComponent(query) : '/anime/airing');
+      animeCatalogue();
+      $('anime-results').replaceChildren(...d.results.map(animeCard));
+      animeFeature(d.results[0] || null);
+      $('anime-status').textContent = d.results.length ? '' : 'Nothing found.';
+    } catch (err) { animeFail(err); }
+    finally { animeBusy = false; }
+  }
+
+  async function animeOpen(a, autoplay = false) {
+    if (animeOpening || !a || !a.session) return;
+    animeOpening = true;
+    $('anime-status').textContent = 'Loading anime…';
+    try {
+      const session = encodeURIComponent(a.session);
+      const [details, eps] = await Promise.all([
+        api('/anime/details?session=' + session),
+        api('/anime/episodes?session=' + session)
+      ]);
+      const current = Object.assign({}, a, details, { episodes: eps.episodes });
+      animeCurrent = current;
+      closeAnimePlayer();
+      animeSetImage($('anime-detail-art'), current.poster || a.poster);
+      $('anime-detail-kicker').textContent = [current.status, current.type].filter(Boolean).join(' · ');
+      $('anime-title').textContent = current.title || a.title;
+      $('anime-synopsis').textContent = current.synopsis || 'No synopsis available.';
+      $('anime-genres').replaceChildren(...(current.genres || []).map(
+        (g) => el('span', { className: 'chip', textContent: g })));
+      $('anime-episodes').replaceChildren(...current.episodes.map((ep) => {
+        const b = el('button', { type: 'button', textContent: 'EP ' + ep.number });
+        b.title = ep.title || ('Episode ' + ep.number);
+        b.addEventListener('click', () => animePlay(current, ep));
+        return b;
+      }));
+      [...$('anime-results').children].forEach((card) => {
+        card.classList.toggle('active', card.dataset.session === a.session);
+      });
+      $('anime-feature').hidden = true;
+      $('anime-results').hidden = true;
+      $('anime-detail').hidden = false;
+      $('anime-status').textContent = current.episodes.length
+        ? current.episodes.length + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
+      $('anime-detail').scrollIntoView({ block: 'start', behavior: 'smooth' });
+      if (autoplay && current.episodes.length) {
+        await animePlay(current, current.episodes[current.episodes.length - 1]);
+      }
+    } catch (err) { animeFail(err); }
+    finally { animeOpening = false; }
+  }
+
+  async function animePlay(a, ep) {
+    $('anime-status').textContent = 'Finding a player…';
+    try {
+      const d = await api('/anime/sources?anime_session=' + encodeURIComponent(a.session)
+        + '&episode_session=' + encodeURIComponent(ep.session));
+      const source = d.sources.find((s) => animeSafeUrl(s.url));
+      if (!source) { $('anime-status').textContent = 'No playable source for this episode.'; return; }
+      const frame = el('iframe', {
+        src: source.url,
+        title: a.title + ' episode ' + ep.number,
+        sandbox: 'allow-scripts allow-same-origin',
+        allow: 'fullscreen; autoplay; encrypted-media',
+        referrerPolicy: 'no-referrer'
+      });
+      $('anime-frame').replaceChildren(frame);
+      $('anime-source').textContent = (source.quality || 'video') + ' · ' + (source.fansub || 'unknown fansub');
+      $('anime-player').hidden = false;
+      $('anime-status').textContent = '';
+      $('anime-player').scrollIntoView({ block: 'nearest' });
+    } catch (err) { animeFail(err); }
+  }
+
+  function loadAnime() {
+    if (animeReady) return;
+    animeReady = true;
+    $('anime-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      animeResults($('anime-search').value.trim());
+    });
+    $('anime-feature-info').addEventListener('click', () => animeOpen(animeFeatured));
+    $('anime-feature-play').addEventListener('click', () => animeOpen(animeFeatured, true));
+    $('anime-back').addEventListener('click', animeCatalogue);
+    $('anime-close').addEventListener('click', closeAnimePlayer);
+    animeResults('');
   }
 
   function initUi() {

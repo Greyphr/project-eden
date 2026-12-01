@@ -84,7 +84,7 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "owner", "settings"]
+    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "anime", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
     for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-top", "sp-recent", "sp-range"):
@@ -209,6 +209,28 @@ def test_spotify_tab_has_no_premium_banner_and_connection_card_hides_once_connec
     assert 'id="spotify-disconnect"' in settings                             # Disconnect moved here, so it is not lost
 
 
+def test_settings_profile_builder_supports_names_banners_pfps_and_gifs():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
+    for control in ("profile-banner-preview", "profile-avatar-preview", "profile-display", "profile-preferred",
+                    "profile-banner-file", "profile-pfp-file", "profile-remove-banner", "profile-remove-pfp",
+                    "profile-save", "profile-login-name"):
+        assert f'id="{control}"' in settings
+    assert settings.count('accept="image/gif,image/png,image/jpeg,image/webp"') == 2
+    assert "GIFs work for both images" in settings
+    assert "'/api/profile/media/banner" not in js and "/api/profile/media/${" not in js  # URLs come from the server
+    assert "api('/profile', { method: 'POST', body })" in js
+    assert "['image/gif', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type)" in js
+    assert "file.size > PROFILE_IMAGE_MAX" in js and "PROFILE_IMAGE_MAX = 2 * 1024 * 1024" in js
+    assert "me.user.preferred_name || me.user.display_name" in js
+    assert "hero.style.setProperty('--profile-banner'" in js
+    assert "const profileDraft = { banner: null, pfp: null }" in js
+    assert "function paintProfile(resetForm = false)" in js and "paintProfile(true)" in js  # typing is not lost on preview
+    assert ".avatar img" in css and '.hero[data-banner="true"]::before' in css
+
+
 def test_music_commands_open_the_spotify_app():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     assert "function openSpotifyApp()" in js and "href: 'spotify:'" in js
@@ -241,6 +263,30 @@ def test_layout_fixes_centred_icons_far_right_user_and_no_overlap_or_hover_label
     assert ".cmd input:not([type=checkbox]):not([type=range]) {" in css                      # search text clears the icon
     assert ".field input:not([type=checkbox]):not([type=range]) { padding-right" in css
     assert "#tabs button:hover .lbl, .shell.collapsed" not in css and "left: calc(100% + 16px)" not in css   # tooltip removed
+
+
+def test_no_white_line_artifacts_across_panels_and_search_fields():
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert "--line: rgba(168,85,247,.10);" in css
+    assert "--line-strong: rgba(168,85,247,.18);" in css
+    assert "inset 0 1px 0 rgba(255,255,255," not in css
+    assert ":focus-visible { outline: 2px solid var(--v1); outline-offset: 2px; }" in css
+    button = next(line for line in css.splitlines() if line.startswith("button {"))
+    assert "border: 1px solid var(--line-strong);" in button
+    assert "box-shadow: 0 6px 22px rgba(124,58,237,.35); }" in button
+    assert "button.glass-btn { background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border-color: var(--line); box-shadow: none; }" in css
+    assert "button.icon-btn:not(.ghost):not(.glass-btn) { border-color: var(--line-strong); box-shadow: none; }" in css
+    for selector in ("#tabs button.active .ico", "#tabs button:hover .ico"):
+        line = next(line for line in css.splitlines() if line.startswith(selector))
+        assert "--v-soft" not in line and "drop-shadow" not in line
+    for selector in (".cmd > .ico {", ".cmd .hint {", ".sp-search > .ico {", ".compose > .ico {"):
+        line = next(line for line in css.splitlines() if line.startswith(selector))
+        assert "top: 50%" in line and "translateY(-50%)" in line
+    assert ".cmd-item:focus { outline: none; }" in css
+    assert ".cmd-item:focus-visible { outline: 2px solid var(--v1); outline-offset: 1px; }" in css
+    assert "rgba(255,255,255,.06) 33.5%" not in css
+    assert "color: #fff; background: var(--grad)" not in css
+    assert ".dial-row .ico { color: var(--v1);" in css
 
 
 def test_mobile_home_time_greeting_and_listening_hint_are_compact():

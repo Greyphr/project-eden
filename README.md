@@ -31,6 +31,10 @@ Open **http://127.0.0.1:8080** (use `127.0.0.1`, not `localhost`). Sign in, then
 
 Add family or guests: `docker compose run --rm eden python -m eden.cli create-user --name bola --display-name "Bola" --role family`
 
+## Make it yours
+
+Open **Settings → Your profile** to change the name shown in Eden, what Eden calls you, and your banner and profile picture. PNG, JPEG, WebP and animated GIF all work; images are limited to 2 MB and stay on this server. Your login name, role and passphrase are not changed here. The greeting uses the name you chose for Eden to call you.
+
 ## Voice ID (local speaker check)
 
 Runs in its own container (`speaker`) with **no internet at runtime**. It uses open models (Whisper `base.en` for speech-to-text and a WeSpeaker model for voiceprints) that are downloaded and checksum-verified **once, when you run `docker compose build`** (about 250 MB, so the first build takes longer).

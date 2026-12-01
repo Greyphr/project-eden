@@ -2,8 +2,11 @@
 never followed, so a hostile response cannot bounce Eden to another site."""
 from __future__ import annotations
 
+import os
+import ssl
 from urllib.parse import urlparse
 
+import certifi
 import httpx
 
 
@@ -20,10 +23,16 @@ def check_url(url: str, allowed: frozenset[str]) -> None:
 
 
 class EgressClient:
-    def __init__(self, allowed: frozenset[str], timeout: float = 25.0, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, allowed: frozenset[str], timeout: float = 25.0, transport: httpx.AsyncBaseTransport | None = None,
+                 proxy: str | None = None):
         self.allowed = allowed
-        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=transport,
-                                         headers={"user-agent": "eden-base/0.1"})
+        cafile = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+        verify = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+        kwargs = {}
+        if proxy:
+            kwargs["proxy"] = proxy
+        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=transport, verify=verify,
+                                         headers={"user-agent": "eden-base/0.1"}, **kwargs)
 
     async def request(self, method: str, url: str, **kwargs) -> httpx.Response:
         check_url(url, self.allowed)

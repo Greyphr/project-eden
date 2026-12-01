@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -88,6 +90,40 @@ def test_approval_flow_over_api(make_client):
     assert len(s.memory.list_facts(1)) == 1
     assert c.post(f"/api/approvals/{aid}/approve", json={"passphrase": PASS}, headers=h).json()["status"] == "ok"
     assert s.memory.list_facts(1) == []
+
+
+def test_profile_builder_saves_names_and_serves_gif_from_our_own_origin(make_client):
+    gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,"
+    url = "data:image/gif;base64," + base64.b64encode(gif).decode()
+    c, s = make_client([])
+    h = login(c)
+    r = c.post("/api/profile", json={"display_name": "Ada L", "preferred_name": "Boss", "banner": url}, headers=h)
+    assert r.status_code == 200
+    out = r.json()
+    assert out["user"]["name"] == "ada" and out["user"]["role"] == "owner"   # login identity is unchanged
+    assert out["user"]["display_name"] == "Ada L" and out["user"]["preferred_name"] == "Boss"
+    assert out["profile"]["banner"].startswith("/api/profile/media/banner?v=")
+    media = c.get(out["profile"]["banner"])
+    assert media.status_code == 200 and media.headers["content-type"].startswith("image/gif")
+    assert media.content == gif and "nosniff" in media.headers["x-content-type-options"]
+    assert c.get("/api/me").json()["profile"]["preferred_name"] == "Boss"
+    clear = c.post("/api/profile", json={"banner": ""}, headers=h)
+    assert clear.status_code == 200 and clear.json()["profile"]["banner"] is None
+    assert c.get(out["profile"]["banner"]).status_code == 404
+    assert any(e["action"] == "profile.updated" for e in s.audit.tail())
+
+
+def test_profile_endpoint_requires_auth_csrf_and_rejects_bad_images(make_client):
+    c, _ = make_client([])
+    assert c.post("/api/profile", json={"display_name": "x"}).status_code == 401
+    h = login(c)
+    assert c.post("/api/profile", json={"display_name": "x"}).status_code == 403
+    assert c.post("/api/profile", json={"display_name": ""}, headers=h).status_code == 400
+    svg = "data:image/svg+xml;base64," + base64.b64encode(b"<svg onload=alert(1)>").decode()
+    assert c.post("/api/profile", json={"banner": svg}, headers=h).status_code == 400
+    assert c.post("/api/profile", json={"display_name": "x", "name": "root"}, headers=h).status_code == 422
+    assert c.get("/api/profile/media/banner").status_code == 404
+    assert c.get("/api/profile/media/../../config.py").status_code == 404
 
 
 def test_logout_kills_session(make_client):

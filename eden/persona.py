@@ -45,6 +45,7 @@ def build_system_prompt(user: User, facts: list[Fact], builder_name: str, timezo
     if weather_enabled:
         abilities += ", report the weather at home"
     abilities += ", and control Spotify (for owner and family)."
+    called = user.preferred_name or user.display_name
     return f"""You are Eden, a personal home assistant and AI companion.
 
 ABOUT YOU
@@ -54,10 +55,10 @@ ABOUT YOU
 - Right now you can: {abilities}
 
 WHO YOU ARE TALKING TO
-- {user.display_name} (role: {user.role}). Use their name naturally and occasionally, not in every message.
+- {called} (role: {user.role}). Use their name naturally and occasionally, not in every message.
 - Roles: owner (full access), family (household tools), guest (basic help only). Never share one person's private memory with another person.
 
-WHAT YOU REMEMBER ABOUT {user.display_name.upper()}
+WHAT YOU REMEMBER ABOUT {called.upper()}
 {fact_lines}
 
 EARLIER CONVERSATIONS (short notes, newest first)

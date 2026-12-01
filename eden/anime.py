@@ -1,0 +1,470 @@
+"""KickAssAnime catalogue and player links, parsed server-side through Eden's egress client."""
+from __future__ import annotations
+
+import html
+import logging
+import math
+import re
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, quote, urlparse
+
+import httpx
+
+from .config import ANIME_HOSTS, ANIME_IMAGE_HOSTS, ANIME_PLAYER_HOSTS
+from .egress import EgressBlocked, EgressClient
+
+log = logging.getLogger("eden.anime")
+
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,119}\Z")
+IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp)\Z", re.I)
+PLAYER_PATH = re.compile(r"/video\.g\Z")
+IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_PAGE = 10
+MAX_ITEMS = 60
+EPISODES_PER_PAGE = 60
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+
+class AnimeError(Exception):
+    """A message that is safe to show in the panel."""
+
+
+def _text(value: object, limit: int = 200) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"\s+", " ", html.unescape(value)).strip()
+    return text[:limit] or None
+
+
+def _clean_title(value: object, limit: int = 200) -> str | None:
+    text = _text(value, 400) or ""
+    text = re.sub(r"\s+(?:Episode|Ep\.?)\s+\d+.*$", "", text, flags=re.I)
+    return _text(text, limit)
+
+
+def _slug(value: object) -> str | None:
+    raw = value.strip().lower() if isinstance(value, str) else ""
+    return raw if SLUG.fullmatch(raw) else None
+
+
+def _path_slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if "://" in raw:
+        parts = urlparse(raw)
+        if parts.scheme != "https" or parts.hostname not in ANIME_HOSTS:
+            return None
+        raw = parts.path
+    segments = [segment for segment in raw.split("/") if segment]
+    return _slug(segments[-1]) if segments else None
+
+
+def _player_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    raw = html.unescape(value).strip()
+    parts = urlparse(raw)
+    if (parts.scheme != "https" or parts.hostname not in ANIME_PLAYER_HOSTS
+            or not PLAYER_PATH.fullmatch(parts.path)
+            or parts.username or parts.password or parts.port):
+        return None
+    tokens = parse_qs(parts.query).get("token", [])
+    return raw if any(len(token) >= 20 for token in tokens) else None
+
+
+def _image_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    parts = urlparse(value)
+    if (parts.scheme != "https" or parts.hostname not in ANIME_IMAGE_HOSTS
+            or not IMAGE_EXT.search(parts.path)
+            or parts.username or parts.password or parts.port):
+        return None
+    return "/api/anime/image?u=" + quote(value, safe="")
+
+
+def _number(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if 0 < value < 10_000 else None
+    text = _text(value, 20) or ""
+    found = re.search(r"\d+", text)
+    if not found:
+        return None
+    number = int(found.group())
+    return number if 0 < number < 10_000 else None
+
+
+def _year(value: object) -> int | None:
+    if isinstance(value, int):
+        return value if 1900 <= value <= 2199 else None
+    text = _text(value, 40) or ""
+    found = re.search(r"(19\d{2}|20\d{2}|21\d{2})", text)
+    return int(found.group()) if found else None
+
+
+def _classes(attrs: list[tuple[str, str | None]]) -> frozenset[str]:
+    return frozenset((dict(attrs).get("class") or "").split())
+
+
+class _Cards(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards: list[dict] = []
+        self.card: dict | None = None
+        self.field: str | None = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = _classes(list(attrs.items()))
+        name = tag.lower()
+        if name == "article" and "bs" in classes:
+            self.card = {"href": None, "rel": None, "title": None, "poster": None,
+                         "episode": None, "subtitle": None, "headline": None}
+        if self.card is None:
+            return
+        if name == "a" and "tip" in classes:
+            self.card["href"] = attrs.get("href")
+            self.card["rel"] = attrs.get("rel")
+            self.card["title"] = attrs.get("title")
+        elif name == "img" and attrs.get("itemprop") == "image":
+            self.card["poster"] = attrs.get("src")
+        elif name == "span" and "epx" in classes:
+            self.field = "episode"
+        elif name == "span" and "sb" in classes:
+            self.field = "subtitle"
+        elif name == "h2" and attrs.get("itemprop") == "headline":
+            self.field = "headline"
+
+    def handle_data(self, data):
+        if self.card is not None and self.field:
+            self.card[self.field] = (self.card.get(self.field) or "") + data
+
+    def handle_endtag(self, tag):
+        if self.field and tag.lower() in {"span", "h2"}:
+            self.field = None
+        if tag.lower() == "article" and self.card is not None:
+            self.cards.append(self.card)
+            self.card = None
+
+
+class _Details(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.data: dict = {"title": None, "synopsis": None, "genres": [], "status": None,
+                           "type": None, "poster": None}
+        self.field: str | None = None
+        self.genre_text = ""
+        self.in_genres = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = _classes(list(attrs.items()))
+        name = tag.lower()
+        if name == "img" and attrs.get("itemprop") == "image" and not self.data["poster"]:
+            self.data["poster"] = attrs.get("src")
+        elif name == "div" and "genxed" in classes:
+            self.in_genres = True
+        elif name == "a" and self.in_genres:
+            self.field, self.genre_text = "genre", ""
+        elif name == "div" and attrs.get("itemprop") == "description":
+            self.field = "synopsis"
+        elif name == "div" and "status" in classes:
+            self.field = "status"
+        elif name == "div" and "typez" in classes:
+            self.field = "type"
+        elif name == "h1" and attrs.get("itemprop") == "name":
+            self.field = "title"
+
+    def handle_data(self, data):
+        if self.field == "genre":
+            self.genre_text += data
+        elif self.field:
+            self.data[self.field] = (self.data.get(self.field) or "") + data
+
+    def handle_endtag(self, tag):
+        name = tag.lower()
+        if self.field == "genre" and name == "a":
+            genre = _text(self.genre_text, 40)
+            if genre and genre not in self.data["genres"]:
+                self.data["genres"].append(genre)
+            self.field = None
+        elif self.field and name in {"div", "h1"}:
+            self.field = None
+        if name == "div" and self.in_genres:
+            self.in_genres = False
+
+
+class _Episodes(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows: list[dict] = []
+        self.row: dict | None = None
+        self.field: str | None = None
+        self.poster: str | None = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = _classes(list(attrs.items()))
+        name = tag.lower()
+        if name == "img" and attrs.get("itemprop") == "image" and not self.poster:
+            self.poster = attrs.get("src")
+        if name == "li" and "data-index" in attrs:
+            self.row = {"href": None, "number": None, "title": None, "snapshot": self.poster}
+        if self.row is None:
+            return
+        if name == "a" and not self.row["href"]:
+            self.row["href"] = attrs.get("href")
+        elif name in {"span", "div"} and "epl-num" in classes:
+            self.field = "number"
+        elif name in {"span", "div", "h3"} and "epl-title" in classes:
+            self.field = "title"
+
+    def handle_data(self, data):
+        if self.row is not None and self.field:
+            self.row[self.field] = (self.row.get(self.field) or "") + data
+
+    def handle_endtag(self, tag):
+        if self.field and tag.lower() in {"span", "div", "h3"}:
+            self.field = None
+        if tag.lower() == "li" and self.row is not None:
+            self.rows.append(self.row)
+            self.row = None
+
+
+class _Players(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.sources: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        name = tag.lower()
+        if name == "iframe" and attrs.get("src"):
+            self.sources.append({"url": attrs["src"], "quality": None})
+        elif name == "button" and attrs.get("data-url"):
+            self.sources.append({"url": attrs["data-url"], "quality": attrs.get("data-label")})
+
+
+class AnimeLibrary:
+    def __init__(self, base_url: str, http: EgressClient, enabled: bool = True, bridge_url: str = ""):
+        self.base = (base_url or "https://kickassanime.com.es").rstrip("/")
+        self.http, self.enabled = http, enabled
+        self.bridge = bridge_url.rstrip("/")
+
+    def _bases(self) -> list[str]:
+        bases = [self.base]
+        for host in sorted(ANIME_HOSTS):
+            base = "https://" + host
+            if base not in bases:
+                bases.append(base)
+        return bases
+
+    async def _bridge_json(self, path: str, params: dict) -> dict | list:
+        try:
+            r = await self.http.get(self.bridge + path, params=params)
+        except (httpx.HTTPError, EgressBlocked):
+            log.warning("anime bridge %s could not be reached", path)
+            raise AnimeError("Anime bridge could not be reached.") from None
+        if r.status_code != 200:
+            raise AnimeError(f"Anime bridge refused the request (HTTP {r.status_code}).")
+        try:
+            return r.json()
+        except ValueError:
+            raise AnimeError("Anime bridge sent an unreadable reply.") from None
+
+    async def _html(self, path: str, params: dict | None = None) -> str:
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        last = "KickAssAnime could not be reached."
+        for base in self._bases():
+            headers = {"Accept": "text/html,application/xhtml+xml", "Referer": base + "/", "User-Agent": UA}
+            try:
+                r = await self.http.get(base + path, params=params, headers=headers)
+            except (httpx.HTTPError, EgressBlocked):
+                log.warning("anime %s request failed for %s", path, base)
+                continue
+            body = r.text.lstrip()
+            if r.status_code == 200 and ("<html" in body.lower() or "<article" in body.lower()):
+                return r.text[:1_000_000]
+            log.warning("anime %s refused/challenged at %s: status=%s", path, base, r.status_code)
+            last = f"KickAssAnime refused the request (HTTP {r.status_code})." if r.status_code != 200 else "KickAssAnime returned an anti-bot page. Try again later."
+        raise AnimeError(last)
+
+    def _titles(self, rows: object) -> list[dict]:
+        if isinstance(rows, dict):
+            rows = rows.get("results") or rows.get("data") or []
+        if not isinstance(rows, list):
+            return []
+        out = []
+        for row in rows[:MAX_ITEMS]:
+            if not isinstance(row, dict):
+                continue
+            session = _slug(row.get("session"))
+            title = _clean_title(row.get("title"))
+            if not session or not title:
+                continue
+            ident = row.get("id")
+            year = _year(row.get("year"))
+            out.append({"id": ident if isinstance(ident, int) else None, "title": title,
+                        "session": session, "year": year,
+                        "type": _text(row.get("type"), 40), "poster": _image_url(row.get("poster"))})
+        return out
+
+    def _episode_rows(self, rows: object) -> list[dict]:
+        if isinstance(rows, dict):
+            rows = rows.get("episodes") or rows.get("data") or []
+        if not isinstance(rows, list):
+            return []
+        out = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            session = _slug(row.get("session")) or _path_slug(row.get("href"))
+            number = _number(row.get("number"))
+            if not session or not number:
+                continue
+            out.append({"number": number, "title": _text(row.get("title"), 200) or f"Episode {number}",
+                        "session": session, "snapshot": _image_url(row.get("snapshot"))})
+        return out
+
+    def _page(self, rows: list[dict], page: int) -> dict:
+        pages = max(1, min(MAX_PAGE, math.ceil(len(rows) / EPISODES_PER_PAGE)))
+        start = (page - 1) * EPISODES_PER_PAGE
+        return {"episodes": rows[start:start + EPISODES_PER_PAGE], "page": page, "last_page": pages}
+
+    def _sources(self, rows: object) -> list[dict]:
+        if isinstance(rows, dict):
+            rows = rows.get("sources") or rows.get("data") or []
+        if not isinstance(rows, list):
+            return []
+        found: dict[str, dict] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            url = _player_url(row.get("url"))
+            if not url:
+                continue
+            quality = _text(row.get("quality"), 12)
+            found[url] = {"url": url, "quality": quality,
+                          "fansub": _text(row.get("fansub"), 80) or "KickAssAnime",
+                          "audio": _text(row.get("audio"), 40)}
+        return list(found.values())[:20]
+
+    def _details_view(self, data: object, ident: str) -> dict:
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if not isinstance(data, dict):
+            data = {}
+        genres = []
+        for item in data.get("genres") or []:
+            genre = _text(item, 40)
+            if genre and genre not in genres:
+                genres.append(genre)
+        return {"session": ident,
+                "title": _text(data.get("title"), 200) or ident,
+                "synopsis": _text(data.get("synopsis"), 1200) or "",
+                "genres": genres[:8],
+                "status": _text(data.get("status"), 40) or "",
+                "type": _text(data.get("type"), 40) or "",
+                "poster": _image_url(data.get("poster"))}
+
+    def _card_rows(self, page: str) -> list[dict]:
+        parser = _Cards()
+        parser.feed(page)
+        rows = []
+        for card in parser.cards:
+            session = _path_slug(card.get("href"))
+            if not session:
+                continue
+            rel = _text(card.get("rel"), 20) or ""
+            rows.append({"id": int(rel) if rel.isdigit() else None,
+                         "session": session,
+                         "title": card.get("title") or card.get("headline") or card.get("episode"),
+                         "year": card.get("episode") if _year(card.get("episode")) else None,
+                         "type": _text(card.get("subtitle"), 40),
+                         "poster": card.get("poster")})
+        return rows
+
+    async def search(self, query: str, page: int = 1) -> list[dict]:
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            return self._titles(await self._bridge_json("/search", {"q": query, "page": page}))
+        params = {"s": query}
+        if page > 1:
+            params["paged"] = page
+        return self._titles(self._card_rows(await self._html("/", params)))
+
+    async def airing(self, page: int = 1) -> list[dict]:
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            return self._titles(await self._bridge_json("/airing", {"page": page}))
+        params = {"status": "", "type": "", "order": "update", "page": page}
+        return self._titles(self._card_rows(await self._html("/series/", params)))
+
+    async def details(self, session: str) -> dict:
+        ident = _slug(session)
+        if not ident:
+            raise AnimeError("That anime link is not valid.")
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            return self._details_view(await self._bridge_json("/details", {"session": ident}), ident)
+        parser = _Details()
+        parser.feed(await self._html(f"/series/{ident}/"))
+        return self._details_view(parser.data, ident)
+
+    async def episodes(self, session: str, page: int = 1) -> dict:
+        ident = _slug(session)
+        if not ident:
+            raise AnimeError("That anime link is not valid.")
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            data = await self._bridge_json("/episodes", {"session": ident, "page": page})
+            return self._page(self._episode_rows(data), page)
+        parser = _Episodes()
+        parser.feed(await self._html(f"/series/{ident}/"))
+        return self._page(self._episode_rows(parser.rows), page)
+
+    async def sources(self, anime_session: str, episode_session: str) -> list[dict]:
+        anime_id, episode_id = _slug(anime_session), _slug(episode_session)
+        if not anime_id or not episode_id:
+            raise AnimeError("That episode link is not valid.")
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        if self.bridge:
+            return self._sources(await self._bridge_json(
+                "/sources", {"anime_session": anime_id, "episode_session": episode_id}))
+        parser = _Players()
+        parser.feed(await self._html(f"/{episode_id}/"))
+        return self._sources(parser.sources)
+
+    async def image(self, url: str) -> tuple[bytes, str]:
+        parts = urlparse(url)
+        if (parts.scheme != "https" or parts.hostname not in ANIME_IMAGE_HOSTS
+                or not IMAGE_EXT.search(parts.path)
+                or parts.username or parts.password or parts.port):
+            raise AnimeError("That picture link is not valid.")
+        if not self.enabled:
+            raise AnimeError("Anime is turned off.")
+        try:
+            target = self.bridge + "/image" if self.bridge else url
+            params = {"u": url} if self.bridge else None
+            r = await self.http.get(target, params=params)
+        except (httpx.HTTPError, EgressBlocked):
+            log.warning("anime image request failed")
+            raise AnimeError("KickAssAnime could not be reached.") from None
+        if r.status_code != 200:
+            raise AnimeError("That picture is no longer available.")
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        declared = r.headers.get("content-length", "")
+        if ctype not in IMAGE_TYPES or (declared.isdigit() and int(declared) > MAX_IMAGE_BYTES):
+            raise AnimeError("That picture is no longer available.")
+        body = r.content
+        if not body or len(body) > MAX_IMAGE_BYTES:
+            raise AnimeError("That picture is no longer available.")
+        return body, ctype

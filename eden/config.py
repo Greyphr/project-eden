@@ -89,6 +89,8 @@ class Settings:
     groq_model: str = "openai/gpt-oss-120b"        # must support tool calling
     openrouter_model: str = "openai/gpt-oss-120b"  # must support tool calling
     provider_order: tuple[str, ...] = ("gemini", "gemini-backup", "groq", "openrouter", "openai")
+    llm_rpm: int = 30                 # most calls per minute Eden makes to each AI provider; 0 = no limit
+    llm_rpm_overrides: str = ""       # per provider, e.g. "gemini=10,groq=25"; beats llm_rpm for the names listed
 
     timezone: str = "UTC"
     home_lat: float | None = None
@@ -126,6 +128,19 @@ class Settings:
     wake_service_url: str = ""            # local detection container; empty = feature off
     wake_token_file: str = ""             # shared secret for the local detection container
     extra_allowed_hosts: tuple[str, ...] = ()  # tests only
+
+    def llm_rate_limits(self) -> dict[str, int]:
+        """Calls per minute for each provider name (0 = unlimited): llm_rpm, then the overrides on top."""
+        limits = {n: max(0, self.llm_rpm) for n in self.provider_order}
+        for part in self.llm_rpm_overrides.split(","):
+            name, _, num = part.partition("=")
+            name = name.strip().lower()
+            try:
+                if name and num.strip():
+                    limits[name] = max(0, int(num))
+            except ValueError:
+                log.warning("LLM_RPM_OVERRIDES entry %r is not name=number; ignoring it.", part.strip())
+        return limits
 
     @property
     def db_path(self) -> Path:
@@ -195,6 +210,8 @@ class Settings:
             groq_model=e("GROQ_MODEL", cls.groq_model).strip(),
             openrouter_model=e("OPENROUTER_MODEL", cls.openrouter_model).strip(),
             provider_order=tuple(x.strip() for x in e("PROVIDER_ORDER", "gemini,gemini-backup,groq,openrouter,openai").split(",") if x.strip()),
+            llm_rpm=max(0, int(e("LLM_RPM", str(cls.llm_rpm)))),
+            llm_rpm_overrides=e("LLM_RPM_OVERRIDES", "").strip(),
             timezone=e("TIMEZONE", "UTC"),
             home_lat=_float("HOME_LAT"),
             home_lon=_float("HOME_LON"),

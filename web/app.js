@@ -418,8 +418,8 @@
   async function loadOwner() {
     const st = await api('/status');
     paintOwnerStats(st);
-    $('providers').replaceChildren(row(['Provider', 'Configured', 'OK', 'Failed', 'Cooldown s', 'Tokens in/out', 'Last error'], true),
-      ...st.providers.map((p) => row([p.name, p.configured, p.ok, p.fail, p.cooldown_s, `${p.in_tokens}/${p.out_tokens}`, p.last_error || ''])));
+    $('providers').replaceChildren(row(['Provider', 'Configured', 'OK', 'Failed', 'Limited', 'Limit/min', 'Cooldown s', 'Tokens in/out', 'Last error'], true),
+      ...st.providers.map((p) => row([p.name, p.configured, p.ok, p.fail, p.rate_limited, p.rate_limit_per_min || 'none', p.cooldown_s, `${p.in_tokens}/${p.out_tokens}`, p.last_error || ''])));
     $('tools').replaceChildren(row(['Tool', 'Risk', 'Roles'], true), ...st.tools.map((t) => row([t.name, t.risk, t.roles.join(', ')])));
     const a = await api('/audit?limit=30');
     $('audit').replaceChildren(row(['#', 'Time', 'Actor', 'Action', 'Detail'], true),

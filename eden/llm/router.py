@@ -1,7 +1,9 @@
 """AI router: Gemini first; then the backups in PROVIDER_ORDER (Groq, OpenRouter, OpenAI) when it fails or is rate limited.
 
 After a failure a provider is skipped for a cooldown, so a rate-limited Gemini does not slow every
-message. If every provider fails, AllProvidersFailed is raised and the caller falls back to the local
+message. Each provider can also have a local requests-per-minute cap (rate_limits), so Eden stays under
+a free tier's quota instead of earning a 429: a provider at its cap is skipped for that call, with no
+cooldown and no failure recorded, and the next provider is tried. If every provider fails, AllProvidersFailed is raised and the caller falls back to the local
 rule-based handler (no LLM needed).
 """
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import logging
 import time
 
+from ..security import RateLimiter
 from .types import Completion, Message, Provider, ProviderError
 
 
@@ -38,11 +41,15 @@ def prepare(messages: list[Message], target: str) -> list[Message]:
 
 
 class LLMRouter:
-    def __init__(self, providers: list[Provider], retry_delay: float = 0.8, cooldown_s: float = 45.0):
+    def __init__(self, providers: list[Provider], retry_delay: float = 0.8, cooldown_s: float = 45.0,
+                 rate_limits: dict[str, int] | None = None, limiter: RateLimiter | None = None):
         self.providers = providers
         self.retry_delay, self.cooldown_s = retry_delay, cooldown_s
+        self.rate_limits = {k: v for k, v in (rate_limits or {}).items() if v > 0}   # name -> calls per minute
+        self._limiter = limiter or RateLimiter()
         self._down_until: dict[str, float] = {}
-        self._stats = {p.name: {"ok": 0, "fail": 0, "last_error": None, "in_tokens": 0, "out_tokens": 0} for p in providers}
+        self._stats = {p.name: {"ok": 0, "fail": 0, "rate_limited": 0, "last_error": None, "in_tokens": 0, "out_tokens": 0}
+                       for p in providers}
 
     def _ordered(self) -> list[Provider]:
         now = time.monotonic()
@@ -56,6 +63,11 @@ class LLMRouter:
         for p in self._ordered():
             msgs = prepare(messages, p.name)
             for attempt in (1, 2):
+                limit = self.rate_limits.get(p.name, 0)
+                if limit and not self._limiter.allow(f"llm:{p.name}", limit, 60):
+                    self._stats[p.name]["rate_limited"] += 1
+                    errors.append(f"{p.name}: local rate limit of {limit} calls/min reached")
+                    break
                 try:
                     c = await p.complete(system, msgs, tools)
                 except Exception as e:
@@ -81,6 +93,6 @@ class LLMRouter:
 
     def status(self) -> list[dict]:
         now = time.monotonic()
-        return [{"name": p.name, "configured": p.available,
+        return [{"name": p.name, "configured": p.available, "rate_limit_per_min": self.rate_limits.get(p.name, 0),
                  "cooldown_s": max(0, int(self._down_until.get(p.name, 0) - now)), **self._stats[p.name]}
                 for p in self.providers]

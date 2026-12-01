@@ -167,3 +167,29 @@ def test_backup_gemini_model_is_wired_between_gemini_and_openai(settings):
     assert names == ["gemini", "gemini-backup", "groq", "openrouter", "openai"]
     assert [p.name for p in create_app(settings).state.router.providers] == ["gemini", "groq", "openrouter", "openai"]  # no gemini backup configured
     assert [p.name for p in create_app(settings).state.router.providers if p.available] == ["gemini", "openai"]  # no groq/openrouter key
+
+
+def test_llm_rate_limits_come_from_settings_and_reach_the_router(settings):
+    from dataclasses import replace
+    assert create_app(settings).state.router.rate_limits == {n: 30 for n in settings.provider_order}   # default: 30/min each
+    s = replace(settings, llm_rpm=20, llm_rpm_overrides="gemini=10, groq = 0 ,bogus,openai=x,openrouter=-3")
+    assert s.llm_rate_limits() == {"gemini": 10, "gemini-backup": 20, "groq": 0, "openrouter": 0, "openai": 20}
+    # 0 means no limit, so the router does not keep those entries
+    assert create_app(s).state.router.rate_limits == {"gemini": 10, "gemini-backup": 20, "openai": 20}
+
+
+def test_llm_rate_limit_env_vars(monkeypatch):
+    from eden.config import Settings
+    monkeypatch.setenv("LLM_RPM", "12")
+    monkeypatch.setenv("LLM_RPM_OVERRIDES", "gemini=4")
+    limits = Settings.load().llm_rate_limits()
+    assert limits["gemini"] == 4 and limits["groq"] == 12
+    monkeypatch.setenv("LLM_RPM", "0")
+    monkeypatch.delenv("LLM_RPM_OVERRIDES")
+    assert set(Settings.load().llm_rate_limits().values()) == {0}
+
+
+def test_status_shows_each_providers_limit_and_how_often_it_was_hit(make_client):
+    c, _ = make_client([])
+    row = c.get("/api/status", headers=login(c)).json()["providers"][0]
+    assert row["name"] == "gemini" and row["rate_limit_per_min"] == 30 and row["rate_limited"] == 0   # the default limit

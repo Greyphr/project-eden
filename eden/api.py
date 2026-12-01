@@ -159,7 +159,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if settings.gemini_fallback_model and settings.gemini_fallback_model != settings.gemini_model:
             by_name["gemini-backup"] = GeminiProvider(settings, http, settings.gemini_fallback_model, "gemini-backup")
         providers = [by_name[n] for n in settings.provider_order if n in by_name]
-    router = LLMRouter(providers)
+    router = LLMRouter(providers, rate_limits=settings.llm_rate_limits())
     learner = Learner(services, router, enabled=settings.auto_learn, summary_every=settings.summary_every)
     agent = ChatAgent(services, registry, gateway, router, learner=learner)
     limiter: RateLimiter = services.limiter

@@ -5,6 +5,7 @@ import pytest
 from eden.agent import ChatAgent
 from eden.llm.router import AllProvidersFailed, LLMRouter, prepare
 from eden.llm.types import Message, ProviderError, ToolCall
+from eden.security import RateLimiter
 from tests.conftest import FakeProvider, call, text
 
 
@@ -123,3 +124,75 @@ async def test_offline_unknown_request_gives_honest_message(services, registry, 
     g = FakeProvider("gemini", [ProviderError("down")])
     out = await ChatAgent(services, registry, gateway, LLMRouter([g], retry_delay=0)).handle(owner, "write me a poem")
     assert out["provider"] == "none" and "basic commands" in out["reply"]
+
+
+# ---------------------------------------------------------------- local per-provider rate limit
+class ClockedLimiter(RateLimiter):
+    """RateLimiter whose clock the test moves by hand."""
+
+    def __init__(self):
+        super().__init__()
+        self.now = 0.0
+
+    def allow(self, key, limit, window_s, now=None):
+        return super().allow(key, limit, window_s, self.now)
+
+
+async def test_provider_over_its_limit_is_skipped_without_cooldown_or_failure():
+    g = FakeProvider("gemini", [text("gemini", "1"), text("gemini", "2"), text("gemini", "3")])
+    o = FakeProvider("openai", [text("openai", "from openai")])
+    r = LLMRouter([g, o], retry_delay=0, rate_limits={"gemini": 2}, limiter=ClockedLimiter())
+    got = [(await r.complete("s", [Message(role="user", text=str(i))], [])).provider for i in range(3)]
+    assert got == ["gemini", "gemini", "openai"] and len(g.calls) == 2
+    st = r.status()[0]
+    assert st["fail"] == 0 and st["rate_limited"] == 1 and st["cooldown_s"] == 0 and st["rate_limit_per_min"] == 2
+    assert st["last_error"] is None
+
+
+async def test_limit_frees_up_after_the_minute():
+    clock = ClockedLimiter()
+    g = FakeProvider("gemini", [text("gemini", "1"), text("gemini", "2")])
+    o = FakeProvider("openai", [text("openai", "x")])
+    r = LLMRouter([g, o], rate_limits={"gemini": 1}, limiter=clock)
+    assert (await r.complete("s", [Message(role="user", text="a")], [])).provider == "gemini"
+    assert (await r.complete("s", [Message(role="user", text="b")], [])).provider == "openai"
+    clock.now += 61
+    assert (await r.complete("s", [Message(role="user", text="c")], [])).provider == "gemini"
+
+
+async def test_all_providers_at_their_limit_raises_with_a_clear_reason():
+    g = FakeProvider("gemini", [text("gemini", "1")])
+    o = FakeProvider("openai", [text("openai", "1")])
+    r = LLMRouter([g, o], rate_limits={"gemini": 1, "openai": 1}, limiter=ClockedLimiter())
+    await r.complete("s", [Message(role="user", text="a")], [])
+    await r.complete("s", [Message(role="user", text="b")], [])
+    with pytest.raises(AllProvidersFailed) as e:
+        await r.complete("s", [Message(role="user", text="c")], [])
+    assert "gemini: local rate limit of 1 calls/min" in str(e.value) and "openai: local rate limit" in str(e.value)
+    assert len(g.calls) == 1 and len(o.calls) == 1   # nothing was sent once both were at their limit
+
+
+async def test_retry_counts_against_the_limit():
+    g = FakeProvider("gemini", [ProviderError("503", retryable=True), text("gemini", "never reached")])
+    o = FakeProvider("openai", [text("openai", "ok")])
+    r = LLMRouter([g, o], retry_delay=0, rate_limits={"gemini": 1}, limiter=ClockedLimiter())
+    c = await r.complete("s", [Message(role="user", text="x")], [])
+    assert c.provider == "openai" and len(g.calls) == 1
+
+
+async def test_providers_without_a_limit_are_never_throttled():
+    g = FakeProvider("gemini", [text("gemini", str(i)) for i in range(50)])
+    r = LLMRouter([g], rate_limits={"gemini": 0, "groq": 5}, limiter=ClockedLimiter())
+    for i in range(50):
+        await r.complete("s", [Message(role="user", text="x")], [])
+    assert len(g.calls) == 50 and r.rate_limits == {"groq": 5} and r.status()[0]["rate_limit_per_min"] == 0
+
+
+async def test_agent_falls_back_to_local_commands_when_every_provider_is_at_its_limit(services, registry, gateway, owner):
+    g = FakeProvider("gemini", [text("gemini", "hello")])
+    agent = ChatAgent(services, registry, gateway,
+                      LLMRouter([g], rate_limits={"gemini": 1}, limiter=ClockedLimiter()))
+    assert (await agent.handle(owner, "hi"))["provider"] == "gemini"
+    out = await agent.handle(owner, "what time is it")
+    assert out["provider"] == "local" and "It is" in out["reply"] and "rate limit" in out["detail"]
+    assert len(g.calls) == 1

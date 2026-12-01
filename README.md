@@ -129,6 +129,7 @@ Switch the Dockerfiles to the hashed file only after it has been generated and c
 
 - **OpenAI keys start with `sk-`.** A key starting `gsk_` is a *Groq* key and OpenAI will reject it (401). The OpenAI backup is optional: leave `secrets/openai_api_key` empty if you do not have one. Groq keys go in `secrets/groq_api_key` and OpenRouter keys (`sk-or-`) in `secrets/openrouter_api_key`; set `GROQ_MODEL` / `OPENROUTER_MODEL` in `.env` (the model must support tool calling).
 - **A Gemini model can be overloaded** (HTTP 503 "high demand"). Eden waits at most 25 seconds, then switches to the next provider. Give it a same-key backup: run `docker compose run --rm eden python -m eden.cli models` to see what your key can use, then set `GEMINI_FALLBACK_MODEL=` in `.env` to a different (ideally lighter) text model and run `docker compose up -d`. After a failure Eden skips the failed model for 45 seconds, so the next message is fast.
+- **Eden rate limits its own AI calls** so a free tier's quota is not burned into 429s. `LLM_RPM` (default 30) is the most calls per minute to each provider, and `LLM_RPM_OVERRIDES=gemini=10,groq=25` sets it per provider (0 = no limit). A provider at its limit is skipped for that call and the next one is used, with no cooldown. If every provider is at its limit the chat falls back to the basic local commands, and the owner sees why. The System tab shows each provider's limit and how often it was hit.
 
 ## If something fails: run the connection check first
 

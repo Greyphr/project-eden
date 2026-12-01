@@ -204,7 +204,7 @@ async def test_live_tool_call_check_uses_the_real_gateway(tmp_path, registry):
     assert KEY not in render(checks)
 
 
-async def test_live_tool_call_sends_non_blocking_scheduling(tmp_path, registry):
+async def test_live_tool_call_with_thinking_model_sends_no_scheduling(tmp_path, registry):
     gem = FakeGemini(calls=[("c1", "get_time")])
     gem.start()
     s = settings_for(tmp_path, gem, gemini_live_model="gemini-3.8-live-thinking-preview")
@@ -212,7 +212,7 @@ async def test_live_tool_call_sends_non_blocking_scheduling(tmp_path, registry):
     tool = next(c for c in checks if c.name == "Gemini Live answers a tool call")
     assert tool.ok, tool.detail
     responses = next(m for m in gem.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
-    assert responses[0]["response"]["scheduling"] == "INTERRUPT"        # build_setup marked the tool NON_BLOCKING
+    assert "scheduling" not in responses[0]["response"]            # extended thinking does not support it
 
 
 async def test_live_tool_call_reports_no_tool_call(tmp_path, registry, monkeypatch):

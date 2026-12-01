@@ -21,7 +21,8 @@ from .db import Database
 from .devices import DeviceStore
 from .egress import EgressClient
 from .events import EventBus
-from .gateway import PolicyGateway
+from .errorlog import ErrorLog, capture as capture_errors, where
+from .gateway import PolicyGateway, secret_values
 from .llm.gemini import GeminiProvider
 from .llm.openai_compat import make_groq, make_openrouter
 from .llm.openai_provider import OpenAIProvider
@@ -33,7 +34,7 @@ from .profile import clean_name, parse_image
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
-from .tools import builtin, spotify, web as webtools
+from .tools import builtin, diagnostics, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
@@ -119,6 +120,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         users=UserStore(db, settings.session_hours, settings.max_failed_logins, settings.lockout_minutes),
         memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http, events=events)
     configure_voice_events(events)
+    services.errors = ErrorLog(db, secret_values(settings))
+    capture_errors(services.errors)
     services.spotify = spotify.SpotifyService(services)
     services.web = webtools.WebService(services)
     videos = YouTubeVideos(settings.youtube_api_key, http)
@@ -131,6 +134,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     builtin.register(registry)
     spotify.register(registry)
     webtools.register(registry)
+    diagnostics.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -170,7 +174,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
-        log.error("unhandled %s on %s", type(exc).__name__, request.url.path)
+        log.error("unhandled %s on %s", type(exc).__name__, request.url.path, extra={"where": where(exc)})
         return JSONResponse({"detail": "Server error."}, status_code=500)
 
     def client_ip(request: Request) -> str:

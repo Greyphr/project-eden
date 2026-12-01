@@ -64,3 +64,16 @@ def test_documented_default_matches_code():
     root = Path(__file__).parents[1]
     assert "3 minutes" in (root / "README.md").read_text(encoding="utf-8")
     assert "default 180" in (root / "wake" / "README.md").read_text(encoding="utf-8")
+
+
+async def test_pending_command_holds_the_session_open_until_it_finishes():
+    feed = Feed()
+    sock = _SessionSocket(Hub(0.05), feed)
+    await sock.send_json({"type": "turn_complete"})          # earlier answer: window running
+    await sock.send_json({"type": "command", "pending": True})
+    await sock.send_json({"type": "turn_complete"})          # filler turn while the command still runs
+    await asyncio.sleep(0.12)
+    assert feed.items == []
+    await sock.send_json({"type": "command", "pending": False})
+    await asyncio.sleep(0.12)
+    assert stops(feed)

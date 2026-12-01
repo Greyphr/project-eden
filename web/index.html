@@ -317,27 +317,33 @@
         <!-- ============================ Anime -->
         <section id="tab-anime" class="tab anime-tab" hidden>
           <article class="card anime-card">
-            <header class="t-head anime-head">
-              <div><h2>Anime</h2><p class="muted small">Search the catalogue, open a title, and watch its episodes here.</p></div>
-            </header>
+            <h2 class="sr">Anime</h2>
             <form id="anime-form" class="anime-search" role="search">
               <i class="ico" data-icon="search"></i>
-              <input id="anime-search" type="search" maxlength="120" placeholder="Search anime" autocomplete="off" aria-label="Search anime">
-              <button type="submit">Search</button>
+              <input id="anime-search" type="search" maxlength="120" placeholder="Search for anime titles" autocomplete="off" aria-label="Search anime">
+              <button type="submit" class="sr">Search</button>
             </form>
             <p id="anime-status" class="muted small" role="status"></p>
             <section id="anime-feature" class="anime-feature" hidden>
               <img id="anime-feature-art" class="anime-feature-art" alt="" loading="lazy">
+              <img id="anime-feature-poster" class="anime-feature-poster" alt="" loading="lazy">
               <div class="anime-feature-body">
-                <p id="anime-feature-kicker" class="muted small"></p>
+                <p id="anime-feature-kicker" class="anime-pill"></p>
+                <div id="anime-feature-genres" class="anime-genres"></div>
                 <h3 id="anime-feature-title"></h3>
-                <p id="anime-feature-meta" class="muted small"></p>
+                <p id="anime-feature-meta" class="anime-feature-text"></p>
                 <div class="anime-feature-actions">
-                  <button id="anime-feature-info" type="button">More info</button>
-                  <button id="anime-feature-play" type="button" class="ghost">Play latest</button>
+                  <button id="anime-feature-play" type="button" class="anime-watch"><i class="ico" data-icon="play"></i><span>Watch Now</span></button>
+                  <button id="anime-feature-info" type="button" class="anime-more" aria-label="More info" title="More info">&#8943;</button>
                 </div>
               </div>
+              <div id="anime-dots" class="anime-dots"></div>
             </section>
+            <section id="anime-continue" class="anime-shelf" hidden>
+              <header class="anime-shelf-head"><h3>Continue Watching</h3><button id="anime-continue-all" type="button" class="anime-see" aria-expanded="false">See All</button></header>
+              <div id="anime-continue-row" class="anime-continue-row"></div>
+            </section>
+            <header id="anime-list-head" class="anime-shelf-head" hidden><h3 id="anime-list-title">You Might Like</h3><button id="anime-list-all" type="button" class="anime-see" aria-expanded="false">See All</button></header>
             <div id="anime-results" class="anime-grid"></div>
             <section id="anime-detail" class="anime-detail" hidden>
               <button id="anime-back" type="button" class="ghost anime-back">Back to catalogue</button>

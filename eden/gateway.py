@@ -16,6 +16,7 @@ import httpx
 from pydantic import ValidationError
 
 from .egress import EgressBlocked
+from .errorlog import where
 from .llm.types import scrub
 from .services import Services
 from .tools.base import Risk, ToolContext, ToolError, ToolRegistry, ToolSpec, clean_schema
@@ -23,6 +24,12 @@ from .users import User
 
 APPROVAL_TTL_S = 120
 log = logging.getLogger("eden.gateway")
+
+
+def secret_values(settings) -> tuple[str, ...]:
+    """Every setting that must never appear in a log or a message."""
+    return tuple(str(v) for k, v in vars(settings).items()
+                 if v and isinstance(v, str) and any(w in k.lower() for w in ("key", "token", "secret", "pass", "proxy")))
 
 
 @dataclass
@@ -169,14 +176,14 @@ class PolicyGateway:
         return ToolResult("denied", message=message)
 
     def _secrets(self) -> tuple[str, ...]:
-        return tuple(str(v) for k, v in vars(self.s.settings).items()
-                     if v and isinstance(v, str) and any(w in k.lower() for w in ("key", "token", "secret", "pass")))
+        return secret_values(self.s.settings)
 
     def _fail(self, actor: str, spec: ToolSpec, e: Exception, message: str) -> ToolResult:
         error_type = type(e).__name__
         error_msg = scrub(str(e), *self._secrets())[:200]
         # A raw traceback could repeat a secret from the exception text, so log the scrubbed summary only.
-        log.exception("Tool %s failed (%s): %s", spec.name, error_type, error_msg, exc_info=False)
+        log.exception("Tool %s failed (%s): %s", spec.name, error_type, error_msg, exc_info=False,
+                      extra={"where": where(e)})
         self.s.audit.append(actor, "tool.error", {"tool": spec.name, "error": error_type,
                                                   "error_type": error_type, "error_msg": error_msg})
         return ToolResult("error", message=message)

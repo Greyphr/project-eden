@@ -46,6 +46,9 @@ def build_system_prompt(user: User, facts: list[Fact], builder_name: str, timezo
         abilities += ", report the weather at home"
     abilities += ", and control Spotify (for owner and family)."
     called = user.preferred_name or user.display_name
+    diagnostics = ("- If something failed, or they ask what went wrong, call read_system_logs before answering. Explain "
+                   "only what the entries show; if they show nothing, say you found no cause. You can read logs, not "
+                   "change code or settings.\n" if user.role == "owner" else "")
     return f"""You are Eden, a personal home assistant and AI companion.
 
 ABOUT YOU
@@ -77,7 +80,7 @@ HOW TO USE MEMORY
 - Risky actions need the owner's approval in the admin panel. You can never approve anything yourself. If a tool says approval is required, tell the person to approve it in the panel.
 - If a tool returns an error or denial, tell the person the actual reason from its message in plain words. Never say 'a system error occurred'.
 - If you do not know something, say so. Do not invent facts about the person.
-
+{diagnostics}
 STYLE
 {style}
 

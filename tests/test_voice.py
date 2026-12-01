@@ -130,15 +130,15 @@ def test_full_voice_turn(voice_env):
     assert s.memory.list_facts(1) == [] and c.app.state.gateway.list_pending(s.users.get(1)) == []
 
 
-def test_live_tool_response_scheduling_follows_non_blocking_docs():
+def test_live_tool_response_never_sends_scheduling():
     body = {"status": "ok"}
     plain = build_live_tool_response("c1", "get_time", body, "gemini-3.8-live")
     thinking = build_live_tool_response("c1", "get_time", body, "gemini-3.8-live-thinking-preview")
     assert plain == {"id": "c1", "name": "get_time", "response": {"result": body}}
-    assert thinking["response"] == {"result": body, "scheduling": "INTERRUPT"}
+    assert thinking["response"] == {"result": body}      # unsupported on extended thinking
 
 
-def test_thinking_live_tool_response_is_sent_with_scheduling(tmp_path):
+def test_thinking_live_tool_response_is_sent_without_scheduling(tmp_path):
     c, _, fake = make_voice_env(tmp_path / "thinking", calls=[("t1", "get_time")],
                                 settings_overrides={"gemini_live_model": "gemini-3.8-live-thinking-preview"})
     login(c)
@@ -151,7 +151,7 @@ def test_thinking_live_tool_response_is_sent_with_scheduling(tmp_path):
                 break
         ws.send_json({"type": "stop"})
     resp = next(m for m in fake.received if "toolResponse" in m)["toolResponse"]["functionResponses"]
-    assert resp[0]["response"]["scheduling"] == "INTERRUPT"
+    assert "scheduling" not in resp[0]["response"]
 
 
 def test_live_key_is_sent_in_a_header_not_the_url(voice_env):
@@ -304,3 +304,29 @@ def test_a_closed_upstream_does_not_break_the_session(tmp_path):
             break
         time.sleep(0.05)
     assert any(e["action"] == "voice.end" for e in s.audit.tail())
+
+
+def test_wake_session_does_not_go_idle_while_a_command_runs(tmp_path, monkeypatch):
+    c, s, fake = make_voice_env(tmp_path / "busy", calls=[("t1", "get_time")],
+                                settings_overrides={"wake_idle_seconds": 0.2})
+    from eden.gateway import ToolResult
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.8)             # longer than the idle window, with no audio arriving
+        return ToolResult("ok", data={})
+
+    monkeypatch.setattr(c.app.state.gateway, "invoke", slow)
+    _, token = c.app.state.services.devices.create(1, "pc")
+    with c.websocket_connect("/ws/wake", headers={"authorization": f"Bearer {token}"}) as ws:
+        ws.send_json({"type": "wake", "preroll_frames": 0})
+        ws.send_bytes(b"\x00\x01" * 160)       # the command; no audio after this
+        seen = []
+        while "turn_complete" not in seen or {"type": "command", "pending": False} not in seen:
+            m = ws.receive()
+            assert m.get("type") != "websocket.close", seen
+            if m.get("text"):
+                j = json.loads(m["text"])
+                seen.append("turn_complete" if j["type"] == "turn_complete" else j)
+        ws.send_json({"type": "stop"})
+    assert {"type": "command", "pending": True} in seen
+    assert any("toolResponse" in m for m in fake.received)

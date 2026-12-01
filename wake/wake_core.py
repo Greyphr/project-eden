@@ -138,11 +138,22 @@ class PlaybackBuffer:
 class IdleTracker:
     """When should a wake session end? When nobody has said anything for a while and Eden is not talking.
     `no_speech_s` is the patience for someone who said only the wake word; `idle_s` is the pause after a reply
-    (time to ask a follow-up before Eden goes back to listening)."""
+    (time to ask a follow-up before Eden goes back to listening). It never expires while the server says a command
+    is still pending, up to `max_pending_s` in case the "finished" message is lost."""
 
-    def __init__(self, no_speech_s: float = 10.0, idle_s: float = 8.0, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, no_speech_s: float = 10.0, idle_s: float = 8.0, clock: Callable[[], float] = time.monotonic,
+                 max_pending_s: float = 180.0):
         self.no_speech_s, self.idle_s, self.clock = no_speech_s, idle_s, clock
         self.last, self.engaged = clock(), False
+        self.max_pending_s, self.pending_since = max_pending_s, None
+
+    def command(self, pending: bool) -> None:
+        if pending:
+            if self.pending_since is None:
+                self.pending_since = self.clock()
+        elif self.pending_since is not None:
+            self.pending_since = None
+            self.last, self.engaged = self.clock(), True   # the follow-up window starts now
 
     def user_spoke(self) -> None:
         self.last, self.engaged = self.clock(), True
@@ -152,6 +163,8 @@ class IdleTracker:
 
     def expired(self, busy: bool) -> bool:
         if busy:
+            return False
+        if self.pending_since is not None and self.clock() - self.pending_since < self.max_pending_s:
             return False
         return self.clock() - self.last > (self.idle_s if self.engaged else self.no_speech_s)
 
@@ -280,7 +293,9 @@ class Session:
             except ValueError:
                 continue
             kind = m.get("type") if isinstance(m, dict) else None
-            if kind == "interrupted":
+            if kind == "command":
+                self.idle.command(bool(m.get("pending")))
+            elif kind == "interrupted":
                 self.player.flush()
             elif kind == "speaker":
                 self._on_speaker(m)

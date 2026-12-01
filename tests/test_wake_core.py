@@ -266,3 +266,20 @@ def test_host_client_bounds_the_queue_and_scores_off_the_event_loop():
     assert "mic.get_nowait()" in src                  # oldest frame dropped, audio callback never blocked
     assert "run_in_executor(None, detector.score, chunk)" in src
     assert "LogForwarder(ws, log=log)" in src and "await forwarder.drain()" in src
+
+
+def test_idle_waits_for_a_pending_command():
+    from wake.wake_core import IdleTracker
+    now = [0.0]
+    idle = IdleTracker(10, 8, clock=lambda: now[0], max_pending_s=100)
+    idle.command(True)
+    now[0] = 50
+    assert not idle.expired(False)
+    idle.command(False)                      # finished: the follow-up window starts now
+    now[0] = 57
+    assert not idle.expired(False)
+    now[0] = 59
+    assert idle.expired(False)
+    idle.command(True)                       # a lost "finished" message cannot hold the session for ever
+    now[0] = 200
+    assert idle.expired(False)

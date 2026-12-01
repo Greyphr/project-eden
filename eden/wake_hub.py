@@ -86,12 +86,14 @@ class _SessionSocket:
     """The only voice-session boundary: feed it queued wake audio, forward replies to the browser.
 
     A completed answer starts a follow-up window instead of ending the session, so the person can ask
-    another question without saying the wake word again. New audio cancels the pending stop.
+    another question without saying the wake word again. New audio cancels the pending stop, and the window
+    never runs while a command is still being worked on.
     """
 
     def __init__(self, hub: "WakeHub", feed: SessionFeed):
         self._hub, self._feed, self._stop_queued = hub, feed, False
         self._followup: asyncio.Task | None = None
+        self._pending = False
 
     def _cancel_followup(self) -> None:
         if self._followup is not None and not self._followup.done():
@@ -121,7 +123,14 @@ class _SessionSocket:
         return await self._feed.receive()
 
     async def send_json(self, payload: dict) -> None:
-        if payload.get("type") == "turn_complete" and not self._stop_queued:
+        kind = payload.get("type")
+        if kind == "command":
+            was, self._pending = self._pending, bool(payload.get("pending"))
+            if self._pending:
+                self._cancel_followup()
+            elif was and not self._stop_queued:
+                self._schedule_stop()
+        elif kind == "turn_complete" and not self._pending and not self._stop_queued:
             self._schedule_stop()
         await self._hub._send_json(payload)
 

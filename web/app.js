@@ -1706,6 +1706,9 @@
   const ANIME_PLAYER_HOSTS = ['www.blogger.com'];
   let animeReady = false, animeBusy = false, animeOpening = false;
   let animeFeatured = null, animeCurrent = null;
+  let animeSlides = [], animeQuery = '';
+  const animeInfo = new Map();     // title details already fetched for the banner
+  const ANIME_SLIDES = 4, ANIME_HISTORY = 12;
 
   function animeSafeUrl(value) {
     try {
@@ -1729,23 +1732,86 @@
     $('anime-player').hidden = true;
   }
 
+  // What was watched is remembered in this browser only, per signed-in person.
+  const animeHistoryKey = () => 'anime-watch:' + ((me && me.user && me.user.name) || '');
+
+  function animeHistory() {
+    try {
+      const rows = JSON.parse(pref.get(animeHistoryKey()) || '[]');
+      return Array.isArray(rows) ? rows.filter((r) => r && typeof r.session === 'string' && typeof r.title === 'string'
+        && typeof r.episode === 'string').slice(0, ANIME_HISTORY) : [];
+    } catch (_) { return []; }
+  }
+
+  function animeRemember(a, ep) {
+    const poster = typeof a.poster === 'string' && a.poster.startsWith('/api/anime/image?u=') ? a.poster : '';
+    const row = { session: a.session, title: a.title, poster, episode: ep.session, number: ep.number };
+    pref.set(animeHistoryKey(), JSON.stringify([row, ...animeHistory().filter((r) => r.session !== a.session)].slice(0, ANIME_HISTORY)));
+    animeContinue();
+  }
+
+  function animeContinue() {
+    const rows = animeHistory();
+    $('anime-continue-row').replaceChildren(...rows.map((r) => {
+      const card = el('button', { type: 'button', className: 'anime-resume' });
+      if (r.poster.startsWith('/api/anime/image?u=')) card.append(el('img', { src: r.poster, alt: '', loading: 'lazy' }));
+      card.append(el('span', { className: 'anime-resume-text' },
+        el('strong', { textContent: r.title }), el('span', { textContent: 'Episode ' + r.number })));
+      card.addEventListener('click', () => animeOpen(r, false, { session: r.episode, number: r.number }));
+      return card;
+    }));
+    $('anime-continue').hidden = !rows.length || !!animeQuery || !$('anime-detail').hidden;
+  }
+
+  function animeExpand(button, row, open) {
+    row.classList.toggle('all', open);
+    button.textContent = open ? 'Show Less' : 'See All';
+    button.setAttribute('aria-expanded', String(open));
+  }
+
   function animeCatalogue() {
     closeAnimePlayer();
     $('anime-detail').hidden = true;
-    $('anime-feature').hidden = !animeFeatured;
+    $('anime-feature').hidden = !animeFeatured || !!animeQuery;
     $('anime-results').hidden = false;
+    $('anime-list-head').hidden = !$('anime-results').children.length;
     $('anime-status').textContent = '';
-    $('anime-results').scrollIntoView({ block: 'nearest' });
+    animeContinue();
+    $('anime-form').scrollIntoView({ block: 'nearest' });
   }
 
-  function animeFeature(a) {
+  async function animeFeature(a) {
     animeFeatured = a || null;
-    $('anime-feature').hidden = !a;
+    $('anime-feature').hidden = !a || !!animeQuery;
     if (!a) return;
     animeSetImage($('anime-feature-art'), a.poster);
-    $('anime-feature-kicker').textContent = [a.type, 'Featured'].filter(Boolean).join(' · ');
+    animeSetImage($('anime-feature-poster'), a.poster);
+    $('anime-feature-kicker').textContent = 'Recently updated';
     $('anime-feature-title').textContent = a.title;
-    $('anime-feature-meta').textContent = a.year ? 'Updated ' + a.year : 'Open the title to see episodes.';
+    [...$('anime-dots').children].forEach((d, i) => d.setAttribute('aria-current', String(animeSlides[i] === a)));
+    const paint = (info) => {
+      $('anime-feature-genres').replaceChildren(...((info && info.genres) || []).slice(0, 3).map(
+        (g) => el('span', { className: 'chip', textContent: g })));
+      $('anime-feature-meta').textContent = (info && info.synopsis) || 'Open the title to see episodes.';
+    };
+    paint(animeInfo.get(a.session));
+    if (animeInfo.has(a.session)) return;
+    try {
+      const info = await api('/anime/details?session=' + encodeURIComponent(a.session));
+      animeInfo.set(a.session, info);
+      if (animeFeatured === a) paint(info);   // ignore a reply for a slide that is no longer showing
+    } catch (_) { /* the banner works without a description */ }
+  }
+
+  function animeBanner(rows) {
+    animeSlides = rows.slice(0, ANIME_SLIDES);
+    $('anime-dots').replaceChildren(...(animeSlides.length > 1 ? animeSlides : []).map((a, i) => {
+      const dot = el('button', { type: 'button', title: a.title });
+      dot.setAttribute('aria-label', 'Show ' + a.title);
+      dot.addEventListener('click', () => animeFeature(a));
+      return dot;
+    }));
+    animeFeature(animeSlides[0] || null);
   }
 
   function animeCard(a) {
@@ -1764,15 +1830,19 @@
     $('anime-status').textContent = query ? 'Searching…' : 'Loading anime…';
     try {
       const d = await api(query ? '/anime/search?q=' + encodeURIComponent(query) : '/anime/airing');
-      animeCatalogue();
+      animeQuery = query;
       $('anime-results').replaceChildren(...d.results.map(animeCard));
-      animeFeature(d.results[0] || null);
+      $('anime-list-title').textContent = query ? 'Search results' : 'You Might Like';
+      $('anime-list-all').hidden = !!query;
+      animeExpand($('anime-list-all'), $('anime-results'), !!query);
+      if (query) animeFeatured = null; else animeBanner(d.results);
+      animeCatalogue();
       $('anime-status').textContent = d.results.length ? '' : 'Nothing found.';
     } catch (err) { animeFail(err); }
     finally { animeBusy = false; }
   }
 
-  async function animeOpen(a, autoplay = false) {
+  async function animeOpen(a, autoplay = false, resume = null) {
     if (animeOpening || !a || !a.session) return;
     animeOpening = true;
     $('anime-status').textContent = 'Loading anime…';
@@ -1802,11 +1872,15 @@
       });
       $('anime-feature').hidden = true;
       $('anime-results').hidden = true;
+      $('anime-list-head').hidden = true;
+      $('anime-continue').hidden = true;
       $('anime-detail').hidden = false;
       $('anime-status').textContent = current.episodes.length
         ? current.episodes.length + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
       $('anime-detail').scrollIntoView({ block: 'start', behavior: 'smooth' });
-      if (autoplay && current.episodes.length) {
+      if (resume) {
+        await animePlay(current, current.episodes.find((ep) => ep.session === resume.session) || resume);
+      } else if (autoplay && current.episodes.length) {
         await animePlay(current, current.episodes[current.episodes.length - 1]);
       }
     } catch (err) { animeFail(err); }
@@ -1830,6 +1904,7 @@
       $('anime-frame').replaceChildren(frame);
       $('anime-source').textContent = (source.quality || 'video') + ' · ' + (source.fansub || 'unknown fansub');
       $('anime-player').hidden = false;
+      animeRemember(a, ep);
       $('anime-status').textContent = '';
       $('anime-player').scrollIntoView({ block: 'nearest' });
     } catch (err) { animeFail(err); }
@@ -1846,6 +1921,11 @@
     $('anime-feature-play').addEventListener('click', () => animeOpen(animeFeatured, true));
     $('anime-back').addEventListener('click', animeCatalogue);
     $('anime-close').addEventListener('click', closeAnimePlayer);
+    for (const [button, row] of [['anime-continue-all', 'anime-continue-row'], ['anime-list-all', 'anime-results']]) {
+      $(button).addEventListener('click', () => animeExpand($(button), $(row), !$(row).classList.contains('all')));
+    }
+    $('anime-search').addEventListener('input', () => { if (!$('anime-search').value && animeQuery) animeResults(''); });
+    animeContinue();
     animeResults('');
   }
 

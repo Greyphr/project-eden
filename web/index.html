@@ -43,11 +43,7 @@
         <button data-tab="chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
         <button data-tab="memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
         <button data-tab="approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
-        <button data-tab="voiceid"><i class="ico" data-icon="user-check"></i><span class="lbl">Voice ID</span></button>
-        <button data-tab="voicelog"><i class="ico" data-icon="activity"></i><span class="lbl">Voice log</span></button>
-        <button data-tab="spotify"><i class="ico" data-icon="music"></i><span class="lbl">Spotify</span></button>
-        <button data-tab="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span class="lbl">Anime</span></button>
-          <button data-tab="manga" id="manga-tab"><i class="ico" data-icon="book"></i><span class="lbl">Manga</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
+        <button data-tab="media"><i class="ico" data-icon="music"></i><span class="lbl">Media</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
         <button data-tab="owner" id="owner-tab" hidden><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
         <button data-tab="settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
       </nav>
@@ -86,7 +82,7 @@
           <div id="cmd-list" class="cmd-list glass" role="listbox" hidden></div>
         </div>
         <button id="dial-open" type="button" class="icon-btn glass-btn" aria-label="Open quick launch" aria-haspopup="dialog"><i class="ico" data-icon="dial"></i></button>
-        <button id="bell" type="button" class="icon-btn glass-btn" data-go="approvals" aria-label="Approvals"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
+        <button id="bell" type="button" class="icon-btn glass-btn" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
         <div class="chip-user"><span id="chip-avatar" class="avatar sm" aria-hidden="true">E</span><span id="chip-name"></span></div>
       </header>
 
@@ -182,6 +178,21 @@
               <header class="w-head"><h2>System status</h2><button type="button" class="ghost sm" id="home-status-refresh">Refresh</button></header>
               <div id="home-status" class="home-status"></div>
             </article>
+
+            <article class="widget glass anime-news-widget" data-widget="anime-news-schedule" hidden>
+              <header class="w-head"><h2>AnimeSchedule</h2><button type="button" class="ghost sm" id="home-anime-schedule-refresh">Refresh</button></header>
+              <div id="home-anime-schedule" class="anime-news-list"></div>
+            </article>
+
+            <article class="widget glass anime-news-widget" data-widget="anime-news-livechart" hidden>
+              <header class="w-head"><h2>LiveChart schedule</h2><button type="button" class="ghost sm" id="home-anime-livechart-refresh">Refresh</button></header>
+              <div id="home-anime-livechart" class="anime-news-list"></div>
+            </article>
+
+            <article class="widget glass anime-track-widget" data-widget="anime-tracker" hidden>
+              <header class="w-head"><h2>Anime tracker</h2><button type="button" class="ghost sm" id="home-anime-tracker-refresh">Refresh</button></header>
+              <div id="home-anime-tracker" class="anime-track-list"></div>
+            </article>
           </div>
         </section>
 
@@ -218,40 +229,17 @@
           <div id="approvals"></div>
         </section>
 
-        <!-- ============================ Voice ID -->
-        <section id="tab-voiceid" class="tab card" hidden>
-          <header class="t-head"><div><h2>Voice ID</h2><p id="vid-status" class="muted"></p></div></header>
-          <p class="muted small">Eden compares your voice with a voiceprint stored on this PC (encrypted). Your recordings are analysed
-            on this PC and are not kept. If a voice does not match, voice sessions drop to basic help (time and weather only).
-            Only enrol yourself, and only with your own consent.</p>
-          <div id="vid-enrol-box">
-            <label>Your passphrase <input id="vid-pass" type="password" autocomplete="current-password" maxlength="256"></label>
-            <button id="vid-start">Enrol my voice</button>
-          </div>
-          <div id="vid-step" hidden>
-            <p>Recording <strong id="vid-n"></strong>. Press Record, read this aloud, then press Stop:</p>
-            <blockquote id="vid-prompt" class="prompt"></blockquote>
-            <button id="vid-record">Record</button> <span id="vid-msg" class="muted"></span>
-          </div>
-          <hr>
-          <p><button id="vid-test" class="ghost">Test my voice (4 seconds)</button> <span id="vid-test-result"></span></p>
-          <p><button id="vid-delete" class="ghost danger">Delete my voiceprint</button> <span class="muted small">(needs your passphrase above)</span></p>
-        </section>
-
-        <!-- ============================ Voice log -->
-        <section id="tab-voicelog" class="tab card" hidden>
-          <header class="t-head"><div><h2>Voice log</h2><p class="muted small">A live record of voice sessions, including sessions started by a wake-word device. Audio and tool arguments are never shown.</p></div></header>
-          <div class="row voicelog-controls">
-            <button id="voicelog-pause" type="button" class="ghost" aria-pressed="false">Pause</button>
-            <button id="voicelog-copy" type="button" class="ghost">Copy log</button>
-            <span id="voicelog-status" class="muted small"></span>
-          </div>
-          <div id="voicelog-filters" class="filters" aria-label="Filter voice events"></div>
-          <div id="voicelog-lines" class="voice-log" aria-live="polite"></div>
-        </section>
-
-        <!-- ============================ Spotify -->
-        <section id="tab-spotify" class="tab spotify-tab" hidden>
+        <!-- ============================ Media -->
+        <section id="tab-media" class="tab media" hidden>
+          <nav id="media-tabs" class="subnav" aria-label="Media">
+            <button type="button" data-media="spotify" class="active"><i class="ico" data-icon="music"></i><span>Music</span></button>
+            <button type="button" data-media="youtube" id="youtube-tab" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
+            <button type="button" data-media="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span>Anime</span></button>
+            <button type="button" data-media="manga" id="manga-tab"><i class="ico" data-icon="book"></i><span>Manga</span></button>
+          </nav>
+          <div class="media-workspace">
+            <!-- ============================ Spotify -->
+            <section id="tab-spotify" class="media-pane spotify-tab" hidden>
           <article id="sp-connect" class="card sp-connect" hidden>
             <div class="t-head">
               <div><h2>Spotify</h2><p id="spotify-status" class="muted"></p></div>
@@ -298,23 +286,35 @@
                   </article>
 
                   <div class="sp-block">
-                    <div class="w-head"><h3>Playlists for you</h3><button type="button" class="ghost sm" data-sec-go="playlists">See all</button></div>
+                    <div class="w-head"><h4>Playlists</h4><button type="button" class="ghost sm" data-sec-go="playlists">See all</button></div>
                     <div id="sp-playlists-row" class="pl-grid"></div>
                   </div>
                   <div class="sp-block">
-                    <div class="w-head"><h3>Popular for you</h3><button type="button" class="ghost sm" data-sec-go="top">See all</button></div>
+                    <div class="w-head"><h4>Top tracks</h4><button type="button" class="ghost sm" data-sec-go="top">See all</button></div>
                     <div id="sp-popular" class="tracks"></div>
+                  </div>
+                  <div class="sp-block">
+                    <div class="w-head"><h4>Recently played</h4><button type="button" class="ghost sm" data-sec-go="recent">See all</button></div>
+                    <div id="sp-overview-recent" class="tracks"></div>
                   </div>
                 </section>
 
-                <section class="sp-sec" data-sec="search" hidden>
-                  <div class="w-head"><h3 id="sp-list-title">Search</h3></div>
-                  <div id="sp-list" class="tracks" aria-live="polite"></div>
-                </section>
-
                 <section class="sp-sec" data-sec="playlists" hidden>
-                  <div class="w-head"><h3>Your playlists</h3></div>
-                  <div id="sp-playlists" class="pl-grid big"></div>
+                  <div id="sp-playlists-main">
+                    <div class="w-head"><h3>Your playlists</h3></div>
+                    <div id="sp-playlists" class="pl-grid big"></div>
+                  </div>
+                  <div id="sp-playlist-detail" hidden>
+                    <div class="w-head sp-playlist-head">
+                      <button type="button" id="sp-playlist-back" class="ghost sm">Back to playlists</button>
+                      <div class="sp-playlist-meta">
+                        <h3 id="sp-playlist-title"></h3>
+                        <p id="sp-playlist-sub" class="muted small"></p>
+                      </div>
+                      <button type="button" id="sp-playlist-play" class="listen sm"><i class="ico" data-icon="play"></i><span>Play playlist</span></button>
+                    </div>
+                    <div id="sp-playlist-tracks" class="tracks" aria-live="polite"></div>
+                  </div>
                 </section>
 
                 <section class="sp-sec" data-sec="top" hidden>
@@ -331,6 +331,11 @@
                 <section class="sp-sec" data-sec="recent" hidden>
                   <div class="w-head"><h3>Recently played</h3></div>
                   <div id="sp-recent" class="tracks"></div>
+                </section>
+
+                <section class="sp-sec" data-sec="search" hidden>
+                  <div class="w-head"><h3 id="sp-list-title">Search</h3></div>
+                  <div id="sp-list" class="tracks" aria-live="polite"></div>
                 </section>
               </div>
 
@@ -353,8 +358,35 @@
           </div>
         </section>
 
-        <!-- ============================ Manga -->
-        <section id="tab-manga" class="tab manga-tab" hidden>
+            <!-- ============================ YouTube -->
+            <section id="tab-youtube" class="media-pane youtube-tab" hidden>
+              <article class="card yt-card">
+                <div class="t-head">
+                  <div><h2>YouTube</h2><p class="muted small">Search and play videos without leaving Eden.</p></div>
+                </div>
+                <form id="yt-form" class="yt-search" role="search">
+                  <i class="ico" data-icon="search" aria-hidden="true"></i>
+                  <input id="yt-search" type="search" maxlength="120" placeholder="Search YouTube" autocomplete="off" aria-label="Search YouTube">
+                  <button type="submit" class="listen sm"><i class="ico" data-icon="play"></i><span>Search</span></button>
+                </form>
+                <p id="yt-status" class="muted small" role="status">Search for a video to get started.</p>
+                <div id="yt-player" class="yt-player" hidden>
+                  <div class="yt-frame-wrap"><div id="yt-frame"></div></div>
+                  <div class="yt-now">
+                    <div class="yt-now-text">
+                      <h3 id="yt-title"></h3>
+                      <p id="yt-channel" class="muted small"></p>
+                      <p id="yt-desc" class="muted small"></p>
+                    </div>
+                    <button id="yt-close" type="button" class="ghost sm">Close video</button>
+                  </div>
+                </div>
+                <div id="yt-results" class="yt-results"></div>
+              </article>
+            </section>
+
+            <!-- ============================ Manga -->
+            <section id="tab-manga" class="media-pane manga-tab" hidden>
           <article class="card manga-card anime-card">
             <h2 class="sr">Manga</h2>
             <div class="manga-topbar">
@@ -400,6 +432,13 @@
               <div class="manga-reader-head">
                 <button id="manga-reader-back" type="button" class="ghost anime-back">Back to chapters</button>
                 <strong id="manga-reader-title"></strong>
+                <div class="manga-auto">
+                  <button id="manga-auto-toggle" type="button" class="ghost sm" aria-pressed="false">Auto scroll</button>
+                  <label class="manga-speed">Speed
+                    <input id="manga-auto-speed" type="number" min="1" max="200" step="1" value="24" aria-label="Auto scroll speed">
+                    <span class="muted small">px/s</span>
+                  </label>
+                </div>
               </div>
               <div id="manga-pages" class="manga-pages"></div>
               <div class="manga-reader-nav anime-feature-actions">
@@ -410,8 +449,8 @@
           </article>
         </section>
 
-        <!-- ============================ Anime -->
-        <section id="tab-anime" class="tab anime-tab" hidden>
+            <!-- ============================ Anime -->
+            <section id="tab-anime" class="media-pane anime-tab" hidden>
           <article class="card anime-card">
             <h2 class="sr">Anime</h2>
             <form id="anime-form" class="anime-search" role="search">
@@ -460,12 +499,20 @@
                   <p id="anime-synopsis" class="anime-synopsis"></p>
                   <div class="anime-feature-actions">
                     <button id="anime-detail-play" type="button" class="anime-cta primary"><i class="ico" data-icon="play"></i><span id="anime-detail-play-label">Watch Now</span></button>
+                    <button id="anime-dub" type="button" class="anime-cta secondary" hidden>Find English dub</button>
                     <button id="anime-detail-info" type="button" class="anime-cta secondary" aria-expanded="false">More Info</button>
                   </div>
                 </div>
               </div>
               <section id="anime-player" class="anime-player" hidden>
                 <div id="anime-frame" class="anime-frame"></div>
+                <div id="anime-hls-controls" class="anime-hls-controls" hidden>
+                  <label class="anime-hls-control"><span>Quality</span>
+                    <select id="anime-quality" aria-label="Video quality"></select></label>
+                  <label class="anime-hls-control"><span>Subtitles</span>
+                    <select id="anime-subtitle" aria-label="Subtitles"></select></label>
+                </div>
+                <div id="anime-sources" class="anime-sources" role="group" aria-label="Video source"></div>
                 <p id="anime-source" class="muted small"></p>
                 <button id="anime-close" type="button" class="ghost">Close player</button>
               </section>
@@ -478,74 +525,157 @@
               </header>
               <div id="anime-episodes" class="anime-episodes"></div>
             </section>
-          </article>
+            </article>
+            </section>
+          </div>
         </section>
 
         <!-- ============================ Settings -->
         <section id="tab-settings" class="tab card settings" hidden>
           <header class="t-head"><div><h2>Settings</h2><p class="muted small">Preferences stay on this device; your profile is saved on the server.</p></div></header>
-          <div class="set-row profile-edit">
-            <div class="set-text">
-              <strong>Your profile</strong>
-              <p class="muted small">The name Eden shows, what it calls you, and your banner and picture. GIFs work for both images.</p>
-              <div class="profile-preview">
-                <div id="profile-banner-preview" class="profile-banner-preview" aria-hidden="true"></div>
-                <span id="profile-avatar-preview" class="avatar" aria-hidden="true">E</span>
-              </div>
-              <label>Username shown in Eden<input id="profile-display" type="text" maxlength="40" autocomplete="nickname"></label>
-              <label>What Eden should call you<input id="profile-preferred" type="text" maxlength="40" placeholder="Your username"></label>
-              <label class="profile-pick">Banner
-                <input id="profile-banner-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
-                <span id="profile-banner-name" class="pick-name" aria-live="polite"></span>
-                <span class="hint">Choose an image, then crop it to fit the banner. GIFs keep their animation.</span>
-              </label>
-              <label class="profile-pick">Profile picture
-                <input id="profile-pfp-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
-                <span id="profile-pfp-name" class="pick-name" aria-live="polite"></span>
-                <span class="hint">Choose an image, then crop it to fit the circle. GIFs keep their animation.</span>
-              </label>
-              <p class="muted small">Login name: <span id="profile-login-name"></span>. Your login name, role and passphrase do not change here. Images stay on this server and must be under 2 MB.</p>
-            </div>
-            <div class="profile-actions">
-              <button type="button" id="profile-remove-banner" class="ghost sm" hidden>Remove banner</button>
-              <button type="button" id="profile-remove-pfp" class="ghost sm" hidden>Remove picture</button>
-              <button type="button" id="profile-save">Save profile</button>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-text">
-              <strong>Always listening</strong>
-              <p class="muted small">Eden waits for the wake word, then starts a voice session by itself. It is on by default.</p>
-              <p id="wake-note" class="muted small" hidden>Microphone audio stays on this PC until the wake word is heard. Nothing is sent to Google before that.</p>
-              <p id="wake-na" class="muted small" hidden>Not available on this server. Set up the wake word service to use it.</p>
-              <p id="wake-state" class="muted small">Off</p>
-            </div>
-            <p id="wake-row" hidden><label class="switch"><input type="checkbox" id="wake-toggle"><span class="track"></span><span class="sr">Always listening</span></label></p>
-          </div>
-          <div class="set-row manga-settings">
-            <div class="set-text">
-              <strong>Manga account</strong>
-              <p class="muted small">Sign in to mgeko to import your saved bookmarks. Credentials are encrypted and stay on this server.</p>
-              <section id="manga-account" class="manga-account" hidden>
-                <p id="manga-account-status" class="muted small" role="status"></p>
-                <form id="manga-login-form" class="manga-login" autocomplete="off">
-                  <input id="manga-login-user" type="text" maxlength="120" autocomplete="username" placeholder="mgeko username" aria-label="mgeko username">
-                  <input id="manga-login-pass" type="password" maxlength="200" autocomplete="current-password" placeholder="mgeko password" aria-label="mgeko password">
-                  <button type="submit" class="anime-cta primary">Sign in</button>
-                </form>
-                <div id="manga-account-actions" class="manga-account-actions" hidden>
-                  <button id="manga-import-btn" type="button" class="anime-cta primary">Import bookmarks</button>
-                  <button id="manga-signout-btn" type="button" class="ghost">Sign out</button>
+          <nav id="settings-tabs" class="subnav" aria-label="Settings">
+            <button type="button" data-settings="general" class="active"><i class="ico" data-icon="sliders"></i><span>General</span></button>
+            <button type="button" data-settings="voice"><i class="ico" data-icon="user-check"></i><span>Voice &amp; Identity</span></button>
+            <button type="button" data-settings="history"><i class="ico" data-icon="activity"></i><span>Voice History</span></button>
+            <button type="button" data-settings="ai"><i class="ico" data-icon="sparkles"></i><span>AI &amp; Intelligence</span></button>
+            <button type="button" data-settings="privacy"><i class="ico" data-icon="shield"></i><span>Privacy &amp; Security</span></button>
+            <button type="button" data-settings="integrations"><i class="ico" data-icon="plug"></i><span>Integrations</span></button>
+          </nav>
+          <div class="settings-workspace">
+            <section class="settings-pane" data-settings-pane="general">
+              <div class="set-row profile-edit">
+                <div class="set-text">
+                  <strong>Your profile</strong>
+                  <p class="muted small">The name Eden shows, what it calls you, and your banner and picture. GIFs work for both images.</p>
+                  <div class="profile-preview">
+                    <div id="profile-banner-preview" class="profile-banner-preview" aria-hidden="true"></div>
+                    <span id="profile-avatar-preview" class="avatar" aria-hidden="true">E</span>
+                  </div>
+                  <label>Username shown in Eden<input id="profile-display" type="text" maxlength="40" autocomplete="nickname"></label>
+                  <label>What Eden should call you<input id="profile-preferred" type="text" maxlength="40" placeholder="Your username"></label>
+                  <label class="profile-pick">Banner
+                    <input id="profile-banner-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
+                    <span id="profile-banner-name" class="pick-name" aria-live="polite"></span>
+                    <span class="hint">Choose an image, then crop it to fit the banner. GIFs keep their animation.</span>
+                  </label>
+                  <label class="profile-pick">Profile picture
+                    <input id="profile-pfp-file" type="file" accept="image/gif,image/png,image/jpeg,image/webp">
+                    <span id="profile-pfp-name" class="pick-name" aria-live="polite"></span>
+                    <span class="hint">Choose an image, then crop it to fit the circle. GIFs keep their animation.</span>
+                  </label>
+                  <p class="muted small">Login name: <span id="profile-login-name"></span>. Your login name, role and passphrase do not change here. Images stay on this server and must be under 2 MB.</p>
                 </div>
+                <div class="profile-actions">
+                  <button type="button" id="profile-remove-banner" class="ghost sm" hidden>Remove banner</button>
+                  <button type="button" id="profile-remove-pfp" class="ghost sm" hidden>Remove picture</button>
+                  <button type="button" id="profile-save">Save profile</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-pane" data-settings-pane="voice" hidden>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Always listening</strong>
+                  <p class="muted small">Eden waits for the wake word, then starts a voice session by itself. It is on by default.</p>
+                  <p id="wake-note" class="muted small" hidden>Microphone audio stays on this PC until the wake word is heard. Nothing is sent to Google before that.</p>
+                  <p id="wake-na" class="muted small" hidden>Not available on this server. Set up the wake word service to use it.</p>
+                  <p id="wake-state" class="muted small">Off</p>
+                </div>
+                <p id="wake-row" hidden><label class="switch"><input type="checkbox" id="wake-toggle"><span class="track"></span><span class="sr">Always listening</span></label></p>
+              </div>
+              <section id="tab-voiceid" class="settings-card">
+                <header class="t-head"><div><h2>Voice ID</h2><p id="vid-status" class="muted"></p></div></header>
+                <p class="muted small">Eden compares your voice with a voiceprint stored on this PC (encrypted). Your recordings are analysed
+                  on this PC and are not kept. If a voice does not match, voice sessions drop to basic help (time and weather only).
+                  Only enrol yourself, and only with your own consent.</p>
+                <div id="vid-enrol-box">
+                  <label>Your passphrase <input id="vid-pass" type="password" autocomplete="current-password" maxlength="256"></label>
+                  <button id="vid-start">Enrol my voice</button>
+                </div>
+                <div id="vid-step" hidden>
+                  <p>Recording <strong id="vid-n"></strong>. Press Record, read this aloud, then press Stop:</p>
+                  <blockquote id="vid-prompt" class="prompt"></blockquote>
+                  <button id="vid-record">Record</button> <span id="vid-msg" class="muted"></span>
+                </div>
+                <hr>
+                <p><button id="vid-test" class="ghost">Test my voice (4 seconds)</button> <span id="vid-test-result"></span></p>
+                <p><button id="vid-delete" class="ghost danger">Delete my voiceprint</button> <span class="muted small">(needs your passphrase above)</span></p>
               </section>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-text">
-              <strong>Spotify</strong>
-              <p id="spotify-set-status" class="muted small">Not connected.</p>
-            </div>
-            <button id="spotify-disconnect" class="ghost" hidden>Disconnect</button>
+            </section>
+
+            <section id="tab-voicelog" class="settings-pane" data-settings-pane="history" hidden>
+              <header class="t-head"><div><h2>Voice log</h2><p class="muted small">A live record of voice sessions, including sessions started by a wake-word device. Audio and tool arguments are never shown.</p></div></header>
+              <div class="row voicelog-controls">
+                <button id="voicelog-pause" type="button" class="ghost" aria-pressed="false">Pause</button>
+                <button id="voicelog-copy" type="button" class="ghost">Copy log</button>
+                <span id="voicelog-status" class="muted small"></span>
+              </div>
+              <div id="voicelog-filters" class="filters" aria-label="Filter voice events"></div>
+              <div id="voicelog-lines" class="voice-log" aria-live="polite"></div>
+            </section>
+
+            <section class="settings-pane" data-settings-pane="ai" hidden>
+              <div id="settings-ai-providers" class="set-row">
+                <div class="set-text">
+                  <strong>AI providers</strong>
+                  <p class="muted small">Provider health, routing, token use and the audit chain are managed in System.</p>
+                </div>
+                <button type="button" class="ghost" data-go="owner">Open System</button>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Conversation memory</strong>
+                  <p class="muted small">Review or remove the lasting facts Eden keeps for your conversations.</p>
+                </div>
+                <button type="button" class="ghost" data-go="memory">Review memory</button>
+              </div>
+            </section>
+
+            <section class="settings-pane" data-settings-pane="privacy" hidden>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Pending approvals</strong>
+                  <p class="muted small">Risky actions wait for your passphrase. Voice can never approve them.</p>
+                </div>
+                <button type="button" class="ghost" data-go="approvals">Review approvals</button>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Memory controls</strong>
+                  <p class="muted small">Decide what Eden keeps, and remove anything you no longer want remembered.</p>
+                </div>
+                <button type="button" class="ghost" data-go="memory">Open memory</button>
+              </div>
+            </section>
+
+            <section class="settings-pane" data-settings-pane="integrations" hidden>
+              <div class="set-row manga-settings">
+                <div class="set-text">
+                  <strong>Manga account</strong>
+                  <p class="muted small">Sign in to mgeko to import your saved bookmarks. Credentials are encrypted and stay on this server.</p>
+                  <section id="manga-account" class="manga-account" hidden>
+                    <p id="manga-account-status" class="muted small" role="status"></p>
+                    <form id="manga-login-form" class="manga-login" autocomplete="off">
+                      <input id="manga-login-user" type="text" maxlength="120" autocomplete="username" placeholder="mgeko username" aria-label="mgeko username">
+                      <input id="manga-login-pass" type="password" maxlength="200" autocomplete="current-password" placeholder="mgeko password" aria-label="mgeko password">
+                      <button type="submit" class="anime-cta primary">Sign in</button>
+                    </form>
+                    <div id="manga-account-actions" class="manga-account-actions" hidden>
+                      <button id="manga-import-btn" type="button" class="anime-cta primary">Import bookmarks</button>
+                      <button id="manga-signout-btn" type="button" class="ghost">Sign out</button>
+                    </div>
+                  </section>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Spotify</strong>
+                  <p id="spotify-set-status" class="muted small">Not connected.</p>
+                </div>
+                <button id="spotify-disconnect" class="ghost" hidden>Disconnect</button>
+              </div>
+            </section>
           </div>
         </section>
 
@@ -629,9 +759,19 @@
     </div>
   </div>
 
+  <aside id="notif-panel" class="notif-panel glass" role="dialog" aria-label="Notifications" hidden>
+    <header class="w-head">
+      <h2 id="notif-title">Notifications</h2>
+      <button type="button" id="notif-close" class="icon-btn ghost sm" aria-label="Close notifications"><i class="ico" data-icon="x"></i></button>
+    </header>
+    <p id="notif-status" class="muted small" role="status"></p>
+    <div id="notif-list" class="notif-list"></div>
+  </aside>
+
   <div id="dial" class="dial-wrap" role="dialog" aria-modal="true" aria-label="Quick launch" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/vendor/three.min.js" defer></script>
+  <script src="/vendor/hls.min.js" defer></script>
   <script src="/orb.js" defer></script>
   <script src="/app.js" defer></script>
 </body>

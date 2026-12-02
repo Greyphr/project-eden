@@ -97,7 +97,8 @@ services:
     mem_limit: 256m
     cpus: 0.5
     environment:
-      ANIME_BASES: ${ANIME_BASES:-https://kickassanime.com.es}
+      ANIME_BASE: ${ANIME_BASE:-https://kaa.lt}
+      KAA_BASE: ${KAA_BASE:-https://kaa.lt}
       OUTBOUND_PROXY: ${ANIME_BRIDGE_PROXY:-}
     networks: [egress_net]
     healthcheck:

@@ -32,6 +32,7 @@ class Services:
     errors: Any = None   # ErrorLog (eden.* warnings and errors), set in api.py
     anime: Any = None        # AnimeLibrary, set in api.py
     anime_watch: Any = None  # AnimeWatch (what each person is watching), set in api.py
+    anime_news: Any = None   # AnimeNews (AnimeSchedule + LiveChart Home widgets), set in api.py
     panel: Any = None        # PanelBus (messages to a person's open panel), set in api.py
     manga: Any = None        # MangaLibrary, set in api.py
     manga_watch: Any = None  # MangaWatch (bookmarks + new chapters), set in api.py

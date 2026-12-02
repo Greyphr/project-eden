@@ -47,6 +47,12 @@ class EgressClient:
     async def post(self, url: str, **kw) -> httpx.Response:
         return await self.request("POST", url, **kw)
 
+    async def stream(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """Send a request whose body is read later, for media that must not be buffered."""
+        check_url(url, self.allowed)
+        request = self._client.build_request(method, url, **kwargs)
+        return await self._client.send(request, stream=True)
+
     def clone(self, cookies: dict[str, str] | None = None) -> "EgressClient":
         """A separate client with its own empty cookie jar, so one person's login session never leaks into another
         request. An existing session's cookies can be seeded for a signed-in fetch."""

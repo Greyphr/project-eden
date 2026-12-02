@@ -191,6 +191,7 @@ def cover_url(ref: str) -> str | None:
 
 TRACK_URI = re.compile(r"^spotify:track:[A-Za-z0-9]{22}$")
 CONTEXT_URI = re.compile(r"^spotify:(playlist|album|artist):[A-Za-z0-9]{22}$")
+PLAYLIST_ID = re.compile(r"^[A-Za-z0-9]{22}$")
 
 
 def art_id(images) -> str | None:
@@ -286,5 +287,6 @@ def shape_playlist(p) -> dict | None:
     art = art_id(p.get("images"))
     if art is None:
         _note_refused(p.get("images"))
-    return {"name": name, "uri": uri, "tracks": _whole(total) if isinstance(total, int) else None,
+    pid = p.get("id") if isinstance(p.get("id"), str) and re.fullmatch(r"[A-Za-z0-9]{22}", p.get("id")) else None
+    return {"id": pid, "name": name, "uri": uri, "tracks": _whole(total) if isinstance(total, int) else None,
             "owner": clean(owner.get("display_name"), 40), "art": art}

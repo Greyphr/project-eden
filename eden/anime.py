@@ -6,18 +6,19 @@ import logging
 import math
 import re
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, urlparse, urlunparse
+from urllib.parse import quote, urlparse, urlunparse
 
 import httpx
 
-from .config import ANIME_HOSTS, ANIME_IMAGE_HOSTS, ANIME_PLAYER_HOSTS
+from .config import ANIME_HOSTS, ANIME_IMAGE_HOSTS
 from .egress import EgressBlocked, EgressClient
 
 log = logging.getLogger("eden.anime")
 
-SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,119}\Z")
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,299}\Z")
+STREAM_PREFIX = "kaa-hls:"
+STREAM_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,3000}\.[A-Za-z0-9_-]{32,100}\Z")
 IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp)\Z", re.I)
-PLAYER_PATH = re.compile(r"/video\.g\Z")
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_HQ_IMAGE_BYTES = 8 * 1024 * 1024   # full-size originals for the banner and detail page
@@ -63,17 +64,28 @@ def _path_slug(value: object) -> str | None:
     return _slug(segments[-1]) if segments else None
 
 
-def _player_url(value: object) -> str | None:
-    if not isinstance(value, str):
+def _hls_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value.startswith(STREAM_PREFIX):
         return None
-    raw = html.unescape(value).strip()
-    parts = urlparse(raw)
-    if (parts.scheme != "https" or parts.hostname not in ANIME_PLAYER_HOSTS
-            or not PLAYER_PATH.fullmatch(parts.path)
-            or parts.username or parts.password or parts.port):
+    token = value[len(STREAM_PREFIX):]
+    if not STREAM_TOKEN.fullmatch(token):
         return None
-    tokens = parse_qs(parts.query).get("token", [])
-    return raw if any(len(token) >= 20 for token in tokens) else None
+    return "/api/anime/hls?u=" + quote(token, safe="")
+
+
+def _subtitle_rows(rows: object) -> list[dict]:
+    if not isinstance(rows, list):
+        return []
+    out = []
+    for row in rows[:40]:
+        if not isinstance(row, dict):
+            continue
+        url = _hls_url(row.get("url"))
+        if not url:
+            continue
+        out.append({"label": _text(row.get("label"), 40) or "Subtitles",
+                    "lang": _text(row.get("lang"), 12) or "", "url": url})
+    return out
 
 
 def _image_url(value: object, hq: bool = False) -> str | None:
@@ -262,7 +274,7 @@ class _Players(HTMLParser):
 
 class AnimeLibrary:
     def __init__(self, base_url: str, http: EgressClient, enabled: bool = True, bridge_url: str = ""):
-        self.base = (base_url or "https://kickassanime.com.es").rstrip("/")
+        self.base = (base_url or "https://kaa.lt").rstrip("/")
         self.http, self.enabled = http, enabled
         self.bridge = bridge_url.rstrip("/")
 
@@ -281,6 +293,17 @@ class AnimeLibrary:
             log.warning("anime bridge %s could not be reached", path)
             raise AnimeError("Anime bridge could not be reached.") from None
         if r.status_code != 200:
+            detail = None
+            try:
+                body = r.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                detail = body.get("detail")
+            if isinstance(detail, str):
+                detail = re.sub(r"\s+", " ", detail).strip()
+                if 3 <= len(detail) <= 200:
+                    raise AnimeError(detail[0].upper() + detail[1:])
             raise AnimeError(f"Anime bridge refused the request (HTTP {r.status_code}).")
         try:
             return r.json()
@@ -357,14 +380,33 @@ class AnimeLibrary:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            url = _player_url(row.get("url"))
+            url = _hls_url(row.get("url"))
             if not url:
                 continue
-            quality = _text(row.get("quality"), 12)
-            found[url] = {"url": url, "quality": quality,
-                          "fansub": _text(row.get("fansub"), 80) or "KickAssAnime",
-                          "audio": _text(row.get("audio"), 40)}
+            entry = {"url": url, "quality": _text(row.get("quality"), 12),
+                     "fansub": _text(row.get("fansub"), 80) or "KickAssAnime",
+                     "audio": _text(row.get("audio"), 40) or "Sub", "kind": "hls"}
+            subtitles = _subtitle_rows(row.get("subtitles"))
+            if subtitles:
+                entry["subtitles"] = subtitles
+            found[url] = entry
         return list(found.values())[:20]
+
+    async def stream(self, token: str) -> tuple[httpx.Response, str]:
+        if not STREAM_TOKEN.fullmatch(token or ""):
+            raise AnimeError("That stream link is not valid.")
+        if not self.bridge:
+            raise AnimeError("Anime streaming needs the anime bridge.")
+        try:
+            r = await self.http.stream("GET", self.bridge + "/hls", params={"u": token})
+        except (httpx.HTTPError, EgressBlocked):
+            log.warning("anime bridge stream could not be reached")
+            raise AnimeError("Anime bridge could not be reached.") from None
+        if r.status_code != 200:
+            await r.aclose()
+            raise AnimeError(f"Anime bridge refused the stream (HTTP {r.status_code}).")
+        ctype = (r.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
+        return r, ctype
 
     def _details_view(self, data: object, ident: str) -> dict:
         if isinstance(data, list):

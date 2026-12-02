@@ -92,6 +92,28 @@ def test_approval_flow_over_api(make_client):
     assert s.memory.list_facts(1) == []
 
 
+def test_notifications_bundle_approvals_manga_and_todos(make_client):
+    c, s = make_client([call("gemini", "forget_all_facts", {}), text("gemini", "Please approve it in the panel.")])
+    h = login(c)
+    s.memory.add_fact(1, "x", "t", True)
+    c.post("/api/chat", json={"message": "forget everything"}, headers=h)
+    s.todos.add(1, "water the plants")
+    s.manga_watch.add(1, "one-piece", "One Piece", "", "chapter-1", "Chapter 1")
+    s.manga_watch.record_check(1, "one-piece", "chapter-2", "Chapter 2")
+
+    out = c.get("/api/notifications").json()
+    assert out["counts"] == {"approvals": 1, "manga": 1, "todos": 1}
+    assert out["count"] == 3
+    assert [item["kind"] for item in out["items"]] == ["approval", "manga", "todo"]
+    assert out["items"][1]["slug"] == "one-piece" and out["items"][1]["detail"] == "Chapter 2"
+    assert out["items"][2]["title"] == "water the plants"
+
+    c.cookies.clear()
+    login(c, "gue")
+    assert c.get("/api/notifications").json() == {
+        "items": [], "count": 0, "counts": {"approvals": 0, "manga": 0, "todos": 0}}
+
+
 def test_profile_builder_saves_names_and_serves_gif_from_our_own_origin(make_client):
     gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,"
     url = "data:image/gif;base64," + base64.b64encode(gif).decode()
@@ -199,10 +221,12 @@ def test_home_widgets_defaults_save_clean_and_persist(make_client):
     c, _ = make_client([])
     h = login(c)
     assert c.get("/api/me").json()["home_widgets"] == ["nowplaying", "chat", "approvals"]
-    r = c.put("/api/home/widgets", json={"widgets": ["todo", "nowplaying", "todo", "bogus", "manga"]}, headers=h)
-    assert r.status_code == 200 and r.json()["widgets"] == ["todo", "nowplaying", "manga"]
-    assert c.get("/api/home/widgets").json()["widgets"] == ["todo", "nowplaying", "manga"]
-    assert c.get("/api/me").json()["home_widgets"] == ["todo", "nowplaying", "manga"]
+    saved = ["todo", "anime-news-schedule", "nowplaying", "todo", "bogus", "anime-tracker", "manga"]
+    expected = ["todo", "anime-news-schedule", "nowplaying", "anime-tracker", "manga"]
+    r = c.put("/api/home/widgets", json={"widgets": saved}, headers=h)
+    assert r.status_code == 200 and r.json()["widgets"] == expected
+    assert c.get("/api/home/widgets").json()["widgets"] == expected
+    assert c.get("/api/me").json()["home_widgets"] == expected
     assert c.put("/api/home/widgets", json={"widgets": []}, headers=h).json()["widgets"] == []
     assert c.get("/api/me").json()["home_widgets"] == []
 
@@ -211,11 +235,14 @@ def test_home_widget_layout_sizes_orders_and_preserves(make_client):
     c, _ = make_client([])
     h = login(c)
     assert c.get("/api/me").json()["home_layout"] == {}
-    r = c.put("/api/home/widgets", json={"widgets": ["todo", "chat"], "layout": {
-        "todo": "wide", "chat": "tall", "bogus": "wide"}}, headers=h)
-    assert r.status_code == 200 and r.json()["layout"] == {"todo": "wide", "chat": "tall"}
-    assert c.get("/api/home/widgets").json()["layout"] == {"todo": "wide", "chat": "tall"}
-    assert c.get("/api/me").json()["home_layout"] == {"todo": "wide", "chat": "tall"}
+    r = c.put("/api/home/widgets", json={"widgets": ["todo", "anime-news-livechart", "chat"], "layout": {
+        "todo": "wide", "anime-news-livechart": "tall", "chat": "tall", "bogus": "wide"}}, headers=h)
+    assert r.status_code == 200 and r.json()["layout"] == {
+        "todo": "wide", "anime-news-livechart": "tall", "chat": "tall"}
+    assert c.get("/api/home/widgets").json()["layout"] == {
+        "todo": "wide", "anime-news-livechart": "tall", "chat": "tall"}
+    assert c.get("/api/me").json()["home_layout"] == {
+        "todo": "wide", "anime-news-livechart": "tall", "chat": "tall"}
     # An older client that sends only widgets must not wipe the sizes.
     r = c.put("/api/home/widgets", json={"widgets": ["chat", "todo"]}, headers=h)
     assert r.json()["layout"] == {"chat": "tall", "todo": "wide"}

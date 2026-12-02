@@ -32,9 +32,11 @@ ALLOWED_HOSTS = frozenset({
 })
 
 # Anime tab. Only these exact hosts are reachable; no redirects and no remote script execution.
-ANIME_HOSTS = frozenset({"kickassanime.com.es"})
-ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es"})
-ANIME_PLAYER_HOSTS = frozenset({"www.blogger.com"})  # must match Caddy's frame-src
+KAA_HOSTS = frozenset({"kaa.lt", "kaa.si", "kaa.to", "kaa.rs", "kickassanime.cx"})
+ANIME_HOSTS = frozenset({"kickassanime.com.es"}) | KAA_HOSTS
+ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co"}) | KAA_HOSTS
+ANIME_PLAYER_HOSTS = frozenset()  # all playback is proxied HLS; no third-party player frames
+ANIME_NEWS_HOSTS = frozenset({"animeschedule.net", "www.animeschedule.net", "www.livechart.me"})
 
 # Manga tab. Only these exact hosts are reachable; no redirects and no remote script execution.
 MANGA_HOSTS = frozenset({"www.mgeko.cc", "mgeko.cc"})
@@ -110,7 +112,7 @@ class Settings:
     brave_monthly_limit: int = 1000         # hard cap on search requests per month (Brave bills per request)
     brave_image_hosts: tuple[str, ...] = ("imgs.search.brave.com",)   # where Brave serves image thumbnails
     youtube_api_key: str = ""               # finds the music video for the full screen player; empty = no video
-    anime_enabled: bool = True              # Anime tab: fixed KickAssAnime/Blogger hosts, no keys, no remote scripts
+    anime_enabled: bool = True              # Anime tab: fixed KAA/AniWatch hosts, no keys, no remote scripts
     anime_base: str = "https://kickassanime.com.es"  # must be a host in ANIME_HOSTS
     anime_bridge_url: str = ""              # optional self-hosted bridge; when set, Eden uses it instead of scraping KickAssAnime
     manga_enabled: bool = True              # Manga tab: fixed mgeko hosts, no keys, no remote scripts
@@ -179,7 +181,7 @@ class Settings:
     def allowed_hosts(self) -> frozenset[str]:
         images = frozenset(self.brave_image_hosts) if self.brave_api_key else frozenset()
         video = frozenset({"www.googleapis.com"}) if self.youtube_api_key else frozenset()
-        anime = (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS) if self.anime_enabled else frozenset()
+        anime = (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS | ANIME_NEWS_HOSTS) if self.anime_enabled else frozenset()
         manga = (MANGA_HOSTS | MANGA_IMAGE_HOSTS) if self.manga_enabled else frozenset()
         bridge = frozenset()
         if self.anime_enabled and self.anime_bridge_url:

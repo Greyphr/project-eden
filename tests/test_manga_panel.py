@@ -167,7 +167,7 @@ def test_upstream_failure_never_leaks_its_message(panel):
 
 def test_manga_tab_is_its_own_page_without_inline_code():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'data-tab="manga"' in html and '<section id="tab-manga" class="tab manga-tab" hidden>' in html
+    assert 'data-media="manga"' in html and '<section id="tab-manga" class="media-pane manga-tab" hidden>' in html
     for control in ("manga-form", "manga-search", "manga-status", "manga-results", "manga-detail",
                     "manga-back", "manga-cover", "manga-title", "manga-genres", "manga-synopsis",
                     "manga-chapters", "manga-reader", "manga-pages", "manga-prev-chapter", "manga-next-chapter",

@@ -11,7 +11,7 @@
 	encode @not_voice_stream gzip
 
 	header {
-		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8080 wss://127.0.0.1:8080; frame-src https://www.youtube-nocookie.com https://www.blogger.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' ws://127.0.0.1:8080 wss://127.0.0.1:8080; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 		Permissions-Policy "microphone=(self), camera=(), geolocation=(), payment=()"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"

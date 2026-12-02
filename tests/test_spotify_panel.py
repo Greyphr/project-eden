@@ -16,6 +16,7 @@ ORIGIN = "http://127.0.0.1:8080"
 HASH = "ab67616d0000b273" + "0123456789abcdef0123456789abcdef"[:24]   # 16 + 24 = 40 hex chars
 MOSAIC = ("ab67616d00001e02" + "0" * 24) * 4   # Spotify mosaics concatenate 40-hex cover ids
 URI = "spotify:track:" + "A" * 22
+PID = "P" * 22
 
 
 def spotify_track(title="Essence", artist="Wizkid", uri=URI):
@@ -45,13 +46,23 @@ class FakeSpotify:
                                                       {"track": spotify_track("Last Last", "Burna Boy", "spotify:track:" + "B" * 22)}]})
         if req.url.path == "/v1/me/playlists":
             return httpx.Response(200, json={"items": [
-                {"name": "Gym <b>", "uri": "spotify:playlist:" + "P" * 22, "tracks": {"total": 13}, "owner": {"display_name": "Ada"},
+                {"id": "P" * 22, "name": "Gym <b>", "uri": "spotify:playlist:" + "P" * 22, "tracks": {"total": 13}, "owner": {"display_name": "Ada"},
                  "images": [{"url": f"https://i.scdn.co/image/{HASH}", "width": 640}]},
-                {"name": "Mosaic", "uri": "spotify:playlist:" + "Q" * 22, "items": {"total": 4},
+                {"id": "Q" * 22, "name": "Mosaic", "uri": "spotify:playlist:" + "Q" * 22, "items": {"total": 4},
                  "images": [{"url": f"https://mosaic.scdn.co/300/{MOSAIC}", "width": 300}]},
-                {"name": "Foreign", "uri": "spotify:playlist:" + "R" * 22,
+                {"id": "R" * 22, "name": "Foreign", "uri": "spotify:playlist:" + "R" * 22,
                  "images": [{"url": "https://evil.example/x.png", "width": 300}]},
                 None, {"name": "bad uri", "uri": "https://evil.example"}]})
+        if req.url.path == "/v1/playlists/" + "P" * 22 + "/items":
+            return httpx.Response(200, json={"items": [
+                {"item": spotify_track()},
+                {"item": spotify_track()},                                      # duplicate uri
+                {"item": spotify_track("Last Last", "Burna Boy", "spotify:track:" + "B" * 22)},
+                {"item": {"name": "No uri"}},
+                {"item": None},
+                {"track": spotify_track("Legacy", "Old API", "spotify:track:" + "C" * 22)},
+                {"item": {**spotify_track("Local file", "Someone", "spotify:local:" + "L" * 22), "is_local": True}},
+            ]})
         if req.url.path == "/v1/me/top/tracks":
             return httpx.Response(200, json={"items": [spotify_track(), {"name": "No uri"}]})
         if req.url.path == "/v1/search":
@@ -105,11 +116,11 @@ def test_player_when_nothing_is_active_or_spotify_is_not_connected(panel):
 
 def test_everything_needs_a_login_and_guests_are_refused(panel):
     c, _, _ = panel()
-    for path in ("player", "recent", "search?q=x", "art/" + HASH):
+    for path in ("player", "recent", "search?q=x", "art/" + HASH, "playlist/" + PID + "/tracks"):
         assert c.get("/api/spotify/" + path).status_code == 401
     assert c.post("/api/spotify/control", json={"action": "pause"}).status_code == 401
     h = login(c, "gue")
-    for path in ("player", "recent", "search?q=x", "art/" + HASH):
+    for path in ("player", "recent", "search?q=x", "art/" + HASH, "playlist/" + PID + "/tracks"):
         assert c.get("/api/spotify/" + path).status_code == 403
     assert c.post("/api/spotify/control", json={"action": "pause"}, headers=h).status_code == 403
     assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).status_code == 403
@@ -215,9 +226,22 @@ def test_playlists_are_shaped_and_only_spotify_cover_art_survives(panel):
     c, _, _ = panel(); login(c)
     d = c.get("/api/spotify/playlists").json()["playlists"]
     assert [p["name"] for p in d] == ["Gym <b>", "Mosaic", "Foreign"]          # null and bad-URI entries dropped
+    assert d[0]["id"] == PID and d[1]["id"] == "Q" * 22                         # playlist ids are needed to open the songs
     assert d[0]["tracks"] == 13 and d[0]["owner"] == "Ada" and d[0]["art"] == HASH
     assert d[1]["tracks"] == 4 and d[1]["art"] == "m300:" + MOSAIC             # mosaic covers now show up too
     assert d[2]["art"] is None                                                 # a foreign image host is still refused
+
+
+def test_playlist_tracks_are_clean_deduplicated_and_only_for_a_real_id(panel):
+    c, _, fake = panel(); login(c)
+    d = c.get(f"/api/spotify/playlist/{PID}/tracks").json()
+    assert [t["title"] for t in d["tracks"]] == ["Essence", "Last Last", "Legacy"]
+    assert d["tracks"][0]["uri"] == URI and d["tracks"][0]["art"] == HASH
+    call = fake.calls("GET", f"/v1/playlists/{PID}/items")[0]
+    assert call[3]["limit"] == "50" and "items(item(" in call[3]["fields"]
+    for bad in ("short", "P" * 21, "P" * 23, "P" * 21 + "/x", "../" + PID):
+        assert c.get("/api/spotify/playlist/" + bad + "/tracks").status_code == 404, bad
+    assert fake.calls("GET", "/v1/playlists/short/items") == []
 
 
 def test_top_tracks_follow_the_chosen_range_and_reject_anything_else(panel):
@@ -250,4 +274,6 @@ def test_shape_playlist_cleans_names_and_rejects_non_playlist_uris():
     assert music.shape_playlist({"name": "x", "uri": "spotify:track:" + "A" * 22}) is None
     assert music.shape_playlist("nope") is None
     p = music.shape_playlist({"name": "Hi\x00\n" + "y" * 200, "uri": "spotify:playlist:" + "P" * 22})
-    assert "\x00" not in p["name"] and len(p["name"]) <= 80 and p["tracks"] is None
+    assert "\x00" not in p["name"] and len(p["name"]) <= 80 and p["tracks"] is None and p["id"] is None
+    assert music.shape_playlist({"id": PID, "name": "Gym", "uri": "spotify:playlist:" + PID})["id"] == PID
+    assert music.shape_playlist({"id": "bad id", "name": "Gym", "uri": "spotify:playlist:" + PID})["id"] is None

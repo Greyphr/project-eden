@@ -117,3 +117,52 @@ def test_panel_has_back_previous_and_full_screen_and_no_equaliser_bars():
     assert 'class="viz"' not in html and ".viz" not in css and ".viz" not in js
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
     assert "frame-src https://www.youtube-nocookie.com" in caddy and "script-src 'self';" in caddy
+
+
+def searched(*videos):
+    return httpx.Response(200, json={"items": [
+        {"id": {"videoId": video}, "snippet": {"title": "Title\n" + video, "channelTitle": "Channel",
+                                                "description": " Description "}}
+        for video in videos]})
+
+
+def test_media_search_returns_safe_plain_fields_and_remembers_the_answer(panel):
+    seen = []
+    c = panel(lambda req: seen.append(req) or searched("dQw4w9WgXcQ", "short"))
+    first = c.get("/api/youtube/search", params={"q": "lofi"})
+    assert first.json() == {"configured": True, "results": [
+        {"video": "dQw4w9WgXcQ", "title": "Title dQw4w9WgXcQ", "channel": "Channel", "description": "Description"}]}
+    assert KEY not in first.text
+    assert c.get("/api/youtube/search?q=lofi").json() == first.json()
+    assert len(seen) == 1
+    assert seen[0].url.host == "www.googleapis.com" and KEY not in str(seen[0].url)
+    assert seen[0].headers["x-goog-api-key"] == KEY
+    assert seen[0].url.params["videoEmbeddable"] == "true" and seen[0].url.params["maxResults"] == "12"
+
+
+def test_media_search_without_a_key_does_not_leave_the_server(panel):
+    seen = []
+    c = panel(lambda req: seen.append(req) or searched("dQw4w9WgXcQ"), key="")
+    assert c.get("/api/youtube/search?q=lofi").json() == {"configured": False, "results": []}
+    assert not seen
+    assert c.get("/api/me").json()["youtube_enabled"] is False
+
+
+def test_media_search_is_for_the_household_only(panel):
+    c = panel(lambda req: searched("dQw4w9WgXcQ"), name="gue")
+    assert c.get("/api/youtube/search?q=lofi").status_code == 403
+
+
+def test_media_tab_has_search_inline_player_and_household_gate():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
+    assert 'data-media="youtube" id="youtube-tab"' in html
+    assert 'id="tab-youtube"' in html and 'id="yt-form"' in html and 'id="yt-player"' in html
+    assert "const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];" in js
+    assert "TAB_PARENT = { spotify: 'media', youtube: 'media'" in js
+    assert "function searchYouTube(query)" in js and "function playYouTube(item)" in js
+    assert "https://www.youtube-nocookie.com/embed/" in js
+    assert "$('youtube-tab').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);" in js
+    assert "'/youtube/search?q='" in js or "api('/youtube/search?q='" in js
+    assert ".yt-results {" in css and ".yt-player {" in css and ".yt-frame-wrap iframe {" in css

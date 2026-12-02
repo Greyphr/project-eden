@@ -6,8 +6,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from eden.anime import AnimeLibrary
 from eden.api import create_app
-from eden.config import ANIME_HOSTS, ANIME_IMAGE_HOSTS, ANIME_PLAYER_HOSTS
+from eden.config import ANIME_HOSTS, ANIME_IMAGE_HOSTS, ANIME_NEWS_HOSTS, ANIME_PLAYER_HOSTS
 
 from .conftest import PASS, FakeProvider, call, text
 
@@ -37,11 +38,14 @@ SERIES_HTML = '''<html><body><article class="post">
 </ul></article></body></html>'''
 EPISODE_HTML = '''<html><body>
 <div id="embed_holder"><div id="pembed">
+<iframe src="https://megaplay.buzz/stream/s-2/169228/sub"></iframe>
 <iframe src="https://www.blogger.com/video.g?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&origin=op.blogspot.com"></iframe>
 </div></div>
+<button data-label="HD1" data-url="https://megaplay.buzz/stream/s-2/169228/sub"></button>
 <button data-label="HD-1" data-url="https://www.blogger.com/video.g?token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"></button>
 <iframe src="https://evil.test/e/Bad12345"></iframe>
 <button data-label="HD-3" data-url="https://evil.test/watch"></button>
+<button data-label="HD-3" data-url="https://megaplay.buzz/stream/s-2/169228/evil"></button>
 </body></html>'''
 
 
@@ -112,10 +116,12 @@ def test_guests_are_refused_before_any_outbound_request(panel):
 
 def test_turning_anime_off_removes_the_hosts_and_stops_all_requests(settings, panel):
     off = dataclasses.replace(settings, anime_enabled=False)
-    assert not (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS) & off.allowed_hosts
+    assert not (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS | ANIME_NEWS_HOSTS) & off.allowed_hosts
     seen = []
     c = panel(enabled=False, custom=handler(seen))
     assert c.get("/api/anime/search?q=naruto").status_code == 404
+    assert c.get("/api/anime/news").status_code == 404
+    assert c.get("/api/anime/tracker").status_code == 404
     assert c.get("/api/me").json()["anime_enabled"] is False
     assert not seen
 
@@ -181,15 +187,56 @@ def test_bridge_episodes_accept_numeric_episode_numbers(panel):
     assert seen[0].url.host == "anime-bridge" and seen[0].url.path == "/episodes"
 
 
-def test_only_allowlisted_player_links_are_returned(panel):
+def test_bridge_can_serve_aniwatch_sessions_and_pictures(panel):
     seen = []
-    c = panel(custom=handler(seen))
-    r = c.get("/api/anime/sources?anime_session=abc12345&episode_session=one-piece-episode-9-english-subbed")
-    assert r.status_code == 200
-    urls = [s["url"] for s in r.json()["sources"]]
-    assert urls == ["https://www.blogger.com/video.g?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&origin=op.blogspot.com",
-                    "https://www.blogger.com/video.g?token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"]
-    assert seen[0].url.path == "/one-piece-episode-9-english-subbed/"
+    poster = "https://cdn.anipixcdn.co/thumbnail/a.jpg"
+    snapshot = "https://aniwatchtv.ws/storage/media/a.webp"
+
+    def bridge(req):
+        seen.append(req)
+        if req.url.path == "/search":
+            return httpx.Response(200, json=[{"id": 1602, "session": "aw-1602-solo-leveling-season-2-1602",
+                                              "title": "Solo Leveling Season 2", "type": "TV", "poster": poster}])
+        if req.url.path == "/details":
+            return httpx.Response(200, json={"title": "Solo Leveling Season 2", "synopsis": "Returns.",
+                                             "genres": ["Action"], "status": "Finished Airing", "type": "TV",
+                                             "poster": poster})
+        if req.url.path == "/episodes":
+            return httpx.Response(200, json={"episodes": [{"number": 1, "title": "First",
+                                                           "session": "aw-ep-19134", "snapshot": snapshot}],
+                                             "page": 1, "last_page": 1})
+        if req.url.path == "/sources":
+            return httpx.Response(200, json=[{"url": "kaa-hls:" + "A" * 40 + "." + "B" * 43,
+                                              "quality": "Auto", "fansub": "KickAssAnime",
+                                              "audio": "Sub", "kind": "hls"}])
+        if req.url.path == "/image":
+            return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+        return httpx.Response(503, text="upstream secret-token")
+
+    c = panel(custom=bridge, bridge_url="http://anime-bridge:8787")
+    item = c.get("/api/anime/search", params={"q": "solo"}).json()["results"][0]
+    assert item["session"] == "aw-1602-solo-leveling-season-2-1602"
+    assert item["poster"].startswith("/api/anime/image?u=") and "cdn.anipixcdn.co" in item["poster"]
+    data = c.get("/api/anime/details", params={"session": item["session"]}).json()
+    assert data["title"] == "Solo Leveling Season 2" and data["poster"].startswith("/api/anime/image?u=")
+    episode = c.get("/api/anime/episodes", params={"session": item["session"]}).json()["episodes"][0]
+    assert episode["session"] == "aw-ep-19134" and episode["snapshot"].startswith("/api/anime/image?u=")
+    source = c.get("/api/anime/sources", params={"anime_session": item["session"],
+                                                  "episode_session": episode["session"]}).json()["sources"][0]
+    assert source["url"].startswith("/api/anime/hls?u=")
+    assert source["kind"] == "hls" and source["fansub"] == "KickAssAnime" and source["audio"] == "Sub"
+    img = c.get(item["poster"])
+    assert img.status_code == 200 and img.content == JPEG
+
+
+def test_legacy_iframe_players_are_never_returned():
+    anime = AnimeLibrary("https://kaa.lt", None)
+    rows = anime._sources([
+        {"url": "https://megaplay.buzz/stream/s-2/169228/sub", "audio": "Sub"},
+        {"url": "https://www.blogger.com/video.g?token=" + "A" * 32, "quality": "HD"},
+        {"url": "https://evil.test/player", "audio": "Dub"},
+    ])
+    assert rows == []
 
 
 def test_upstream_failure_never_leaks_its_message_or_headers(panel):
@@ -199,12 +246,21 @@ def test_upstream_failure_never_leaks_its_message_or_headers(panel):
     assert "HTTP 503" in r.json()["detail"]
 
 
-def test_only_declared_hosts_are_allowlisted_and_the_player_hosts_are_in_the_csp(settings):
+def test_bridge_error_detail_is_shown_to_the_user(panel):
+    c = panel(custom=lambda req: httpx.Response(
+        502, json={"detail": "this title has no updated stream"}),
+        bridge_url="http://anime-bridge:8787")
+    r = c.get("/api/anime/sources", params={
+        "anime_session": "aw-1602-solo-leveling-season-2-1602", "episode_session": "aw-ep-19134"})
+    assert r.status_code == 502
+    assert r.json()["detail"] == "This title has no updated stream"
+
+
+def test_only_declared_hosts_are_allowlisted_and_legacy_players_are_not_in_the_csp(settings):
     assert ANIME_HOSTS <= settings.allowed_hosts and ANIME_IMAGE_HOSTS <= settings.allowed_hosts
-    assert ANIME_PLAYER_HOSTS <= settings.allowed_hosts
+    assert ANIME_PLAYER_HOSTS == frozenset()
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
-    for host in ANIME_PLAYER_HOSTS:
-        assert "https://" + host in caddy
+    assert "megaplay.buzz" not in caddy and "www.blogger.com" not in caddy
 
 
 def test_sidebar_has_no_floating_white_line_and_selected_anime_is_marked():
@@ -232,25 +288,29 @@ def test_sidebar_has_no_floating_white_line_and_selected_anime_is_marked():
 
 def test_anime_is_a_separate_panel_page_with_catalogue_and_player():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert '<button data-tab="anime" id="anime-tab">' in html
-    assert '<section id="tab-anime" class="tab anime-tab" hidden>' in html
+    assert '<button type="button" data-media="anime" id="anime-tab">' in html
+    assert '<section id="tab-anime" class="media-pane anime-tab" hidden>' in html
     for control in ("anime-form", "anime-search", "anime-status", "anime-feature",
                     "anime-feature-art", "anime-feature-info", "anime-feature-play", "anime-results",
                     "anime-detail", "anime-back", "anime-detail-art", "anime-title", "anime-synopsis",
                     "anime-genres", "anime-episodes", "anime-player", "anime-frame", "anime-source",
-                    "anime-close"):
+                    "anime-close", "anime-dub"):
         assert f'id="{control}"' in html
     assert 'id="anime-airing"' not in html and ">Airing now<" not in html
     assert "<script>" not in html and "style=" not in html and "onclick=" not in html
 
 
-def test_player_is_sandboxed_origin_checked_and_built_from_dom_nodes():
+def test_player_accepts_only_same_origin_hls_and_is_built_from_dom_nodes():
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert "const ANIME_PLAYER_HOSTS = ['www.blogger.com'];" in js
-    assert "function animeSafeUrl(" in js and "u.protocol === 'https:'" in js
-    assert "u.pathname === '/video.g'" in js and "(u.searchParams.get('token') || '').length >= 20" in js
-    assert "el('iframe', {" in js and "sandbox: 'allow-scripts allow-same-origin'" in js
-    assert "referrerPolicy: 'no-referrer'" in js and ".find((s) => animeSafeUrl(s.url))" in js
+    assert "ANIME_PLAYER_HOSTS" not in js and "animeSafeUrl" not in js
+    assert "megaplay.buzz" not in js and "www.blogger.com" not in js
+    assert "s.kind === 'hls' && animeStreamUrl(s.url)" in js
+    assert "animeStreamUrl(s.url)" in js and "function animeStreamUrl(" in js
+    assert "u.pathname === '/api/anime/hls'" in js
+    assert "el('video', { className: 'anime-video'" in js
+    assert "if (!loadHls(source)) return;" in js
+    assert "id=\"anime-sources\"" in (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "button.setAttribute('aria-pressed', candidate === source ? 'true' : 'false');" in js
     for path in ("'/anime/search?q='", "'/anime/airing'", "'/anime/details?session='",
                  "'/anime/episodes?session='", "'/anime/sources?anime_session='"):
         assert path in js
@@ -265,20 +325,23 @@ def test_player_is_sandboxed_origin_checked_and_built_from_dom_nodes():
     assert "card.classList.toggle('active'" in block
     assert "$('anime-detail').scrollIntoView(" in block
     assert "animeCatalogue" in block and "anime-feature-info" in block
+    assert "async function animeFindDub()" in block and "r.type || '').toLowerCase() === 'dub'" in block
+    assert "$('anime-dub').addEventListener('click', animeFindDub);" in block
 
 
 def test_anime_page_loads_on_demand_and_is_hidden_when_turned_off():
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     assert "$('anime-tab').hidden = !me.anime_enabled;" in js
     switch = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
-    assert "if (t.dataset.tab === 'anime') loadAnime(); else closeAnimePlayer();" in switch
+    assert "if (parent === 'media' && media === 'anime') loadAnime(); else closeAnimePlayer();" in switch
     assert "stopPlayback" not in switch and "stopWake" not in switch
 
 
-def test_csp_widens_only_frame_src_and_keeps_images_and_media_local():
+def test_csp_allows_youtube_and_local_media_only():
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
-    assert "frame-src https://www.youtube-nocookie.com https://www.blogger.com;" in caddy
-    assert "media-src" not in caddy and "img-src 'self' data:;" in caddy
+    assert "frame-src https://www.youtube-nocookie.com;" in caddy
+    assert "media-src 'self' blob:; worker-src 'self' blob:;" in caddy
+    assert "img-src 'self' data:;" in caddy
     assert "script-src 'self';" in caddy and "connect-src 'self'" in caddy
 
 
@@ -634,3 +697,108 @@ def test_recently_updated_shelf_sits_between_continue_watching_and_you_might_lik
     assert "animeRecentPaint(d.results);" in block
     assert "['anime-recent-all', 'anime-recent-row']" in block
     assert "$('anime-recent').hidden = true;" in block
+
+
+NEWS_RSS = '''<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>AnimeSchedule</title>
+<item><title>Episode 8 of &lt;b&gt;DARK MACHINE&lt;/b&gt; is out!</title>
+<link>https://AnimeSchedule.net/anime/dark-machine</link>
+<description>&lt;b&gt;Released&lt;/b&gt; with subs.</description>
+<pubDate>Tue, 01 Dec 2026 17:55:00 +0000</pubDate></item>
+</channel></rss>'''
+SCHEDULE_HTML = '''<html><body>
+<div class="lc-timetable-timeslot" data-timestamp="1796662800">
+  <time datetime="2026-12-07T18:00:00+01:00"></time>
+  <div class="lc-timetable-anime-block" data-anime-item-english-title="Fallback title">
+    <a class="lc-timetable-anime-block__title" href="/anime/11802"><b>Magical</b> Girl</a>
+    <a class="lc-timetable-anime-block__label" href="/anime/11802/schedules/16747"><strong>EP10</strong> TV</a>
+  </div>
+</div>
+<div class="lc-timetable-timeslot" data-timestamp="1796681100">
+  <div class="lc-timetable-anime-block" data-anime-item-english-title="Second Fallback">
+    <a class="lc-timetable-anime-block__title" href="https://evil.test/anime/1">Bad link</a>
+    <a class="lc-timetable-anime-block__label" href="/anime/1/schedules/1">EP1</a>
+  </div>
+</div>
+</body></html>'''
+
+
+def news_handler(seen):
+    def reply(req):
+        seen.append(req)
+        if req.url.host == "animeschedule.net" and req.url.path == "/subrss.xml":
+            return httpx.Response(200, text=NEWS_RSS, headers={"content-type": "application/rss+xml"})
+        if req.url.host == "www.livechart.me" and req.url.path == "/schedule":
+            return httpx.Response(200, text=SCHEDULE_HTML, headers={"content-type": "text/html"})
+        return httpx.Response(503, text="upstream secret-token")
+    return reply
+
+
+def test_anime_news_parses_both_sources_cleans_text_and_caches(panel):
+    seen = []
+    c = panel(custom=news_handler(seen))
+    r = c.get("/api/anime/news")
+    assert r.status_code == 200
+    data = r.json()
+    rss = data["animeschedule"]["items"][0]
+    assert rss["title"] == "Episode 8 of DARK MACHINE is out!"
+    assert rss["summary"] == "Released with subs."
+    assert rss["url"] == "https://animeschedule.net/anime/dark-machine"
+    assert rss["published"].startswith("2026-12-01T17:55:00")
+    live = data["livechart"]["items"]
+    assert live[0]["title"] == "Magical Girl" and live[0]["summary"] == "EP10 TV"
+    assert live[0]["url"] == "https://www.livechart.me/anime/11802"
+    assert live[0]["published"].startswith("2026-12-07T17:00:00")
+    assert all(item["url"].startswith("https://") for item in live)
+    assert len(seen) == 2
+    assert c.get("/api/anime/news").status_code == 200
+    assert len(seen) == 2
+    assert c.get("/api/anime/news?force=1").status_code == 200
+    assert len(seen) == 4
+    guest = panel(name="gue", custom=news_handler(seen))
+    assert guest.get("/api/anime/news").status_code == 403
+    assert len(seen) == 4
+
+
+def test_anime_news_failure_is_generic_and_does_not_break_the_other_source(panel):
+    def reply(req):
+        if req.url.host == "animeschedule.net":
+            return httpx.Response(503, text="upstream secret-token")
+        return httpx.Response(200, text=SCHEDULE_HTML, headers={"content-type": "text/html"})
+    c = panel(custom=reply)
+    data = c.get("/api/anime/news").json()
+    assert data["animeschedule"]["items"] == []
+    assert "secret-token" not in data["animeschedule"]["error"]
+    assert data["livechart"]["items"]
+
+
+def test_anime_tracker_is_per_account_and_takes_manual_updates(panel):
+    c = panel()
+    assert c.post("/api/anime/tracker", headers=c.csrf,
+                  json={"session": "bleach-1", "title": "Bleach", "number": 3}).status_code == 200
+    rows = c.get("/api/anime/tracker").json()["tracked"]
+    assert [(r["session"], r["title"], r["number"]) for r in rows] == [("bleach-1", "Bleach", 3)]
+    assert c.post("/api/anime/tracker", headers=c.csrf,
+                  json={"session": "bleach-1", "title": "Bleach", "number": 4}).status_code == 200
+    assert c.get("/api/anime/tracker").json()["tracked"][0]["number"] == 4
+    guest = panel(name="gue")
+    assert guest.get("/api/anime/tracker").status_code == 403
+    assert guest.post("/api/anime/tracker", headers=guest.csrf,
+                      json={"session": "bleach-1", "title": "Bleach"}).status_code == 403
+    assert c.post("/api/anime/tracker", headers=c.csrf,
+                  json={"session": "Not A Slug!", "title": "Bleach"}).status_code == 400
+    assert c.post("/api/anime/tracker", headers=c.csrf, json={"session": "bleach-1"}).status_code == 422
+    assert c.post("/api/anime/tracker", headers=c.csrf,
+                  json={"session": "bleach-1", "remove": True}).status_code == 200
+    assert c.get("/api/anime/tracker").json()["tracked"] == []
+
+
+def test_kaa_hls_sources_are_rewritten_to_same_origin_stream_urls():
+    token = "A" * 40 + "." + "B" * 43
+    anime = AnimeLibrary("https://kaa.lt", None)
+    rows = anime._sources([{"url": "kaa-hls:" + token, "quality": "Auto",
+        "fansub": "KickAssAnime", "audio": "Sub",
+        "subtitles": [{"label": "English", "lang": "en", "url": "kaa-hls:" + token}]}])
+    assert rows[0]["kind"] == "hls" and rows[0]["url"].startswith("/api/anime/hls?u=")
+    assert rows[0]["subtitles"][0]["url"].startswith("/api/anime/hls?u=")
+    assert anime._sources([{"url": "kaa-hls:not-a-token"}]) == []

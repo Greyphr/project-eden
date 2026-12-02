@@ -11,8 +11,12 @@ FILTERS = ("wake", "speaker", "session", "transcript", "tool", "audio", "notice"
 
 def test_voice_log_tab_and_controls_are_in_the_markup():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert '<button data-tab="voicelog">' in html
-    assert '<section id="tab-voicelog" class="tab card" hidden>' in html
+    assert '<button type="button" data-settings="voice">' in html
+    assert '<button type="button" data-settings="history">' in html
+    assert '<section id="tab-voiceid" class="settings-card">' in html
+    assert '<section id="tab-voicelog" class="settings-pane" data-settings-pane="history" hidden>' in html
+    settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
+    assert 'id="vid-enrol-box"' in settings and 'id="voicelog-lines"' in settings
     for control in ("voicelog-pause", "voicelog-copy", "voicelog-status", "voicelog-filters", "voicelog-lines"):
         assert f'id="{control}"' in html
     # Strict CSP: external script only, no inline handlers or styles.
@@ -26,7 +30,7 @@ def test_voice_log_feed_is_wired_with_backoff_and_session_grouping():
     assert "api('/voice/events?limit=200')" in js
     assert "new EventSource('/api/voice/stream?since=' + voiceLog.lastId)" in js
     assert "Math.min(delay * 2, 15000)" in js                    # 1s -> 15s reconnect backoff
-    assert "if (t.dataset.tab === 'voicelog') openVoiceLog(); else closeVoiceLog();" in js
+    assert "if (parent === 'settings' && setting === 'history') openVoiceLog(); else closeVoiceLog();" in js
     assert "MAX_VOICE_LINES = 500" in js and "while (voiceLog.events.length > MAX_VOICE_LINES)" in js
     assert "g.ended ? ' · ' + formatVoiceDuration(g.duration) : ' · running'" in js
     assert "navigator.clipboard.writeText(lines.join('\\n'))" in js
@@ -47,11 +51,24 @@ def test_start_wake_keeps_the_microphone_reachable_and_approval_polling_stops():
     opened_ws = js.index("wake.ws = new WebSocket", got_mic)
     assert got_mic < assigned < opened_ws
     assert "if (wake.mic.src) wake.mic.src.disconnect(); if (wake.mic.node) wake.mic.node.disconnect();" in js
-    assert "approvalTimer = setInterval(refreshApprovals, 5000)" in js
+    assert "approvalTimer = setInterval(() => { refreshApprovals(); refreshNotifications(); }, 5000)" in js
     assert "clearInterval(approvalTimer)" in js
     assert "err.status === 401" in js
     assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();" in js
     assert "closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();" in js[js.index("window.addEventListener('beforeunload'"):]
+
+
+def test_bell_opens_a_local_notifications_center_instead_of_jumping_to_approvals():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    bell = html[html.index('id="bell"'):html.index('>', html.index('id="bell"')) + 1]
+    assert 'aria-controls="notif-panel"' in bell and "data-go" not in bell
+    for widget in ("notif-panel", "notif-close", "notif-status", "notif-list"):
+        assert f'id="{widget}"' in html
+    assert "async function refreshNotifications()" in js and "api('/notifications')" in js
+    assert "function openNotifications()" in js and "function closeNotifications()" in js
+    assert ".notif-panel" in css and ".notif-row" in css
 
 
 def test_always_listening_toggle_uses_the_hub_and_releases_audio():
@@ -84,10 +101,15 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "approvals", "voiceid", "voicelog", "spotify", "anime", "manga", "owner", "settings"]
+    assert tabs == ["home", "chat", "memory", "approvals", "media", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
-    for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-top", "sp-recent", "sp-range"):
+    assert '<button type="button" data-media="spotify" class="active">' in html
+    for media in ("spotify", "youtube", "anime", "manga"):
+        assert f'data-media="{media}"' in html
+    for settings in ("general", "voice", "history", "ai", "privacy", "integrations"):
+        assert f'data-settings="{settings}"' in html
+    for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-overview-recent", "sp-top", "sp-recent", "sp-range", "sp-playlist-detail", "sp-playlist-tracks"):
         assert f'id="{widget}"' in html
 
 
@@ -274,7 +296,7 @@ def test_left_panel_hover_is_violet_with_no_white_wash():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert "color: var(--text); background: var(--grad);" in css               # primary buttons are not white-faced
     assert "#tabs button:hover { color: var(--text); background: var(--v-wash);" in css
-    assert "#sp-sections button:hover { color: var(--text); background: var(--v-wash);" in css
+    assert "#sp-sections button:hover { color: var(--text); background: var(--v-wash);" in css or ".sp-view-switch button.active { background: rgba(168,85,247,.16);" in css
     assert ".manga-chapter.anime-ep:hover { background: var(--v-wash);" in css
 
 
@@ -283,14 +305,15 @@ def test_quick_launch_and_command_search_cover_every_panel():
     assert "function tabActions()" in js and "document.querySelectorAll('#tabs button[data-tab]')" in js
     assert "function commands() {\n    const list = tabActions();" in js
     assert "function dialActions() {\n    const list = tabActions();" in js       # the dial follows the sidebar too
-    assert "manga: 'Read & bookmarks'" in js and "anime: 'Watch episodes'" in js
+    assert "media: 'Music, YouTube, anime & manga'" in js and "settings: 'Preferences'" in js
 
 
 def test_home_widgets_customize_and_profile_images_crop_to_fill():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    for widget in ("nowplaying", "chat", "approvals", "manga", "todo", "system"):
+    for widget in ("nowplaying", "chat", "approvals", "manga", "todo", "system",
+                   "anime-news-schedule", "anime-news-livechart", "anime-tracker"):
         assert f'data-widget="{widget}"' in html
     for node in ("home-customize", "home-catalog", "home-widgets", "home-manga-open", "home-todo-form",
                  "home-status-refresh", "profile-banner-name", "profile-pfp-name"):
@@ -304,7 +327,21 @@ def test_home_widgets_customize_and_profile_images_crop_to_fill():
     assert ".home-widgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
 
 
-def test_home_widgets_can_be_reordered_and_resized_and_hide_on_mobile():
+def test_anime_news_and_tracker_are_separate_home_only_widgets():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    home = html[html.index('id="tab-home"'):html.index('id="tab-chat"')]
+    for widget in ("anime-news-schedule", "anime-news-livechart", "anime-tracker"):
+        assert f'data-widget="{widget}"' in home
+    for control in ("home-anime-schedule-refresh", "home-anime-livechart-refresh", "home-anime-tracker-refresh"):
+        assert f'id="{control}"' in home
+    assert "/anime/news?force=1" in js and "api('/anime/tracker')" in js
+    assert "id === 'anime-news-schedule' || id === 'anime-news-livechart' || id === 'anime-tracker'" in js
+    assert "!!me.anime_enabled && ['owner', 'family'].includes(me.user.role)" in js
+    assert ".anime-news-list, .anime-track-list" in (WEB / "style.css").read_text(encoding="utf-8")
+
+
+def test_home_widgets_can_be_reordered_and_resized_and_sit_below_the_mobile_face():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
@@ -315,7 +352,24 @@ def test_home_widgets_can_be_reordered_and_resized_and_hide_on_mobile():
     assert ".home-widgets [data-size=\"wide\"] { grid-column: span 2; }" in css
     assert ".home-widgets [data-size=\"tall\"] { grid-row: span 2; }" in css
     mobile = css[css.index("@media (max-width: 820px) {"):css.index("/* Short screens")]
-    assert ".home-widgets-head, #home-customize-panel, #home-widgets { display: none; }" in mobile
+    assert ".home-widgets { padding-bottom: 28px; }" in mobile
+    assert "min-height: calc(100dvh - max(10px, env(safe-area-inset-bottom, 0px)) - 88px)" in mobile
+    assert "home-widgets { display: none; }" not in mobile
+
+
+def test_manga_reader_is_continuous_and_has_adjustable_auto_scroll():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    for control in ("manga-auto-toggle", "manga-auto-speed"):
+        assert f'id="{control}"' in html
+    assert 'type="number" min="1" max="200"' in html
+    assert ".manga-pages { display: flex; flex-direction: column; gap: 0;" in css
+    assert ".manga-page { display: block; width: min(100%, 980px); height: auto; border-radius: 0; border: 0;" in css
+    for needle in ("function mangaAutoToggle(", "function mangaAutoStop(", "function mangaAutoTick(",
+                   "requestAnimationFrame(mangaAutoTick)", "if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();"):
+        assert needle in js
+    assert "mangaAutoStop();" in js[js.index("async function mangaRead("):js.index("function loadManga()")]
 
 
 def test_manga_recents_continue_button_and_settings_account_are_wired():
@@ -332,7 +386,7 @@ def test_manga_recents_continue_button_and_settings_account_are_wired():
     assert "mangaHistory = []" in js and "api('/manga/history')" in js
     assert "function mangaNoteRead(" in js and "function mangaPaintContinue(" in js
     assert "function mangaPaintRecentRead(" in js and "function mangaLoadAccount(" in js
-    assert "if (t.dataset.tab === 'settings') mangaLoadAccount();" in js
+    assert "if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();" in js
     assert "mangaPaintNewBadge(d.total_new || 0)" in js and "mangaPaintNewBadge(d.updated || 0)" not in js
     for badge in ("manga-new-badge", "manga-tab-badge"):
         assert f"'{badge}'" in js
@@ -409,8 +463,10 @@ def test_spotify_page_has_every_section_and_a_player_bar():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     for sec in ("discover", "search", "playlists", "top", "recent"):
         assert f'data-sec="{sec}"' in html
-    assert 'class="sp-hero"' in html and 'class="sp-bar"' in html and 'data-act="play-top"' in html
-    for call in ("'/spotify/playlists'", "'/spotify/top?range='", "{ context: p.uri }", "{ uris }"):
+    assert 'id="sp-sections"' in html and 'class="sp-view-switch"' in html
+    assert 'class="sp-hero"' in html and 'data-act="play-top"' in html
+    assert 'class="sp-bar"' in html and 'id="sp-playlist-detail"' in html
+    for call in ("'/spotify/playlists'", "'/spotify/top?range='", "'/spotify/playlist/'", "function openPlaylist(", "function loadPlaylistTracks("):
         assert call in js
 
 

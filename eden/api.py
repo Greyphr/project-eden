@@ -19,6 +19,7 @@ from . import anime as anime_lib
 from . import anime_picks
 from . import manga as manga_lib
 from .anime_watch import AnimeWatch, PanelBus, ws_sender
+from .anime_news import AnimeNews
 from .manga_watch import MangaWatch
 from .mgeko_account import MgekoAccount, MgekoAuthError
 from .home_widgets import HomeWidgets
@@ -111,10 +112,17 @@ class AnimePicksBody(Strict):
 
 
 class AnimeWatchedBody(Strict):
-    session: str = Field(max_length=120)
+    session: str = Field(max_length=300)
     title: str = Field(min_length=1, max_length=200)
-    episode_session: str = Field(default="", max_length=120)
+    episode_session: str = Field(default="", max_length=300)
     number: int = Field(default=0, ge=0, le=9999)
+
+
+class AnimeTrackerBody(Strict):
+    session: str = Field(max_length=300)
+    title: str = Field(default="", max_length=200)
+    number: int = Field(default=0, ge=0, le=9999)
+    remove: bool = False
 
 
 class MangaBookmarkBody(Strict):
@@ -181,6 +189,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     anime = anime_lib.AnimeLibrary(settings.anime_base, http, enabled=settings.anime_enabled, bridge_url=settings.anime_bridge_url)
     manga = manga_lib.MangaLibrary(settings.manga_base, http, enabled=settings.manga_enabled)
     services.anime, services.anime_watch, services.panel, services.manga = anime, AnimeWatch(db), PanelBus(), manga
+    services.anime_news = AnimeNews(http, enabled=settings.anime_enabled)
     services.manga_watch = MangaWatch(db)
     services.mgeko = MgekoAccount(settings.manga_base, http, db, services.vault, enabled=settings.manga_enabled)
     services.home_widgets = HomeWidgets(db)
@@ -335,6 +344,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "wake_available": settings.wake_available,
                 "anime_enabled": anime.enabled,
                 "manga_enabled": manga.enabled,
+                "youtube_enabled": videos.configured,
                 "home_widgets": services.home_widgets.get(user.id),
                 "home_layout": services.home_widgets.get_layout(user.id)}
 
@@ -439,6 +449,25 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.post("/api/approvals/{approval_id}/deny")
     async def deny(approval_id: str, user: Mutating):
         return {"ok": gateway.deny(user, approval_id)}
+
+    @app.get("/api/notifications")
+    async def notifications(user: Authed):
+        """Everything waiting for this person, using local state only (no upstream requests)."""
+        pending = gateway.list_pending(user)
+        approvals = [{"kind": "approval", "id": row["id"], "title": row["tool"],
+                      "detail": f"for {row['requester']}, expires in {row['expires_in']}s"} for row in pending]
+        todos = [{"kind": "todo", "id": row["id"], "title": row["text"], "detail": "Open reminder"}
+                 for row in services.todos.list(user.id, 50) if not row["done"]]
+        manga = []
+        if settings.manga_enabled and user.role in {"owner", "family"}:
+            for row in services.manga_watch.list(user.id, 40):
+                latest, seen = row.get("latest_chapter") or "", row.get("seen_chapter") or ""
+                if latest and latest != seen:
+                    manga.append({"kind": "manga", "slug": row["slug"], "title": row["title"],
+                                  "detail": row.get("latest_title") or "New chapter available"})
+        items = approvals + manga + todos
+        return {"items": items, "count": len(items),
+                "counts": {"approvals": len(approvals), "manga": len(manga), "todos": len(todos)}}
 
     # ------------------------------------------------------------ owner tools
     @app.get("/api/audit")
@@ -559,6 +588,34 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         items = r.json().get("items", []) if isinstance(r.json().get("items"), list) else []
         return {"playlists": [v for i in items if (v := music.shape_playlist(i))]}
 
+    @app.get("/api/spotify/playlist/{playlist_id}/tracks")
+    async def spotify_playlist_tracks(playlist_id: str, user: Authed):
+        household(user)
+        if not music.PLAYLIST_ID.fullmatch(playlist_id or ""):
+            raise HTTPException(404, "No such playlist.")
+        view_limit(user, "playlist-tracks", 30)
+        try:
+            r = await services.spotify.call(user.id, "GET", f"/playlists/{playlist_id}/items",
+                                            params={"limit": 50, "fields": "items(item(name,uri,duration_ms,artists(name),album(name,images),is_local,type))"})
+        except PermissionError as e:
+            return {"tracks": [], "error": str(e)}
+        if (err := spotify._data_error(r)):
+            return {"tracks": [], **err}
+        raw = r.json()
+        items = raw.get("items", []) if isinstance(raw, dict) and isinstance(raw.get("items"), list) else []
+        tracks = []
+        seen = set()
+        for it in items:
+            t = (it.get("item") or it.get("track")) if isinstance(it, dict) else None
+            if isinstance(t, dict) and t.get("is_local") is True:
+                continue
+            v = music.shape_track_view(t)
+            if not v or not v.get("uri") or v["uri"] in seen:
+                continue
+            seen.add(v["uri"])
+            tracks.append(v)
+        return {"tracks": tracks}
+
     @app.get("/api/spotify/top")
     async def spotify_top(user: Authed, span: Annotated[Literal["short", "medium", "long"], Query(alias="range")] = "medium"):
         household(user)
@@ -610,6 +667,21 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         except YouTubeError as e:
             return {"configured": True, "video": None, "error": str(e)}
 
+    @app.get("/api/youtube/search")
+    async def youtube_search(user: Authed, q: str = ""):
+        """Plain search results for the Media tab. The browser embeds only ids it receives from here."""
+        household(user)
+        if not videos.configured:
+            return {"configured": False, "results": []}
+        query = music.clean(q, 120)
+        if not query:
+            return {"configured": True, "results": []}
+        view_limit(user, "yt-search", 12)
+        try:
+            return {"configured": True, "results": await videos.search(query)}
+        except YouTubeError as e:
+            return {"configured": True, "results": [], "error": str(e)}
+
     # ------------------------------------------------------------ anime (the separate Anime tab)
     def anime_household(user: User) -> None:
         if user.role not in {"owner", "family"}:
@@ -654,6 +726,33 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if not title:
             raise HTTPException(422, "That title is empty.")
         services.anime_watch.upsert(user.id, session, title, body.number, episode)
+        return {"ok": True}
+
+    @app.get("/api/anime/news")
+    async def anime_news(user: Authed, force: bool = False):
+        anime_household(user)
+        anime_limit(user, "news", 30)
+        return await services.anime_news.all(force)
+
+    @app.get("/api/anime/tracker")
+    async def anime_tracker(user: Authed):
+        anime_household(user)
+        anime_limit(user, "tracker", 60)
+        return {"tracked": services.anime_watch.list(user.id, 20)}
+
+    @app.post("/api/anime/tracker")
+    async def anime_tracker_edit(body: AnimeTrackerBody, user: Mutating):
+        anime_household(user)
+        anime_limit(user, "tracker-edit", 30)
+        session = body.session.strip().lower()
+        if not anime_lib.SLUG.fullmatch(session):
+            raise HTTPException(400, "That anime link is not valid.")
+        if body.remove:
+            return {"ok": True, "removed": services.anime_watch.remove(user.id, session)}
+        title = anime_lib._text(body.title, 200)
+        if not title:
+            raise HTTPException(422, "That title is empty.")
+        services.anime_watch.upsert(user.id, session, title, body.number, "")
         return {"ok": True}
 
     picks_cache: dict[int, tuple[float, tuple, dict]] = {}   # per person: when, watched titles, last personal picks
@@ -714,6 +813,25 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             return {"sources": await anime.sources(anime_session.strip(), episode_session.strip())}
         except anime_lib.AnimeError as e:
             raise HTTPException(502, str(e)) from None
+
+    @app.get("/api/anime/hls")
+    async def anime_hls(user: Authed, u: str = ""):
+        anime_household(user)
+        anime_limit(user, "hls", 1200)
+        try:
+            upstream, ctype = await anime.stream(u)
+        except anime_lib.AnimeError as e:
+            raise HTTPException(502, str(e)) from None
+
+        async def body():
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            finally:
+                await upstream.aclose()
+
+        return StreamingResponse(body(), media_type=ctype,
+                                 headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/anime/image")
     async def anime_image(user: Authed, u: str = "", hq: bool = False):

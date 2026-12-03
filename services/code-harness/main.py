@@ -136,6 +136,23 @@ async def _local_agent(prompt: str, emit) -> None:
     emit("Task step limit reached.")
 
 
+def _write_cli_config() -> None:
+    """Point the coding CLI at this sidecar's own /v1 proxy; the real model endpoint stays server side."""
+    cfg = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": "eden/eden",
+        "provider": {"eden": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Eden",
+            "options": {"baseURL": os.environ.get("CODE_PROXY_URL", "http://127.0.0.1:9300/v1"), "apiKey": TOKEN or "eden"},
+            "models": {"eden": {"name": "Eden"}},
+        }},
+    }
+    target = Path(os.environ.get("HOME", "/tmp")) / ".config" / "opencode" / "opencode.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(cfg), encoding="utf-8")
+
+
 class JobIn(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=6000)
 
@@ -201,13 +218,12 @@ class _Jobs:
                 if os.path.isfile(CLI):
                     env = dict(os.environ)
                     env.update({
-                        "OPENAI_BASE_URL": os.environ.get("CODE_PROXY_URL", "http://127.0.0.1:9300/v1"),
-                        "OPENAI_API_KEY": "eden",
-                        "OPENAI_MODEL": "eden",
                         "EDEN_NO_PROVIDER_LABELS": "1",
+                        "OPENCODE_DISABLE_AUTOUPDATE": "true",
                     })
+                    _write_cli_config()
                     proc = await asyncio.create_subprocess_exec(
-                        CLI, "run", "--print", prompt,
+                        CLI, "run", "--model", "eden/eden", prompt,
                         cwd=WORKSPACE,
                         env=env,
                         stdout=asyncio.subprocess.PIPE,
@@ -239,8 +255,11 @@ jobs = _Jobs()
 app = FastAPI(title="Eden Code", docs_url=None, redoc_url=None, openapi_url=None)
 
 
-def _auth(x_harness_token: str | None = Header(default=None)) -> None:
-    if TOKEN and x_harness_token != TOKEN:
+def _auth(x_harness_token: str | None = None, authorization: str | None = None) -> None:
+    if not TOKEN:
+        return
+    bearer = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+    if x_harness_token != TOKEN and bearer != TOKEN:
         raise HTTPException(401, "Unauthorized")
 
 
@@ -250,8 +269,9 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/v1/chat/completions")
-async def completions(payload: dict[str, Any], x_harness_token: str | None = Header(default=None)) -> Any:
-    _auth(x_harness_token)
+async def completions(payload: dict[str, Any], x_harness_token: str | None = Header(default=None),
+                      authorization: str | None = Header(default=None)) -> Any:
+    _auth(x_harness_token, authorization)
     if not UPSTREAM:
         raise HTTPException(503, "Model endpoint unavailable.")
     body = dict(payload)

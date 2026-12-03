@@ -8,6 +8,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY services/code-harness/main.py /srv/main.py
 
+# OpenCode (the coding CLI the harness drives).
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm ca-certificates git ripgrep && \
+    npm install -g opencode-ai && \
+    { [ "$(command -v opencode)" = /usr/local/bin/opencode ] || ln -sf "$(command -v opencode)" /usr/local/bin/opencode; } && \
+    rm -rf /var/lib/apt/lists/* /root/.npm
+
 ARG CODE_BINARY_URL=""
 RUN if [ -n "$CODE_BINARY_URL" ]; then \
       URL="$CODE_BINARY_URL" python -c "import os,urllib.request; urllib.request.urlretrieve(os.environ['URL'], '/usr/local/bin/opencode')" && \

@@ -55,7 +55,12 @@ class CodeHarness:
             data = res.json()
         except ValueError:
             return {"ok": False, "error": "Code harness returned invalid data."}
-        return neutral(data) if isinstance(data, dict) else {"ok": True, "data": neutral(data)}
+        if isinstance(data, dict):
+            data = neutral(data)
+            data.setdefault("ok", True)   # the sidecar's job views carry no "ok" flag
+            return data
+        items = neutral(data)
+        return {"ok": True, "jobs": items, "data": items}
 
     async def status(self) -> dict[str, Any]:
         if not self.enabled:

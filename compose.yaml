@@ -123,8 +123,8 @@ services:
       CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
       CODE_UPSTREAM: ${CODE_UPSTREAM:-}
       CODE_UPSTREAM_KEY_FILE: ${CODE_UPSTREAM_KEY_FILE:-}
-      CODE_MODEL: eden-code
-    secrets: [code_harness_token]
+      CODE_MODEL: ${CODE_MODEL:-eden-code}
+    secrets: [code_harness_token, groq_api_key]
     volumes:
       - code_workspace:/workspace
     networks: [back_net, egress_net]

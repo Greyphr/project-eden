@@ -6,3 +6,4 @@ __pycache__/
 *.sqlite3*
 .venv/
 wake/wheelhouse/*.whl
+opencode-windows-x64.exe

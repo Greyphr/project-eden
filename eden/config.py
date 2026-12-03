@@ -117,6 +117,9 @@ class Settings:
     anime_bridge_url: str = ""              # optional self-hosted bridge; when set, Eden uses it instead of scraping KickAssAnime
     manga_enabled: bool = True              # Manga tab: fixed mgeko hosts, no keys, no remote scripts
     manga_base: str = "https://www.mgeko.cc"  # must be a host in MANGA_HOSTS
+    code_harness_enabled: bool = False      # Code tab: internal harness sidecar, no provider names in the UI
+    code_harness_url: str = "http://code:9300"
+    code_harness_token_file: str = ""       # shared secret for the internal harness sidecar
     web_fetch: bool = True                  # may Eden read web pages you or she pick (SSRF-hardened)
     builder_name: str = ""  # blank = use the owner's display name
     voice_max_minutes: int = 20
@@ -168,6 +171,19 @@ class Settings:
     def wake_available(self) -> bool:
         return bool(self.wake_service_url and self.wake_token_file and Path(self.wake_token_file).is_file())
 
+    @property
+    def code_harness_available(self) -> bool:
+        return bool(self.code_harness_enabled and self.code_harness_token_file and Path(self.code_harness_token_file).is_file())
+
+    def code_harness_token(self) -> str:
+        """Read the internal harness secret. Never log its value."""
+        if not self.code_harness_token_file:
+            return ""
+        try:
+            return Path(self.code_harness_token_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
     def wake_token(self) -> str:
         """Read the internal wake secret. Never log its value."""
         if not self.wake_token_file:
@@ -183,6 +199,14 @@ class Settings:
         video = frozenset({"www.googleapis.com"}) if self.youtube_api_key else frozenset()
         anime = (ANIME_HOSTS | ANIME_IMAGE_HOSTS | ANIME_PLAYER_HOSTS | ANIME_NEWS_HOSTS) if self.anime_enabled else frozenset()
         manga = (MANGA_HOSTS | MANGA_IMAGE_HOSTS) if self.manga_enabled else frozenset()
+        harness = frozenset()
+        if self.code_harness_enabled:
+            try:
+                h = urlparse(self.code_harness_url).hostname
+                if h:
+                    harness = frozenset({h})
+            except ValueError:
+                pass
         bridge = frozenset()
         if self.anime_enabled and self.anime_bridge_url:
             try:
@@ -191,7 +215,7 @@ class Settings:
                     bridge = frozenset({h})
             except ValueError:
                 pass
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | manga | bridge
+        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | manga | harness | bridge
 
     @classmethod
     def load(cls) -> "Settings":
@@ -246,6 +270,9 @@ class Settings:
             anime_bridge_url=anime_bridge_url,
             manga_enabled=_bool("MANGA_ENABLED", True),
             manga_base=manga_base,
+            code_harness_enabled=_bool("CODE_HARNESS_ENABLED", False),
+            code_harness_url=e("CODE_HARNESS_URL", cls.code_harness_url).strip().rstrip("/"),
+            code_harness_token_file=e("CODE_HARNESS_TOKEN_FILE", "").strip(),
             brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
             brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
             web_fetch=_bool("WEB_FETCH", True),

@@ -62,6 +62,7 @@ async def _resolve(ctx: ToolContext, title: str) -> dict:
 async def manga_bookmarks(ctx: ToolContext, args: BookmarksArgs) -> dict:
     rows = _watch(ctx).list(ctx.user.id, 100)
     return {"bookmarks": [{"title": r["title"], "latest_chapter": r["latest_title"] or None,
+                           "latest_at": r.get("latest_at") or None,
                            "new_chapters": bool(r["latest_chapter"] and r["latest_chapter"] != r["seen_chapter"])}
                           for r in rows]}
 
@@ -77,7 +78,8 @@ async def manga_bookmark(ctx: ToolContext, args: BookmarkArgs) -> dict:
         chapters = []
     latest = chapters[-1] if chapters else None
     watch.add(ctx.user.id, found["slug"], found["title"], "",
-              latest["slug"] if latest else "", latest["title"] if latest else "")
+              latest["slug"] if latest else "", latest["title"] if latest else "",
+              (latest.get("released_at") or 0) if latest else 0)
     return {"following": found["title"], "latest_chapter": latest["title"] if latest else None}
 
 
@@ -100,7 +102,8 @@ async def manga_latest(ctx: ToolContext, args: LatestArgs) -> dict:
             return {"title": row["title"], "latest_chapter": None}
         newest = chapters[-1]
         if stored:
-            watch.record_check(ctx.user.id, row["slug"], newest["slug"], newest["title"], baseline=not seen)
+            watch.record_check(ctx.user.id, row["slug"], newest["slug"], newest["title"],
+                               latest_at=newest.get("released_at") or 0, baseline=not seen)
         idx = next((i for i, c in enumerate(chapters) if c["slug"] == seen), None) if seen else None
         fresh = chapters[idx + 1:] if idx is not None else ([] if not seen else [newest])
         return {"title": row["title"], "latest_chapter": newest["title"], "latest_chapter_slug": newest["slug"],

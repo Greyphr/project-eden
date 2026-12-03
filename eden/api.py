@@ -25,6 +25,7 @@ from .mgeko_account import MgekoAccount, MgekoAuthError
 from .home_widgets import HomeWidgets
 from .todos import TodoStore
 from .audit import AuditLog
+from .code_harness import CodeHarness
 from .config import Settings
 from .db import Database
 from .devices import DeviceStore
@@ -43,7 +44,7 @@ from .profile import clean_name, parse_image
 from .security import RateLimiter, Vault, constant_time_equals
 from .speaker import SpeakerClient, SpeakerError, SpeakerService
 from .services import Services
-from .tools import anime as anime_tools, builtin, diagnostics, manga as manga_tools, spotify, web as webtools
+from .tools import anime as anime_tools, builtin, code as code_tools, diagnostics, manga as manga_tools, spotify, web as webtools
 from .tools.base import ToolRegistry
 from .users import AuthError, User, UserStore
 from .voice import VoiceError, run_voice_session
@@ -75,6 +76,10 @@ class LoginBody(Strict):
 
 class ChatBody(Strict):
     message: str = Field(min_length=1, max_length=2000)
+
+
+class CodeRunBody(Strict):
+    prompt: str = Field(min_length=1, max_length=6000)
 
 
 class ApproveBody(Strict):
@@ -192,6 +197,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.anime_news = AnimeNews(http, enabled=settings.anime_enabled)
     services.manga_watch = MangaWatch(db)
     services.mgeko = MgekoAccount(settings.manga_base, http, db, services.vault, enabled=settings.manga_enabled)
+    services.code = CodeHarness(settings, http)
     services.home_widgets = HomeWidgets(db)
     services.todos = TodoStore(db)
     if speaker_client is None and settings.speaker_url:
@@ -205,6 +211,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     diagnostics.register(registry)
     anime_tools.register(registry)
     manga_tools.register(registry)
+    code_tools.register(registry)
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -344,6 +351,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "wake_available": settings.wake_available,
                 "anime_enabled": anime.enabled,
                 "manga_enabled": manga.enabled,
+                "code_enabled": services.code.enabled,
                 "youtube_enabled": videos.configured,
                 "home_widgets": services.home_widgets.get(user.id),
                 "home_layout": services.home_widgets.get_layout(user.id)}
@@ -927,7 +935,26 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             "Cache-Control": "private, max-age=86400",
             "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
-    manga_release_ttl = 900   # check the same bookmarks at most every 15 minutes unless asked to refresh
+    manga_release_ttl = 60   # check the same bookmarks at most every minute unless asked to refresh
+
+    def manga_store_history(user_id: int, rows: list[dict]) -> int:
+        """Merge mgeko's reading history into Eden without moving a bookmark backwards."""
+        watch, stored = services.manga_watch, 0
+        for row in rows:
+            slug, chapter = row.get("slug"), row.get("chapter")
+            if not slug or not chapter:
+                continue
+            watch.record_read(user_id, slug, row.get("title") or slug, chapter, row.get("cover") or "",
+                              row.get("chapter_title") or "", read_at=row.get("read_at"))
+            stored += 1
+            bookmark = watch.get(user_id, slug)
+            if not bookmark:
+                continue
+            old = manga_lib._chapter_number(bookmark.get("seen_chapter") or "", "")
+            new = manga_lib._chapter_number(chapter, row.get("chapter_title") or "")
+            if new is not None and (old is None or new > old):
+                watch.mark_seen(user_id, slug, chapter)
+        return stored
 
     @app.get("/api/manga/bookmarks")
     async def manga_bookmarks(user: Authed):
@@ -947,14 +974,15 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if watch.get(user.id, slug):
             watch.add(user.id, slug, title, body.cover)
             return {"bookmarked": True, "title": title}
-        latest_chapter = latest_title = ""
+        latest = {}
         try:
             chapters = await manga.chapters(slug)
             if chapters:
-                latest_chapter, latest_title = chapters[-1]["slug"], chapters[-1]["title"]
+                latest = chapters[-1]
         except manga_lib.MangaError:
             pass
-        watch.add(user.id, slug, title, body.cover, latest_chapter, latest_title)
+        watch.add(user.id, slug, title, body.cover, latest.get("slug", ""), latest.get("title", ""),
+                  latest.get("released_at") or 0)
         return {"bookmarked": True, "title": title}
 
     @app.post("/api/manga/seen")
@@ -998,17 +1026,20 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             if not chapters:
                 return {**row, "new": 0, "new_chapters": []}
             newest, seen = chapters[-1], row["seen_chapter"]
+            latest_at = newest.get("released_at") or row.get("latest_at", 0)
             if not seen:
-                watch.record_check(user.id, row["slug"], newest["slug"], newest["title"], baseline=True)
+                watch.record_check(user.id, row["slug"], newest["slug"], newest["title"],
+                                   latest_at=latest_at, baseline=True)
                 return {**row, "latest_chapter": newest["slug"], "latest_title": newest["title"],
-                        "new": 0, "new_chapters": []}
+                        "latest_at": latest_at, "new": 0, "new_chapters": []}
             idx = next((i for i, c in enumerate(chapters) if c["slug"] == seen), None)
             fresh = chapters[idx + 1:] if idx is not None else (
                 [newest] if newest["slug"] != seen else [])
-            watch.record_check(user.id, row["slug"], newest["slug"], newest["title"])
+            watch.record_check(user.id, row["slug"], newest["slug"], newest["title"], latest_at=latest_at)
             return {**row, "latest_chapter": newest["slug"], "latest_title": newest["title"],
-                    "new": len(fresh),
-                    "new_chapters": [{"slug": c["slug"], "title": c["title"]} for c in fresh[-3:]]}
+                    "latest_at": latest_at, "new": len(fresh),
+                    "new_chapters": [{"slug": c["slug"], "title": c["title"],
+                                      "released_at": c.get("released_at") or 0} for c in fresh[-3:]]}
 
         bookmarks = list(await asyncio.gather(*(one(r) for r in rows)))
         return {"bookmarks": bookmarks, "updated": sum(1 for b in bookmarks if b.get("new")),
@@ -1028,6 +1059,10 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             await services.mgeko.login(user.id, body.username, body.password)
         except MgekoAuthError as e:
             raise HTTPException(401, str(e)) from None
+        try:
+            manga_store_history(user.id, await services.mgeko.import_history(user.id))
+        except MgekoAuthError:
+            pass   # signing in still succeeds if the history page is unavailable
         return {"signed_in": True}
 
     @app.post("/api/manga/account/logout")
@@ -1041,9 +1076,16 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         manga_household(user)
         manga_limit(user, "import", 6)
         try:
+            history = await services.mgeko.import_history(user.id)
+        except MgekoAuthError:
+            history = []
+        stored_history = manga_store_history(user.id, history)
+        try:
             cards = await services.mgeko.import_bookmarks(user.id)
         except MgekoAuthError as e:
-            raise HTTPException(400, str(e)) from None
+            if not stored_history:
+                raise HTTPException(400, str(e)) from None
+            cards = []   # history was saved even if the bookmark panel had nothing
         watch = services.manga_watch
         added, skipped = [], []
         for card in cards:
@@ -1055,7 +1097,53 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 continue
             watch.add(user.id, slug, card.get("title") or slug, card.get("cover") or "")
             added.append({"slug": slug, "title": card.get("title") or slug})
-        return {"added": added, "skipped": skipped, "signed_in": True}
+        return {"added": added, "skipped": skipped, "history": stored_history, "signed_in": True}
+
+    def code_household(user: User, write: bool = False) -> None:
+        allowed = {"owner"} if write else {"owner", "family"}
+        if user.role not in allowed:
+            raise HTTPException(403, "Owner only." if write else "Not allowed.")
+        if not services.code.enabled:
+            raise HTTPException(404, "Code harness is off.")
+
+    def code_limit(user: User, key: str, per_min: int = 12) -> None:
+        if not limiter.allow(f"code-{key}:{user.id}", per_min, 60):
+            raise HTTPException(429, "Slow down a little.")
+
+    @app.get("/api/code/status")
+    async def code_status(user: Authed):
+        if user.role not in {"owner", "family"}:
+            raise HTTPException(403, "Not allowed.")
+        return await services.code.status()
+
+    @app.post("/api/code/run")
+    async def code_run(body: CodeRunBody, user: Mutating):
+        code_household(user, write=True)
+        code_limit(user, "run")
+        result = await services.code.submit(body.prompt)
+        if result.get("ok"):
+            services.audit.append(f"user:{user.name}", "code.run", {"job": result.get("id")})
+        return result
+
+    @app.get("/api/code/jobs")
+    async def code_jobs(user: Authed, limit: int = Query(10, ge=1, le=20)):
+        code_household(user)
+        code_limit(user, "read", 30)
+        return await services.code.jobs(limit)
+
+    @app.get("/api/code/jobs/{job_id}")
+    async def code_job(job_id: str, user: Authed):
+        code_household(user)
+        code_limit(user, "read", 30)
+        return await services.code.job(job_id[:40])
+
+    @app.post("/api/code/cancel/{job_id}")
+    async def code_cancel(job_id: str, user: Mutating):
+        code_household(user, write=True)
+        code_limit(user, "run")
+        result = await services.code.cancel(job_id[:40])
+        services.audit.append(f"user:{user.name}", "code.cancel", {"job": job_id[:40]})
+        return result
 
     # ------------------------------------------------------------ home widgets + to-do list
     @app.get("/api/home/widgets")

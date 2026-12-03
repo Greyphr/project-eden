@@ -101,7 +101,7 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "approvals", "media", "owner", "settings"]
+    assert tabs == ["home", "chat", "memory", "approvals", "media", "code", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
     assert '<button type="button" data-media="spotify" class="active">' in html
@@ -366,10 +366,33 @@ def test_manga_reader_is_continuous_and_has_adjustable_auto_scroll():
     assert 'type="number" min="1" max="200"' in html
     assert ".manga-pages { display: flex; flex-direction: column; gap: 0;" in css
     assert ".manga-page { display: block; width: min(100%, 980px); height: auto; border-radius: 0; border: 0;" in css
+    assert "overflow-y: auto; overscroll-behavior: contain;" in css[css.index(".manga-pages {"):css.index(".manga-page {")]
+    assert "const reader = $('manga-reader'), box = $('manga-pages');" in js
+    assert "$('manga-pages').scrollTop = 0;" in js
     for needle in ("function mangaAutoToggle(", "function mangaAutoStop(", "function mangaAutoTick(",
                    "requestAnimationFrame(mangaAutoTick)", "if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();"):
         assert needle in js
     assert "mangaAutoStop();" in js[js.index("async function mangaRead("):js.index("function loadManga()")]
+
+
+def test_code_harness_tab_is_neutral_and_cli_shaped():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert '<button data-tab="code" id="code-tab" hidden>' in html
+    tab = html[html.index('id="tab-code"'):html.index('id="tab-settings"')]
+    for control in ("code-status", "code-output", "code-jobs", "code-form", "code-prompt", "code-send", "code-cancel"):
+        assert f'id="{control}"' in tab
+    assert "<strong>Eden Code</strong>" in tab and "Model: Eden" in tab
+    for banned in ("Claude", "OpenAI", "Gemini", "OpenCode", "Groq", "OpenRouter"):
+        assert banned not in tab
+    assert "$('code-tab').hidden = !me.code_enabled" in js
+    assert "if (parent === 'code') loadCode(); else stopCodePoll();" in js
+    assert "api('/code/run', { method: 'POST', body: { prompt } })" in js
+    assert "textContent: String(text)" in js
+    code = "\n".join(line for line in js.splitlines() if not line.lstrip().startswith("//"))
+    assert "innerHTML" not in code and "insertAdjacentHTML" not in code
+    assert ".code-output {" in css and ".code-form {" in css and "code: 'M8 5l-6 7 6 7M16 5l6 7-6 7M14 3l-4 18'," in js
 
 
 def test_manga_recents_continue_button_and_settings_account_are_wired():

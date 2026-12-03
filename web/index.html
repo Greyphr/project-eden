@@ -44,6 +44,7 @@
         <button data-tab="memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
         <button data-tab="approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
         <button data-tab="media"><i class="ico" data-icon="music"></i><span class="lbl">Media</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
+        <button data-tab="code" id="code-tab" hidden><i class="ico" data-icon="code"></i><span class="lbl">Code</span></button>
         <button data-tab="owner" id="owner-tab" hidden><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
         <button data-tab="settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
       </nav>
@@ -69,7 +70,6 @@
       <div class="who-card">
         <span id="avatar" class="avatar" aria-hidden="true">E</span>
         <span class="who-text lbl"><strong id="who"></strong><span id="who-role" class="muted small"></span></span>
-        <button id="logout" type="button" class="icon-btn ghost sm" aria-label="Sign out"><i class="ico" data-icon="logout"></i></button>
       </div>
     </aside>
 
@@ -530,6 +530,29 @@
           </div>
         </section>
 
+        <section id="tab-code" class="code-tab" hidden>
+          <article class="card code-card">
+            <header class="code-topbar">
+              <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <strong>Eden Code</strong>
+              <span class="code-model">Model: Eden</span>
+              <button id="code-refresh" type="button" class="ghost sm" aria-label="Refresh jobs" title="Refresh"><i class="ico" data-icon="refresh"></i></button>
+            </header>
+            <p id="code-status" class="muted small code-status" role="status">Checking the coding harness…</p>
+            <div id="code-output" class="code-output" role="log" aria-live="polite"></div>
+            <div class="code-jobs">
+              <span class="muted small">Recent tasks</span>
+              <div id="code-jobs" class="code-job-list"></div>
+            </div>
+            <form id="code-form" class="code-form" role="search">
+              <span class="code-caret" aria-hidden="true">❯</span>
+              <input id="code-prompt" type="text" maxlength="6000" autocomplete="off" spellcheck="false" aria-label="Coding task" placeholder="Ask Eden Code to build or fix something…">
+              <button id="code-send" type="submit" class="anime-cta primary">Run</button>
+              <button id="code-cancel" type="button" class="anime-cta secondary" hidden>Cancel</button>
+            </form>
+          </article>
+        </section>
+
         <!-- ============================ Settings -->
         <section id="tab-settings" class="tab card settings" hidden>
           <header class="t-head"><div><h2>Settings</h2><p class="muted small">Preferences stay on this device; your profile is saved on the server.</p></div></header>
@@ -570,6 +593,13 @@
                   <button type="button" id="profile-remove-pfp" class="ghost sm" hidden>Remove picture</button>
                   <button type="button" id="profile-save">Save profile</button>
                 </div>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Sign out</strong>
+                  <p class="muted small">Sign out of Eden on this device. Your profile and settings stay saved.</p>
+                </div>
+                <button type="button" id="logout" class="ghost sm"><i class="ico" data-icon="logout"></i> Sign out</button>
               </div>
             </section>
 

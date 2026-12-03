@@ -311,7 +311,7 @@ body:not(.in-app) { overflow-y: auto; }
 .hc-text strong { font-weight: 500; } .hc-text span { color: var(--faint); font-size: 12px; }
 .hc-add { color: var(--v-soft); font-size: 12px; flex: none; }
 .home-cat[aria-pressed="true"] { border-color: rgba(168,85,247,.6); background: var(--v-wash); box-shadow: 0 0 20px rgba(168,85,247,.2); }
-.home-manga { display: flex; flex-direction: column; gap: 8px; }
+.home-manga { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
 .home-manga-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid var(--line); box-shadow: none; text-align: left; font-weight: 400; }
 .home-manga-item:hover { background: var(--v-wash); border-color: rgba(168,85,247,.45); box-shadow: none; }
 .hm-cover { position: relative; display: grid; place-items: center; width: 38px; height: 52px; flex: none; overflow: hidden; border-radius: 10px; background: var(--grad); color: var(--v-soft); }
@@ -321,6 +321,7 @@ body:not(.in-app) { overflow-y: auto; }
 .hm-text strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hm-text span { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hm-text .new { color: var(--v-soft); }
+.hm-text .hm-time { color: var(--faint); font-size: 11px; }
 .home-todos { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
 .todo-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
 .todo-text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
@@ -634,6 +635,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .manga-item-body { display: flex; flex-direction: column; gap: 6px; padding: 12px; min-height: 72px; }
 .manga-item-title { font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.7em; }
 .manga-item-meta { font-size: 11px; font-weight: 500; color: var(--v-soft); }
+.manga-item-time { font-size: 11px; color: var(--faint); }
 .manga-detail { gap: 18px; }
 .manga-hero.anime-detail-hero { min-height: 320px; border: 1px solid var(--line-strong); border-radius: 20px; background: linear-gradient(135deg, rgba(168,85,247,.14), rgba(255,255,255,.02)); }
 .manga-cover-bg.anime-detail-bg { opacity: .38; filter: blur(20px) saturate(1.1); }
@@ -646,10 +648,11 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .manga-chapter.anime-ep.active { border-color: rgba(168,85,247,.85); background: rgba(168,85,247,.12); box-shadow: inset 0 0 0 1px rgba(168,85,247,.15); }
 .manga-chapter-num { flex: none; padding: 2px 7px; border-radius: 999px; background: rgba(168,85,247,.16); color: var(--v-soft); font-size: 11px; font-weight: 600; }
 .manga-chapter .anime-ep-title { -webkit-line-clamp: 2; font-size: 13px; }
+.manga-chapter-time { flex: none; margin-left: auto; color: var(--faint); font-size: 11px; }
 .manga-reader { gap: 16px; }
 .manga-reader-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 2px 0; }
 .manga-reader-head strong { font-size: 16px; line-height: 1.35; color: var(--text); }
-.manga-pages { display: flex; flex-direction: column; gap: 0; align-items: center; padding: 0; background: #000; }
+.manga-pages { display: flex; flex-direction: column; gap: 0; align-items: center; padding: 0; background: #000; height: min(1400px, calc(100dvh - 210px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(168,85,247,.4) transparent; }
 .manga-page { display: block; width: min(100%, 980px); height: auto; border-radius: 0; border: 0; background: #000; box-shadow: none; }
 .manga-auto { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
 .manga-speed { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
@@ -942,6 +945,29 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 }
 .toast { animation: toast-in var(--t-med) var(--ease-pop) backwards; }
 .toast.out { animation: toast-out .34s var(--ease-in) forwards; overflow: hidden; }
+
+.code-card { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 22px; }
+.code-topbar { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.code-dots { display: flex; gap: 6px; }
+.code-dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(168,85,247,.45); }
+.code-dots i:nth-child(2) { background: rgba(124,58,237,.45); }
+.code-dots i:nth-child(3) { background: rgba(255,255,255,.22); }
+.code-topbar strong { font-size: 15px; letter-spacing: .02em; }
+.code-model { margin-left: auto; padding: 3px 10px; border-radius: 999px; font-size: 12px; color: var(--muted); background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.code-status { margin: 0; }
+.code-output { flex: 1; min-height: 260px; max-height: min(56vh, 620px); overflow-y: auto; padding: 14px 16px; border-radius: 16px; background: #07060b; border: 1px solid var(--line-strong); color: var(--text); font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: rgba(168,85,247,.4) transparent; }
+.code-line { margin: 0 0 4px; }
+.code-line.is-command { color: #c4b5fd; }
+.code-line.is-error { color: #fca5a5; }
+.code-jobs { display: flex; flex-direction: column; gap: 6px; }
+.code-job-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.code-job { display: flex; align-items: center; gap: 8px; padding: 7px 11px; border-radius: 999px; background: rgba(255,255,255,.035); border: 1px solid var(--line); font-size: 12px; cursor: pointer; color: var(--text); box-shadow: none; }
+.code-job.is-running { border-color: rgba(168,85,247,.4); }
+.code-form { display: flex; align-items: center; gap: 8px; padding: 5px 5px 5px 14px; border-radius: 999px; background: rgba(0,0,0,.55); border: 1px solid var(--line-strong); }
+.code-form input { margin: 0; border: 0; background: transparent; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.code-form input:focus { outline: none; box-shadow: none; }
+.code-caret { color: #c4b5fd; font: 700 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.code-form button { flex: none; padding: .45rem 1rem; }
 
 @media (prefers-reduced-motion: reduce) {
   :not(.orb, .orb *), :not(.orb, .orb *)::before, :not(.orb, .orb *)::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }

@@ -1,5 +1,7 @@
 """Backend and panel checks for the Manga tab's mgeko reader and catalogue."""
+import asyncio
 import dataclasses
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -9,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from eden.api import create_app
 from eden.config import MANGA_HOSTS, MANGA_IMAGE_HOSTS
+from eden.manga import MangaLibrary, _ChapterList, _chapter_time
+from eden.mgeko_account import _history_rows
 
 from .conftest import PASS, FakeProvider
 
@@ -189,15 +193,27 @@ BOOKMARKS_PAGE = '''<html><body><div class="grid">
 <a href="/manga/secret-player/"><img src="https://imgsrv5.com/media/manga_covers/secret.jpg">Secret Player</a>
 </div></body></html>'''
 
+HISTORY_PAGE = '''<html><body><div class="grid">
+<a href="/manga/lord/"><img data-src="https://imgsrv5.com/media/manga_covers/lord.jpg">Lord of Mysteries</a>
+<a href="/reader/en/lord-chapter-2-eng-li/" title="Chapter 2">Chapter 2
+<time class="chapter-update" datetime="Jan. 1, 2020, 12:00 a.m.">2 hours</time></a>
+<a href="/manga/solo/"><img data-src="https://imgsrv5.com/media/manga_covers/solo.jpg">Solo Leveling</a>
+<a href="/reader/en/solo-chapter-9-eng-li/" title="Chapter 9">Chapter 9</a>
+</div></body></html>'''
+
 
 class WatchState:
     def __init__(self):
         self.chapters = ["lord-chapter-1-eng-li", "lord-chapter-2-eng-li"]
         self.requests = []
+        self.bookmarks_page = BOOKMARKS_PAGE
+        self.history_page = None
 
     def chapter_page(self):
-        rows = "".join(f'<a href="/reader/en/{c}/">Lord Chapter {i + 1}</a>'
-                       for i, c in enumerate(self.chapters))
+        rows = "".join(
+            f'<a href="/reader/en/{c}/">Lord Chapter {i + 1}'
+            f'<time class="chapter-update" datetime="Jan. 1, 2020, 12:{i:02d} a.m.">{i + 1} hours</time></a>'
+            for i, c in enumerate(self.chapters))
         return f"<html><body><div class='list'>{rows}</div></body></html>"
 
     def reply(self, req):
@@ -218,7 +234,7 @@ class WatchState:
             return httpx.Response(200, text=LOGIN_PAGE)
         if path == "/portal/bookmark/":
             if "sessionid=abc123" in req.headers.get("cookie", ""):
-                return httpx.Response(200, text=BOOKMARKS_PAGE, headers=[
+                return httpx.Response(200, text=self.history_page or self.bookmarks_page, headers=[
                     ("set-cookie", "csrftoken=host-token; Domain=www.mgeko.cc; Path=/"),
                 ])
             return httpx.Response(200, text=LOGIN_PAGE)
@@ -250,6 +266,56 @@ def watch_panel(settings, tmp_path):
     return make
 
 
+def test_chapter_rows_capture_release_times_without_leaking_them_into_titles():
+    page = ('<li><a href="/reader/en/lord-chapter-239-eng-li/" title="Chapter 239">'
+            '<strong class="chapter-title">239-eng-li </strong>'
+            '<time class="chapter-update" datetime="Dec. 3, 2026, 12:35 a.m.">4 minutes</time></a></li>')
+    parser = _ChapterList()
+    parser.feed(page)
+    assert len(parser.rows) == 1
+    row = parser.rows[0]
+    assert row["slug"] == "lord-chapter-239-eng-li"
+    assert row["number"] == 239
+    assert "4 minutes" not in row["title"]
+    assert row["released_at"] == datetime(2026, 12, 3, 0, 35, tzinfo=timezone.utc).timestamp()
+    assert _chapter_time("Sept. 3, 2026, 1:05 p.m.") == \
+        datetime(2026, 9, 3, 13, 5, tzinfo=timezone.utc).timestamp()
+
+
+RECENT_PAGE = '''<ul>
+<li><a href="/manga/lord/" title="Lord of Mysteries"><img data-src="https://imgsrv5.com/lord.jpg"></a></li>
+<li><a href="/manga/lord/" title="Lord of Mysteries" class="list-body">
+<h5 class="chapter-title">Chapter 9-eng-li</h5>
+<div class="novel-stats"><span>Added 5 minutes</span></div></a></li>
+<li><a href="/manga/solo/" title="Solo Leveling" class="list-body">
+<h5 class="chapter-title">Chapter 1-eng-li</h5>
+<div class="novel-stats"><span>Added 2 hours</span></div></a></li>
+</ul>'''
+
+
+def test_recent_catalogue_prefers_the_row_with_chapter_and_time():
+    class RecentOnly(MangaLibrary):
+        async def _html(self, path, params=None):
+            assert path == "/jumbo/manga/"
+            return RECENT_PAGE
+
+    rows = asyncio.run(RecentOnly("https://www.mgeko.cc", None).recent())
+    assert [r["slug"] for r in rows] == ["lord", "solo"]
+    assert rows[0]["latest_title"] == "Chapter 9-eng-li"
+    assert rows[0]["added_at"] > 0
+    assert rows[1]["latest_title"] == "Chapter 1-eng-li"
+
+
+def test_history_page_pairs_chapters_with_their_titles():
+    rows = _history_rows(HISTORY_PAGE)
+    assert [r["slug"] for r in rows] == ["lord", "solo"]
+    assert [r["chapter"] for r in rows] == ["lord-chapter-2-eng-li", "solo-chapter-9-eng-li"]
+    assert rows[0]["title"] == "Lord of Mysteries"
+    assert rows[0]["cover"].startswith("/api/manga/image?u=")
+    assert rows[0]["read_at"] == datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp()
+    assert rows[1]["read_at"] == 0
+
+
 def test_bookmarks_baseline_then_report_and_acknowledge_new_chapters(watch_panel):
     c, state = watch_panel()
     added = c.post("/api/manga/bookmark", json={"slug": "lord", "title": "Lord"}, headers=c.csrf)
@@ -259,6 +325,7 @@ def test_bookmarks_baseline_then_report_and_acknowledge_new_chapters(watch_panel
     assert [r["slug"] for r in rows] == ["lord"]
     assert rows[0]["latest_chapter"] == "lord-chapter-2-eng-li"
     assert rows[0]["seen_chapter"] == "lord-chapter-2-eng-li"
+    assert rows[0]["latest_at"] == datetime(2020, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp()
 
     quiet = c.get("/api/manga/releases").json()
     assert quiet["updated"] == 0 and quiet["total_new"] == 0
@@ -267,6 +334,8 @@ def test_bookmarks_baseline_then_report_and_acknowledge_new_chapters(watch_panel
     fresh = c.get("/api/manga/releases", params={"refresh": "1"}).json()
     assert fresh["updated"] == 1 and fresh["total_new"] == 1
     assert fresh["bookmarks"][0]["new_chapters"][0]["slug"] == "lord-chapter-3-eng-li"
+    assert fresh["bookmarks"][0]["new_chapters"][0]["released_at"] == \
+        datetime(2020, 1, 1, 0, 2, tzinfo=timezone.utc).timestamp()
 
     seen = c.post("/api/manga/seen", json={"slug": "lord", "chapter": "lord-chapter-3-eng-li"}, headers=c.csrf)
     assert seen.status_code == 200
@@ -320,6 +389,24 @@ def test_sign_in_imports_bookmarks_and_never_echoes_the_password(watch_panel):
     out = c.post("/api/manga/account/logout", headers=c.csrf)
     assert out.json() == {"signed_in": False}
     assert c.get("/api/manga/account").json()["signed_in"] is False
+
+
+def test_sign_in_syncs_mgeko_reading_history(watch_panel):
+    c, state = watch_panel()
+    state.history_page = HISTORY_PAGE
+    ok = c.post("/api/manga/account/login",
+                json={"username": "ada", "password": "secret"}, headers=c.csrf)
+    assert ok.status_code == 200
+    rows = c.get("/api/manga/history").json()["history"]
+    assert [r["slug"] for r in rows] == ["solo", "lord"]
+    assert rows[0]["chapter"] == "solo-chapter-9-eng-li"
+    assert rows[1]["chapter_title"] == "Chapter 2"
+    assert rows[1]["cover"].startswith("/api/manga/image?u=")
+    assert rows[1]["read_at"] == datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp()
+
+    imported = c.post("/api/manga/import", headers=c.csrf)
+    assert imported.status_code == 200
+    assert imported.json()["history"] == 2
 
 
 def test_guests_cannot_touch_bookmarks_or_the_mgeko_account(watch_panel):

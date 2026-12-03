@@ -4,6 +4,8 @@ from __future__ import annotations
 import html
 import logging
 import re
+import time
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import quote, urlparse
 
@@ -111,6 +113,51 @@ def _chapter_number(slug: str, text: str | None) -> float | None:
     return None
 
 
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9,
+           "sept": 9, "oct": 10, "nov": 11, "dec": 12}
+_TIME_RE = re.compile(r"([A-Za-z]+)\.?\s+(\d{1,2}),\s*(\d{4}),?\s*(\d{1,2}):(\d{2})\s*([ap])\.?m\.?", re.I)
+_REL_RE = re.compile(r"(\d+)\s*(second|minute|hour|day|week|month|year)s?", re.I)
+_REL_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800,
+              "month": 2629800, "year": 31557600}
+
+
+def _chapter_time(value: object) -> float | None:
+    """Turn mgeko's `Dec. 3, 2026, 12:35 a.m.` chapter stamp into an epoch timestamp."""
+    if not isinstance(value, str):
+        return None
+    m = _TIME_RE.search(value)
+    if not m:
+        return None
+    month = _MONTHS.get(m.group(1).lower().rstrip("."))
+    if not month:
+        return None
+    try:
+        hour = int(m.group(4)) % 12 + (12 if m.group(6).lower() == "p" else 0)
+        return datetime(int(m.group(3)), month, int(m.group(2)), hour, int(m.group(5)),
+                        tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def _relative_seconds(value: object) -> float | None:
+    """How old a relative stamp like `Added 5 minutes` or `2 hours ago` is, in seconds."""
+    if not isinstance(value, str):
+        return None
+    total, found = 0.0, False
+    for number, unit in _REL_RE.findall(value):
+        seconds = _REL_UNITS.get(unit.lower())
+        if seconds:
+            total += int(number) * seconds
+            found = True
+    return total if found else None
+
+
+def _added_at(value: object) -> float | None:
+    """Turn a relative `Added 5 minutes` stamp into an approximate epoch timestamp."""
+    seconds = _relative_seconds(value)
+    return time.time() - seconds if seconds is not None else None
+
+
 class _MangaCards(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -121,6 +168,12 @@ class _MangaCards(HTMLParser):
         self._in_a = False
         self._a_depth = 0
         self._text: list[str] = []
+        self._latest: str | None = None
+        self._added_at: float | None = None
+        self._in_chapter = False
+        self._chapter_buf: list[str] = []
+        self._in_stats = False
+        self._stats_buf: list[str] = []
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -133,28 +186,56 @@ class _MangaCards(HTMLParser):
                     self._img = None
                     self._title = a.get("title")
                     self._text = []
+                    self._latest = None
+                    self._added_at = None
+                    self._in_chapter = False
+                    self._in_stats = False
                     self._in_a = True
                     self._a_depth = 1
                     return
             if self._in_a:
                 self._a_depth += 1
-        if self._in_a and name == "img":
+        if not self._in_a:
+            return
+        classes = set((a.get("class") or "").split())
+        if name == "img":
             self._img = self._img or a.get("data-src") or a.get("src")
+        elif name == "h5" and "chapter-title" in classes:
+            self._in_chapter, self._chapter_buf = True, []
+        elif name == "div" and "novel-stats" in classes:
+            self._in_stats, self._stats_buf = True, []
 
     def handle_data(self, data):
-        if self._in_a:
-            self._text.append(data)
+        if not self._in_a:
+            return
+        self._text.append(data)
+        if self._in_chapter:
+            self._chapter_buf.append(data)
+        if self._in_stats:
+            self._stats_buf.append(data)
 
     def handle_endtag(self, tag):
         if not self._in_a:
             return
-        if tag.lower() == "a":
+        name = tag.lower()
+        if name == "h5" and self._in_chapter:
+            self._latest = _text(" ".join(self._chapter_buf), 200)
+            self._in_chapter = False
+        elif name == "div" and self._in_stats:
+            self._added_at = _added_at(" ".join(self._stats_buf))
+            self._in_stats = False
+        if name == "a":
             self._a_depth -= 1
             if self._a_depth <= 0:
                 slug = _manga_path(self._href)
                 title = _text(self._title, 200) or _text(" ".join(self._text), 200)
                 if slug and title:
-                    self.cards.append({"slug": slug, "title": title, "cover": _image_proxy(self._img)})
+                    card = {"slug": slug, "title": title, "cover": _image_proxy(self._img)}
+                    if self._latest:
+                        card["latest_title"] = self._latest
+                    if self._added_at is not None:
+                        card["added_at"] = self._added_at
+                    self.cards.append(card)
                 self._in_a = False
                 self._href = None
 
@@ -223,6 +304,8 @@ class _ChapterList(HTMLParser):
         self._in_a = False
         self._a_depth = 0
         self._buf: list[str] = []
+        self._released_at: float | None = None
+        self._in_time = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -233,27 +316,40 @@ class _ChapterList(HTMLParser):
                 if not self._in_a:
                     self._href = href
                     self._buf = []
+                    self._released_at = None
+                    self._in_time = False
                     self._in_a = True
                     self._a_depth = 1
                     return
             if self._in_a:
                 self._a_depth += 1
+        if self._in_a and name == "time":
+            classes = set((a.get("class") or "").split())
+            if "chapter-update" in classes:
+                self._in_time = True
+                stamp = _chapter_time(a.get("datetime"))
+                if stamp is not None:
+                    self._released_at = stamp
 
     def handle_data(self, data):
-        if self._in_a:
+        if self._in_a and not self._in_time:
             self._buf.append(data)
 
     def handle_endtag(self, tag):
         if not self._in_a:
             return
-        if tag.lower() == "a":
+        name = tag.lower()
+        if name == "time" and self._in_time:
+            self._in_time = False
+        if name == "a":
             self._a_depth -= 1
             if self._a_depth <= 0:
                 slug = _chapter_path(self._href)
                 title = _text(" ".join(self._buf), 200) or (slug or "")
                 num = _chapter_number(slug or "", title)
                 if slug and all(r["slug"] != slug for r in self.rows):
-                    self.rows.append({"slug": slug, "title": title, "number": num})
+                    self.rows.append({"slug": slug, "title": title, "number": num,
+                                      "released_at": self._released_at})
                 self._in_a = False
 
 
@@ -338,15 +434,13 @@ class MangaLibrary:
         params = {"page": str(page)} if page > 1 else None
         parser = _MangaCards()
         parser.feed(await self._html("/jumbo/manga/", params))
-        out, seen = [], set()
+        out: dict[str, dict] = {}
         for c in parser.cards:
-            if c["slug"] in seen:
-                continue
-            seen.add(c["slug"])
-            out.append(c)
-            if len(out) >= MAX_ITEMS:
-                break
-        return out
+            old = out.get(c["slug"])
+            # a title can appear twice: featured carousel art, then a richer list row with chapter and time
+            if old is None or (not old.get("added_at") and c.get("added_at")):
+                out[c["slug"]] = c
+        return list(out.values())[:MAX_ITEMS]
 
     async def details(self, slug: str) -> dict:
         ident = _slug(slug)

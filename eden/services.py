@@ -37,5 +37,6 @@ class Services:
     manga: Any = None        # MangaLibrary, set in api.py
     manga_watch: Any = None  # MangaWatch (bookmarks + new chapters), set in api.py
     mgeko: Any = None        # MgekoAccount (sign-in + bookmark import), set in api.py
+    code: Any = None         # CodeHarness, set in api.py
     home_widgets: Any = None # HomeWidgets (which widgets each person shows), set in api.py
     todos: Any = None        # TodoStore (the Home reminder checklist), set in api.py

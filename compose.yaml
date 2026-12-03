@@ -31,7 +31,10 @@ services:
       SPEAKER_URL: http://speaker:9000   # the local speech + voiceprint container (remove this line to turn Voice ID off)
       WAKE_SERVICE_URL: http://wake:9100  # local wake-word detection; empty in Settings = feature off
       WAKE_TOKEN_FILE: /run/secrets/wake_internal_token
-    secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key, wake_internal_token]
+      CODE_HARNESS_ENABLED: ${CODE_HARNESS_ENABLED:-false}
+      CODE_HARNESS_URL: http://code:9300
+      CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
+    secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key, wake_internal_token, code_harness_token]
     volumes:
       - eden_data:/data
     networks: [back_net, egress_net, voice_net]   # no published ports; only the panel container can reach it
@@ -107,6 +110,30 @@ services:
       timeout: 5s
       retries: 5
 
+  code:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: services/code-harness/Dockerfile
+      args:
+        CODE_BINARY_URL: ${CODE_BINARY_URL:-}
+    mem_limit: 1g
+    cpus: 1.5
+    environment:
+      CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
+      CODE_UPSTREAM: ${CODE_UPSTREAM:-}
+      CODE_UPSTREAM_KEY_FILE: ${CODE_UPSTREAM_KEY_FILE:-}
+      CODE_MODEL: eden-code
+    secrets: [code_harness_token]
+    volumes:
+      - code_workspace:/workspace
+    networks: [back_net, egress_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   panel:                      # the admin panel: web UI + reverse proxy to eden
     <<: *hardened
     build:
@@ -145,6 +172,9 @@ secrets:
     file: ./secrets/master_key
   wake_internal_token:
     file: ./secrets/wake_internal_token
+  code_harness_token:
+    file: ./secrets/code_harness_token
 
 volumes:
   eden_data:
+  code_workspace:

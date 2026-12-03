@@ -9,12 +9,15 @@ import html
 import json
 import logging
 import re
+import time
+from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 import httpx
 
 from .egress import EgressBlocked, EgressClient
-from .manga import _MangaCards
+from .manga import (_MangaCards, _chapter_path, _chapter_time, _image_proxy, _manga_path,
+                    _text)
 
 log = logging.getLogger("eden.mgeko")
 
@@ -28,10 +31,116 @@ HOSTS = ("www.mgeko.cc", "mgeko.cc")
 CSRF_RE = re.compile(r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', re.I)
 ANCHOR_RE = re.compile(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.I | re.S)
 WORDS = ("bookmark", "reading list", "library", "favorite", "favourite", "my list")
+HISTORY_PATHS = ("/portal/bookmark/", "/portal/history/", "/portal/reading-history/", "/portal/read-history/",
+                 "/portal/recent/", "/portal/recently-read/", "/portal/continue-reading/", "/history/",
+                 "/reading-history/")
+HISTORY_WORDS = ("reading history", "continue reading", "recently read", "history")
+MAX_HISTORY = 120
 
 
 class MgekoAuthError(Exception):
     pass
+
+
+class _HistoryRows(HTMLParser):
+    """Read the "continue reading" cards on an mgeko panel page, pairing each chapter with its title card."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards: list[dict] = []
+        self.reads: list[dict] = []
+        self._mode: str | None = None
+        self._depth = 0
+        self._href: str | None = None
+        self._title: str | None = None
+        self._img: str | None = None
+        self._buf: list[str] = []
+        self._released_at: float | None = None
+        self._in_time = False
+        self._seq = 0
+
+    def _start(self, kind: str, href: str, title: str | None, released_at: float | None = None) -> None:
+        self._mode, self._depth = kind, 1
+        self._href, self._title, self._img = href, title, None
+        self._buf, self._released_at, self._in_time = [], released_at, False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        name = tag.lower()
+        if name == "a":
+            href = a.get("href") or ""
+            if not self._mode:
+                if "/reader/en/" in href:
+                    self._start("read", href, a.get("title"))
+                    return
+                if "/manga/" in href and "/all-chapters" not in href:
+                    self._start("card", href, a.get("title"))
+                    return
+            if self._mode:
+                self._depth += 1
+        if not self._mode:
+            return
+        if self._mode == "card" and name == "img":
+            self._img = self._img or a.get("data-src") or a.get("src")
+        elif self._mode == "read" and name == "time":
+            self._in_time = True
+            stamp = _chapter_time(a.get("datetime"))
+            if stamp is not None:
+                self._released_at = stamp
+
+    def handle_data(self, data):
+        if self._mode and not self._in_time:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if not self._mode:
+            return
+        name = tag.lower()
+        if name == "time" and self._in_time:
+            self._in_time = False
+            return
+        if name == "a":
+            self._depth -= 1
+            if self._depth > 0:
+                return
+            if self._mode == "read":
+                chapter = _chapter_path(self._href)
+                title = _text(" ".join(self._buf), 200) or (chapter or "")
+                if chapter:
+                    self.reads.append({"chapter": chapter, "title": title,
+                                       "released_at": self._released_at, "seq": self._seq})
+                    self._seq += 1
+            else:
+                slug = _manga_path(self._href)
+                title = _text(self._title, 200) or _text(" ".join(self._buf), 200)
+                if slug and title:
+                    self.cards.append({"slug": slug, "title": title, "cover": _image_proxy(self._img),
+                                       "seq": self._seq})
+                    self._seq += 1
+            self._mode = None
+
+
+def _history_rows(page: str) -> list[dict]:
+    parser = _HistoryRows()
+    parser.feed(page)
+    cards = {c["slug"]: c for c in parser.cards}
+    out, seen = [], set()
+    for read in parser.reads:
+        chapter = read["chapter"]
+        slug = chapter.split("-chapter-", 1)[0]
+        card = cards.get(slug)
+        if card is None:
+            before = [c for c in parser.cards if c["seq"] < read["seq"]]
+            card = before[-1] if before else None
+        if not card or card["slug"] in seen:
+            continue
+        seen.add(card["slug"])
+        out.append({"slug": card["slug"], "title": card["title"], "cover": card["cover"],
+                    "chapter": chapter, "chapter_title": read["title"],
+                    "read_at": read["released_at"] or 0})
+        if len(out) >= MAX_HISTORY:
+            break
+    return out
 
 
 class MgekoAccount:
@@ -153,6 +262,26 @@ class MgekoAccount:
                 paths.append(path)
         return paths[:8]
 
+    async def _history_paths(self, client: EgressClient) -> list[str]:
+        """The bookmark panel often carries the reading history too; prefer it, then any history link."""
+        paths: list[str] = [HISTORY_PATHS[0]]
+        try:
+            home = await client.get(self.base + "/", headers=self._headers(self.base + "/"))
+            if home.status_code == 200:
+                for href, inner in ANCHOR_RE.findall(home.text):
+                    words = re.sub(r"<[^>]+>", " ", inner).lower()
+                    if not any(w in words for w in HISTORY_WORDS):
+                        continue
+                    path = self._same_site_path(href)
+                    if path and path not in paths:
+                        paths.append(path)
+        except (httpx.HTTPError, EgressBlocked):
+            pass
+        for path in HISTORY_PATHS[1:]:
+            if path not in paths:
+                paths.append(path)
+        return paths[:10]
+
     @staticmethod
     def _parse(page: str) -> list[dict]:
         if CSRF_RE.search(page) and "/manga/" not in page.lower():
@@ -175,6 +304,7 @@ class MgekoAccount:
             raise MgekoAuthError("Sign in to mgeko first.")
         client = self.http.clone(cookies=cookies)
         cards: list[dict] = []
+        signed_out = False
         try:
             for path in await self._bookmark_paths(client):
                 try:
@@ -187,12 +317,48 @@ class MgekoAccount:
                 cards = self._parse(reply.text)
                 if cards:
                     break
+                signed_out = signed_out or bool(CSRF_RE.search(reply.text)
+                                                and "/manga/" not in reply.text.lower())
         except (httpx.HTTPError, EgressBlocked):
             log.warning("mgeko bookmark import failed")
             raise MgekoAuthError("mgeko could not be reached.") from None
         finally:
             await client.aclose()
         if not cards:
-            self.clear(user_id)
+            if signed_out:
+                self.clear(user_id)
             raise MgekoAuthError("No bookmarks were found. Your mgeko session may have expired; sign in again.")
         return cards[:MAX_BOOKMARKS]
+
+    async def import_history(self, user_id: int) -> list[dict]:
+        """Pull the titles and chapters mgeko remembers, so Eden can resume where the person left off."""
+        if not self.enabled:
+            raise MgekoAuthError("Manga is turned off.")
+        cookies = self._load(user_id)
+        if not cookies:
+            raise MgekoAuthError("Sign in to mgeko first.")
+        client = self.http.clone(cookies=cookies)
+        rows: list[dict] = []
+        try:
+            for path in await self._history_paths(client):
+                try:
+                    reply = await client.get(self.base + path, headers=self._headers(self.base + path))
+                except (httpx.HTTPError, EgressBlocked):
+                    continue
+                if reply.status_code != 200:
+                    continue
+                self._save(user_id, self._jar(client, reply))
+                rows = _history_rows(reply.text)
+                if rows:
+                    break
+        except (httpx.HTTPError, EgressBlocked):
+            log.warning("mgeko history import failed")
+            raise MgekoAuthError("mgeko could not be reached.") from None
+        finally:
+            await client.aclose()
+        if rows:
+            now = time.time()
+            for i, row in enumerate(rows):
+                if not row.get("read_at"):
+                    row["read_at"] = now - i   # keep the page's newest-first order
+        return rows[:MAX_HISTORY]

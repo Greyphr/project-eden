@@ -79,12 +79,16 @@
     $('settings-ai-providers').hidden = me.user.role !== 'owner';
     $('anime-tab').hidden = !me.anime_enabled;
     $('manga-tab').hidden = !me.manga_enabled;
+    $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role);
     $('youtube-tab').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);
     const mangaSettings = document.querySelector('.set-row.manga-settings');
     if (mangaSettings) mangaSettings.hidden = !homeAllowed('manga');
     homeWidgets = homeWidgetsClean(Array.isArray(me.home_widgets) ? me.home_widgets : HOME_DEFAULT_WIDGETS);
     homeLayout = homeLayoutClean(me.home_layout || {}, homeWidgets);
-    if (me.manga_enabled && ['owner', 'family'].includes(me.user.role)) mangaHomeNotice();
+    if (me.manga_enabled && ['owner', 'family'].includes(me.user.role)) {
+      mangaHomeNotice(true);
+      setInterval(() => { if (!document.hidden) mangaAutoRefresh(); }, 60000);
+    }
     $('wake-row').hidden = !me.wake_available;
     $('wake-note').hidden = !me.wake_available;
     if (!me.wake_available) $('wake-toggle').checked = false;
@@ -709,6 +713,7 @@
   const ICONS = {
     home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
     chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z',
+    code: 'M8 5l-6 7 6 7M16 5l6 7-6 7M14 3l-4 18',
     memory: 'M12 2.5l9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 16.5l9 5 9-5',
     shield: 'M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3zM8.5 12l2.5 2.5 4.5-5',
     'user-check': 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM16.5 11l2 2 3.5-4',
@@ -904,6 +909,7 @@
       if (parent === 'media' && media === 'youtube') loadYouTube(); else closeYouTube();
       if (parent === 'media' && media === 'anime') loadAnime(); else closeAnimePlayer();
       if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();
+      if (parent === 'code') loadCode(); else stopCodePoll();
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
       if (parent === 'home') paintHomeWidgets();
@@ -1599,6 +1605,25 @@
     }
   }
 
+  function timeAgo(ts) {
+    const when = Number(ts) || 0;
+    if (!when) return '';
+    const secs = Math.max(0, Math.round(Date.now() / 1000 - when));
+    if (secs < 60) return 'just now';
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + ' min ago';
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return hours + (hours === 1 ? ' hour ago' : ' hours ago');
+    const days = Math.floor(hours / 24);
+    if (days < 7) return days + (days === 1 ? ' day ago' : ' days ago');
+    const weeks = Math.floor(days / 7);
+    if (weeks < 5) return weeks + (weeks === 1 ? ' week ago' : ' weeks ago');
+    const months = Math.floor(days / 30);
+    if (months < 12) return months + (months === 1 ? ' month ago' : ' months ago');
+    const years = Math.max(1, Math.floor(days / 365));
+    return years + (years === 1 ? ' year ago' : ' years ago');
+  }
+
   function mangaWidgetRow(b) {
     const row = el('button', { type: 'button', className: 'home-manga-item' });
     const cover = el('div', { className: 'hm-cover' });
@@ -1607,9 +1632,11 @@
     } else cover.append(ico('book'));
     const text = el('div', { className: 'hm-text' },
       el('strong', { textContent: String(b.title || b.slug || 'Manga').slice(0, 200) }));
-    const latest = b.latest_chapter || b.latest_title || '';
+    const latest = b.latest_title || b.latest_chapter || '';
     text.append(el('span', { className: b.new ? 'new' : '', textContent: latest
       ? (b.new ? 'New: ' : 'Latest: ') + String(latest).slice(0, 120) : 'No chapters yet' }));
+    const ago = timeAgo(b.latest_at);
+    if (ago) text.append(el('span', { className: 'hm-time', textContent: ago }));
     row.append(cover, text);
     row.addEventListener('click', () => openMangaFromHome(b.slug));
     return row;
@@ -1622,7 +1649,7 @@
       box.replaceChildren(el('p', { className: 'empty', textContent: 'No bookmarks yet. Open Manga to add one or import from mgeko.' }));
       return;
     }
-    box.replaceChildren(...mangaBookmarks.slice(0, 6).map(mangaWidgetRow));
+    box.replaceChildren(...mangaBookmarks.slice(0, 15).map(mangaWidgetRow));
   }
 
   function openMangaFromHome(slug) {
@@ -2862,6 +2889,7 @@
 
   async function animeResults(query, refresh = false) {
     if (animeBusy) return;
+    if (query) { closeAnimePlayer(); $('anime-detail').hidden = true; }   // search results replace an open title
     animeBusy = true;
     $('anime-refresh').disabled = true;
     $('anime-refresh').classList.add('spin');
@@ -3122,7 +3150,7 @@
   let mangaReady = false, mangaBusy = false;
   let mangaCurrent = null, mangaChapters = [], mangaChapter = null, mangaQuery = '';
   let mangaView = 'recent', mangaBookmarks = [], mangaBookmarkSlugs = new Set(), mangaHistory = [], mangaSignedIn = false;
-  let mangaAutoRaf = 0, mangaAutoLast = 0, mangaAutoOn = false;
+  let mangaAutoRaf = 0, mangaAutoLast = 0, mangaAutoOn = false, mangaAutoStall = 0;
   const MANGA_SLUG = /^[a-z0-9][a-z0-9-]{1,180}$/;
   const MANGA_CH_SLUG = /^[a-z0-9][a-z0-9-]{1,220}$/;
 
@@ -3143,10 +3171,16 @@
     if (newCount > 0) cover.append(el('span', { className: 'manga-item-new', textContent: '+' + newCount }));
     const body = el('div', { className: 'manga-item-body' },
       el('strong', { className: 'manga-item-title', textContent: String(m.title || m.slug || 'Manga').slice(0, 200) }));
+    const latest = m.latest_title || m.latest_chapter || '';
     if (newCount > 0) {
       body.append(el('span', { className: 'manga-item-meta',
         textContent: `${newCount} new chapter${newCount === 1 ? '' : 's'}` }));
+    } else if (latest) {
+      body.append(el('span', { className: 'manga-item-meta',
+        textContent: 'Latest: ' + String(latest).slice(0, 120) }));
     }
+    const ago = timeAgo(m.latest_at || m.added_at);
+    if (ago) body.append(el('span', { className: 'manga-item-time', textContent: ago }));
     card.append(cover, body);
     card.addEventListener('click', () => mangaOpen(m.slug));
     return card;
@@ -3162,7 +3196,7 @@
       el('strong', { textContent: String(h.title || h.slug || 'Manga').slice(0, 200) }),
       el('span', { textContent: String(h.chapter_title || h.chapter || 'Continue reading').slice(0, 120) }));
     card.append(cover, text);
-    card.addEventListener('click', () => mangaOpen(h.slug));
+    card.addEventListener('click', () => mangaOpen(h.slug, h.chapter));
     return card;
   }
 
@@ -3335,7 +3369,7 @@
     } catch (err) { mangaFail(err); }
   }
 
-  async function mangaHomeNotice() {
+  async function mangaHomeNotice(announce = false) {
     try {
       const d = await api('/manga/releases');
       mangaBookmarks = Array.isArray(d.bookmarks) ? d.bookmarks : [];
@@ -3344,8 +3378,23 @@
       mangaPaintNewBadge(d.total_new || 0);
       mangaPaintAccount();
       paintMangaWidget();
-      if (d.updated) toast(d.updated + (d.updated === 1 ? ' manga has' : ' manga have') + ' new chapters on the Manga tab.', 'info');
+      if (mangaReady && mangaView === 'bookmarks' && $('manga-detail').hidden && $('manga-reader').hidden) {
+        $('manga-results').replaceChildren(...mangaBookmarks.map((b) => mangaCard(b, b.new || 0)));
+      }
+      if (announce && d.updated) toast(d.updated + (d.updated === 1 ? ' manga has' : ' manga have') + ' new chapters on the Manga tab.', 'info');
     } catch (_) { /* guests or manga turned off */ }
+  }
+
+  async function mangaAutoRefresh() {
+    await mangaHomeNotice(false);
+    if (!mangaReady || mangaBusy || mangaQuery || mangaView !== 'recent') return;
+    if (!$('manga-detail').hidden || !$('manga-reader').hidden || $('manga-tab').hidden) return;
+    try {
+      const d = await api('/manga/recent');
+      const rows = Array.isArray(d.results) ? d.results : [];
+      $('manga-results').replaceChildren(...rows.map(mangaCard));
+      $('manga-list-head').hidden = !rows.length;
+    } catch (_) { /* keep the list we already have */ }
   }
 
   function mangaShowList() {
@@ -3388,7 +3437,7 @@
     finally { mangaBusy = false; }
   }
 
-  async function mangaOpen(slug) {
+  async function mangaOpen(slug, resumeChapter = null) {
     if (!MANGA_SLUG.test(slug || '')) return;
     $('manga-status').textContent = 'Loading title?';
     try {
@@ -3418,6 +3467,8 @@
           b.append(el('span', { className: 'manga-chapter-num', textContent: 'Ch. ' + c.number }));
         }
         b.append(el('span', { className: 'anime-ep-title', textContent: String(c.title || c.slug).slice(0, 120) }));
+        const ago = timeAgo(c.released_at);
+        if (ago) b.append(el('span', { className: 'manga-chapter-time', textContent: ago }));
         b.addEventListener('click', () => mangaRead(c.slug));
         return b;
       }));
@@ -3426,6 +3477,8 @@
       mangaPaintRecentRead();
       mangaShowDetail();
       $('manga-status').textContent = mangaChapters.length ? '' : 'No chapters found.';
+      if (resumeChapter && MANGA_CH_SLUG.test(resumeChapter)
+        && mangaChapters.some((c) => c.slug === resumeChapter)) mangaRead(resumeChapter);
     } catch (err) { mangaFail(err); }
   }
 
@@ -3437,21 +3490,32 @@
   function mangaAutoStop() {
     mangaAutoOn = false;
     mangaAutoLast = 0;
+    mangaAutoStall = 0;
     if (mangaAutoRaf) { cancelAnimationFrame(mangaAutoRaf); mangaAutoRaf = 0; }
     const btn = $('manga-auto-toggle');
     if (btn) { btn.textContent = 'Auto scroll'; btn.setAttribute('aria-pressed', 'false'); }
   }
 
+  function mangaPagesLoading() {
+    const pages = $('manga-pages');
+    if (!pages) return false;
+    return [...pages.querySelectorAll('img')].some((img) => !img.complete);
+  }
+
   function mangaAutoTick(ts) {
     if (!mangaAutoOn) return;
-    const reader = $('manga-reader'), box = $('app').querySelector('.stage');
+    const reader = $('manga-reader'), box = $('manga-pages');
     if (!reader || reader.hidden || !box) { mangaAutoStop(); return; }
     if (!mangaAutoLast) mangaAutoLast = ts;
     const dt = Math.min(0.05, (ts - mangaAutoLast) / 1000);
     mangaAutoLast = ts;
     box.scrollTop += mangaAutoSpeed() * dt;
     const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
-    if (atEnd) { mangaAutoStop(); return; }
+    if (atEnd) {
+      // Pages are lazy-loaded, so scrollHeight grows as art arrives. Stop only once the bottom holds still.
+      mangaAutoStall += dt;
+      if ((!mangaPagesLoading() && mangaAutoStall > 0.6) || mangaAutoStall > 8) { mangaAutoStop(); return; }
+    } else mangaAutoStall = 0;
     mangaAutoRaf = requestAnimationFrame(mangaAutoTick);
   }
 
@@ -3461,6 +3525,7 @@
     if (!reader || reader.hidden) return;
     mangaAutoOn = true;
     mangaAutoLast = 0;
+    mangaAutoStall = 0;
     $('manga-auto-toggle').textContent = 'Pause scroll';
     $('manga-auto-toggle').setAttribute('aria-pressed', 'true');
     mangaAutoRaf = requestAnimationFrame(mangaAutoTick);
@@ -3478,6 +3543,7 @@
         if (typeof src !== 'string' || !src.startsWith('/api/manga/image?u=')) return null;
         return el('img', { src, alt: 'Page ' + (i + 1), loading: 'lazy', className: 'manga-page' });
       }).filter(Boolean));
+      $('manga-pages').scrollTop = 0;
       [...$('manga-chapters').children].forEach((b) => b.classList.toggle('active', b.dataset.slug === chapterSlug));
       const idx = mangaChapters.findIndex((c) => c.slug === chapterSlug);
       $('manga-prev-chapter').disabled = idx <= 0;
@@ -3538,7 +3604,9 @@
       try {
         await api('/manga/account/login', { method: 'POST', body: { username, password } });
         mangaSignedIn = true; mangaPaintAccount();
-        $('manga-account-status').textContent = 'Signed in. Tap Import bookmarks.';
+        await mangaLoadBookmarkSlugs();
+        await mangaLoadHistory();
+        $('manga-account-status').textContent = 'Signed in. Your mgeko history is ready to continue.';
       } catch (err) { mangaFail(err); }
     });
     $('manga-import-btn').addEventListener('click', async () => {
@@ -3547,10 +3615,14 @@
         const d = await api('/manga/import', { method: 'POST' });
         const added = Array.isArray(d.added) ? d.added.length : 0;
         const skipped = Array.isArray(d.skipped) ? d.skipped.length : 0;
+        const history = Number(d.history) || 0;
         await mangaLoadBookmarkSlugs();
+        await mangaLoadHistory();
         await mangaLoadBookmarks(true);
         $('manga-account-status').textContent = added
-          ? added + ' imported' + (skipped ? ', ' + skipped + ' already saved.' : '.') : 'No new bookmarks to import.';
+          ? added + ' imported' + (skipped ? ', ' + skipped + ' already saved.' : '.')
+            + (history ? ' ' + history + ' reading ' + (history === 1 ? 'position' : 'positions') + ' synced.' : '')
+          : (history ? history + ' reading ' + (history === 1 ? 'position' : 'positions') + ' synced.' : 'Nothing new to import.');
       } catch (err) { mangaFail(err); }
     });
     $('manga-signout-btn').addEventListener('click', async () => {
@@ -3616,6 +3688,96 @@
     $('anime-search').addEventListener('input', () => { if (!$('anime-search').value && animeQuery) animeResults(''); });
     animeContinue();
     animeResults('');
+  }
+
+  let codeReady = false, codeActive = '', codeTimer = null;
+
+  function stopCodePoll() {
+    if (codeTimer !== null) { clearInterval(codeTimer); codeTimer = null; }
+  }
+
+  function codeLine(text, kind = '') {
+    $('code-output').append(el('p', { className: 'code-line' + (kind ? ' is-' + kind : ''), textContent: String(text) }));
+    const out = $('code-output');
+    out.scrollTop = out.scrollHeight;
+  }
+
+  function paintCodeJob(job) {
+    const out = $('code-output');
+    out.replaceChildren();
+    codeLine('$ eden code ' + (job.id || ''));
+    for (const line of job.output || []) codeLine(line);
+    if (job.error) codeLine(job.error, 'error');
+    codeLine('[' + job.status + ']');
+  }
+
+  function paintCodeJobs(jobs) {
+    const list = $('code-jobs');
+    list.replaceChildren();
+    if (!jobs.length) { list.append(el('span', { className: 'muted small', textContent: 'No tasks yet.' })); return; }
+    jobs.forEach((job) => {
+      const b = el('button', { type: 'button', className: 'code-job' + (job.status === 'running' ? ' is-running' : ''),
+        textContent: job.id + ' · ' + job.status });
+      b.addEventListener('click', () => paintCodeJob(job));
+      list.append(b);
+    });
+  }
+
+  async function codeRefresh() {
+    try {
+      const d = await api('/code/status');
+      $('code-status').textContent = d.enabled && d.ok ? 'Harness online · Model: Eden'
+        : 'Harness unavailable · Model: Eden';
+      $('code-send').disabled = !d.enabled;
+      const jobs = await api('/code/jobs');
+      paintCodeJobs(jobs.jobs || []);
+      if (codeActive) {
+        const job = await api('/code/jobs/' + encodeURIComponent(codeActive));
+        if (job.id) paintCodeJob(job);
+        if (job.status !== 'running') {
+          codeActive = '';
+          $('code-cancel').hidden = true;
+          $('code-send').disabled = false;
+          stopCodePoll();
+        }
+      }
+    } catch (err) {
+      $('code-status').textContent = err.message;
+    }
+  }
+
+  function loadCode() {
+    if (!codeReady) {
+      codeReady = true;
+      $('code-refresh').addEventListener('click', codeRefresh);
+      $('code-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const prompt = $('code-prompt').value.trim();
+        if (!prompt) return;
+        $('code-prompt').value = '';
+        $('code-status').textContent = 'Starting task…';
+        try {
+          const job = await api('/code/run', { method: 'POST', body: { prompt } });
+          if (!job.ok) { $('code-status').textContent = job.error || 'Task could not start.'; return; }
+          codeActive = job.id || '';
+          $('code-cancel').hidden = !codeActive;
+          paintCodeJob(job);
+          stopCodePoll();
+          codeTimer = setInterval(codeRefresh, 1200);
+        } catch (err) {
+          $('code-status').textContent = err.message;
+        }
+      });
+      $('code-cancel').addEventListener('click', async () => {
+        if (!codeActive) return;
+        try { await api('/code/cancel/' + encodeURIComponent(codeActive), { method: 'POST' }); } catch (_) { /* ignore */ }
+        stopCodePoll();
+        codeActive = '';
+        $('code-cancel').hidden = true;
+        codeRefresh();
+      });
+    }
+    codeRefresh();
   }
 
   function initUi() {

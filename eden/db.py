@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS manga_bookmarks (
     seen_chapter TEXT NOT NULL DEFAULT '',
     latest_chapter TEXT NOT NULL DEFAULT '',
     latest_title TEXT NOT NULL DEFAULT '',
+    latest_at REAL NOT NULL DEFAULT 0,
     checked_at REAL NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     PRIMARY KEY (user_id, slug)
@@ -198,6 +199,9 @@ class Database:
         home_cols = {r[1] for r in conn.execute("PRAGMA table_info(home_widgets)")}
         if "layout" not in home_cols:
             conn.execute("ALTER TABLE home_widgets ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
+        manga_cols = {r[1] for r in conn.execute("PRAGMA table_info(manga_bookmarks)")}
+        if "latest_at" not in manga_cols:
+            conn.execute("ALTER TABLE manga_bookmarks ADD COLUMN latest_at REAL NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):

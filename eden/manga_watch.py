@@ -42,7 +42,7 @@ class MangaWatch:
         with self.db.connect() as c:
             rows = c.execute("SELECT slug, title, cover, seen_chapter, latest_chapter, latest_title, latest_at, "
                              "checked_at, created_at FROM manga_bookmarks WHERE user_id=? "
-                             "ORDER BY created_at, slug LIMIT ?", (user_id, limit)).fetchall()
+                             "ORDER BY created_at DESC, slug LIMIT ?", (user_id, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def get(self, user_id: int, slug: str) -> dict | None:

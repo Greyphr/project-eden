@@ -1,7 +1,8 @@
 """AI router: Gemini first; then the backups in PROVIDER_ORDER (Groq, OpenRouter, OpenAI) when it fails or is rate limited.
 
 After a failure a provider is skipped for a cooldown, so a rate-limited Gemini does not slow every
-message. Each provider can also have a local requests-per-minute cap (rate_limits), so Eden stays under
+message. A 429 is never retried immediately and gets a longer cooldown; transient outages are retried
+once. Each provider can also have a local requests-per-minute cap (rate_limits), so Eden stays under
 a free tier's quota instead of earning a 429: a provider at its cap is skipped for that call, with no
 cooldown and no failure recorded, and the next provider is tried. If every provider fails, AllProvidersFailed is raised and the caller falls back to the local
 rule-based handler (no LLM needed).
@@ -42,9 +43,11 @@ def prepare(messages: list[Message], target: str) -> list[Message]:
 
 class LLMRouter:
     def __init__(self, providers: list[Provider], retry_delay: float = 0.8, cooldown_s: float = 45.0,
-                 rate_limits: dict[str, int] | None = None, limiter: RateLimiter | None = None):
+                 rate_limit_cooldown_s: float = 300.0, rate_limits: dict[str, int] | None = None,
+                 limiter: RateLimiter | None = None):
         self.providers = providers
         self.retry_delay, self.cooldown_s = retry_delay, cooldown_s
+        self.rate_limit_cooldown_s = rate_limit_cooldown_s
         self.rate_limits = {k: v for k, v in (rate_limits or {}).items() if v > 0}   # name -> calls per minute
         self._limiter = limiter or RateLimiter()
         self._down_until: dict[str, float] = {}
@@ -76,10 +79,16 @@ class LLMRouter:
                         e = ProviderError(f"{p.name}: unexpected {type(e).__name__}", retryable=False)
                     self._stats[p.name]["fail"] += 1
                     self._stats[p.name]["last_error"] = str(e)
-                    log.warning("provider %s failed: %s", p.name, e)
+                    if e.rate_limited:
+                        log.info("provider %s is rate limited: %s", p.name, e)
+                    elif e.retryable:
+                        log.info("provider %s failed transiently: %s", p.name, e)
+                    else:
+                        log.warning("provider %s failed: %s", p.name, e)
                     if e.cooldown:
-                        self._down_until[p.name] = time.monotonic() + self.cooldown_s
-                    if e.retryable and attempt == 1:
+                        delay = self.rate_limit_cooldown_s if e.rate_limited else self.cooldown_s
+                        self._down_until[p.name] = time.monotonic() + delay
+                    if e.retryable and not e.rate_limited and attempt == 1:
                         await asyncio.sleep(self.retry_delay)
                         continue
                     errors.append(f"{p.name}: {e}")
@@ -89,7 +98,11 @@ class LLMRouter:
                 self._stats[p.name]["out_tokens"] += c.output_tokens
                 self._down_until.pop(p.name, None)
                 return c
-        raise AllProvidersFailed("; ".join(errors) or "No provider is configured (add an API key).")
+        detail = "; ".join(errors)
+        if detail:
+            log.warning("all LLM providers failed: %s", detail)
+            raise AllProvidersFailed(detail)
+        raise AllProvidersFailed("No provider is configured (add an API key).")
 
     def status(self) -> list[dict]:
         now = time.monotonic()

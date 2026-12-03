@@ -161,6 +161,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alert_states (
+    alert_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('ignore','snooze')),
+    until REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 """
 
 

@@ -229,6 +229,9 @@ def test_spotify_tab_has_no_premium_banner_and_connection_card_hides_once_connec
     assert "$('sp-connect').hidden = s.connected && !s.needs_reconnect;" in js
     settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
     assert 'id="spotify-disconnect"' in settings                             # Disconnect moved here, so it is not lost
+    assert 'id="spotify-settings-connect"' in settings                       # ...and Connect comes back right after it
+    assert "$('spotify-settings-connect').hidden = !canConnect;" in js
+    assert "$('spotify-settings-connect').addEventListener('click'" in js
 
 
 def test_settings_profile_builder_supports_names_banners_pfps_and_gifs():
@@ -258,18 +261,20 @@ def test_settings_profile_builder_supports_names_banners_pfps_and_gifs():
     assert "cropEditor.panX" in js and "touch-action: none" in css
 
 
-def test_music_commands_open_the_spotify_app():
+def test_the_panel_is_itself_the_spotify_player():
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    assert "function openSpotifyApp()" in js and "href: 'spotify:'" in js
-    assert "m.type === 'open_spotify'" in js and "if (d.open_spotify) openSpotifyApp();" in js
-    assert "Date.now() - lastLaunch < 20000" in js                            # one launch at a time, not a pop-up storm
+    assert "sdk.scdn.co/spotify-player.js" in js
+    assert "new Spotify.Player({" in js and "name: 'Eden'" in js
+    assert "player.connect()" in js and "spPlayer.activateElement()" in js     # browsers need a real gesture for sound
+    assert "api('/spotify/sdk-token')" in js and "api('/spotify/device'" in js
+    assert "openSpotifyApp" not in js and "open_spotify" not in js             # the desktop/phone app is no longer launched
 
 
-def test_picking_a_song_starts_spotify_in_the_background_and_replays_it():
+def test_picking_a_song_plays_it_in_the_panel_after_its_device_registers():
     js = (WEB / "app.js").read_text(encoding="utf-8")
-    assert "async function waitForSpotifyDevice(timeout = 20000)" in js
-    assert "if (d.open_spotify) {\n        openSpotifyApp();" in js
-    assert "if (await waitForSpotifyDevice()) d = await api('/spotify/play', { method: 'POST', body });" in js
+    assert "async function waitForPanelDevice(timeout = 4000)" in js
+    assert "if (sp.sdkAllowed) await waitForPanelDevice();" in js
+    assert "const d = await api('/spotify/play', { method: 'POST', body });" in js
 
 
 def test_switching_songs_updates_the_panel_and_video_without_waiting_for_a_stale_poll():
@@ -312,7 +317,7 @@ def test_home_widgets_customize_and_profile_images_crop_to_fill():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    for widget in ("nowplaying", "chat", "approvals", "manga", "todo", "system",
+    for widget in ("nowplaying", "chat", "approvals", "alerts", "manga", "todo", "system",
                    "anime-news-schedule", "anime-news-livechart", "anime-tracker"):
         assert f'data-widget="{widget}"' in html
     for node in ("home-customize", "home-catalog", "home-widgets", "home-manga-open", "home-todo-form",
@@ -346,15 +351,27 @@ def test_home_widgets_can_be_reordered_and_resized_and_sit_below_the_mobile_face
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert 'id="home-layout"' in html and 'id="home-customize-panel"' in html
-    for needle in ("const HOME_SIZES = ['normal', 'wide', 'tall'];", "function homeMoveWidget(",
+    for needle in ("const HOME_SIZES = ['normal', 'wide', 'tall', 'large'];", "function homeMoveWidget(",
                    "function homeSetSize(", "function paintHomeLayout(", "layout: homeLayout"):
         assert needle in js
     assert ".home-widgets [data-size=\"wide\"] { grid-column: span 2; }" in css
     assert ".home-widgets [data-size=\"tall\"] { grid-row: span 2; }" in css
+    assert ".home-widgets [data-size=\"large\"] { grid-column: span 2; grid-row: span 2; }" in css
+    for needle in ("function homeDragStart(", "function homeDragMove(", "function homeResizeEnd(",
+                   "function homeWidgetChrome(", "id=\"home-catalog-search\"",
+                   "const key = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '');"):
+        assert needle in js or needle in html
     mobile = css[css.index("@media (max-width: 820px) {"):css.index("/* Short screens")]
     assert ".home-widgets { padding-bottom: 28px; }" in mobile
     assert "min-height: calc(100dvh - max(10px, env(safe-area-inset-bottom, 0px)) - 88px)" in mobile
     assert "home-widgets { display: none; }" not in mobile
+
+
+def test_update_available_changes_the_idle_orb_state():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "updateOrb = d.update_available === true ? 'update_available' : '';" in js
+    assert "if (updateOrb) return updateOrb;" in js
+    assert "if (state === 'update_available') return 'An Eden update is available';" in js
 
 
 def test_manga_reader_is_continuous_and_has_adjustable_auto_scroll():
@@ -525,3 +542,25 @@ def test_motion_shares_curves_animates_exits_and_respects_reduced_motion():
     # Toasts leave with their own height so the stack closes the gap; no inline style attributes appear in the markup.
     assert "t.style.setProperty('--h', t.offsetHeight + 'px')" in js
     assert "style=" not in (WEB / "index.html").read_text(encoding="utf-8")
+
+
+def test_chat_box_has_plus_attach_menu_inside_it_next_to_send():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    box = html.split('<div class="chat-box">', 1)[1].split("</form>", 1)[0]
+    assert box.index('id="chat-input"') < box.index('id="attach-btn"') < box.index('type="submit"')
+    for kind in ("document", "image", "file"):
+        assert f'data-attach="{kind}"' in box and f'id="attach-{kind}"' in box
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "attachments: files" in js and "innerHTML" not in js.split("// ---------- attachments", 1)[1].split("// ---------- memory", 1)[0]
+
+
+def test_alerts_can_be_ignored_snoozed_or_sent_to_the_host_repairer():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    for node in ("approval-alerts-wrap", "approval-alerts", "approval-alerts-count"):
+        assert f'id="{node}"' in html
+    for call in ("async function setAlertState", "async function queueRepair", "function paintApprovalsAlerts",
+                 "api(`/alerts/${encodeURIComponent(id)}/state`", "api('/repair'", "Remind 1h", "Remind 4h"):
+        assert call in js
+    assert ".alert-actions" in css and ".approval-alerts" in css

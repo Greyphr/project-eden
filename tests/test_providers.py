@@ -42,11 +42,11 @@ async def test_gemini_request_and_parse(settings):
 
 
 async def test_gemini_errors_are_classified(settings):
-    for status, retryable in ((429, True), (503, True), (400, False), (403, False)):
+    for status, retryable, limited in ((429, True, True), (503, True, False), (400, False, False), (403, False, False)):
         p = GeminiProvider(settings, client(lambda r, s=status: httpx.Response(s, text="secret body"), settings))
         with pytest.raises(ProviderError) as e:
             await p.complete("s", [Message(role="user", text="x")], [])
-        assert e.value.retryable is retryable and "secret body" not in str(e.value)
+        assert e.value.retryable is retryable and e.value.rate_limited is limited and "secret body" not in str(e.value)
 
 
 async def test_gemini_blocked_response_raises(settings):
@@ -227,11 +227,11 @@ async def test_openrouter_text_reply_and_errors(settings):
     c = await make_openrouter(s, client(ok, s)).complete("s", [Message(role="user", text="hi")], [])
     assert c.text == "Hello!" and c.tool_calls == [] and c.raw is None and seen["url"].startswith("https://openrouter.ai/api/v1/")
     assert seen["title"] == "Eden"
-    for status, retryable in ((429, True), (503, True), (401, False), (402, False)):
+    for status, retryable, limited in ((429, True, True), (503, True, False), (401, False, False), (402, False, False)):
         p = make_openrouter(s, client(lambda r, st=status: httpx.Response(st, json={"error": {"message": "bad sk-or-v1-abcdef123456"}}), s))
         with pytest.raises(ProviderError) as e:
             await p.complete("s", [Message(role="user", text="x")], [])
-        assert e.value.retryable is retryable and "abcdef123456" not in str(e.value)
+        assert e.value.retryable is retryable and e.value.rate_limited is limited and "abcdef123456" not in str(e.value)
     p = make_openrouter(s, client(lambda r: httpx.Response(200, json={"error": {"message": "upstream down"}}), s))
     with pytest.raises(ProviderError) as e:                           # OpenRouter's HTTP 200 + error body
         await p.complete("s", [Message(role="user", text="x")], [])

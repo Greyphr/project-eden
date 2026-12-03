@@ -12,10 +12,10 @@ import time
 from .db import Database
 
 # The ids the panel knows how to draw. Unknown ids are dropped so a stale or tampered row cannot break Home.
-CATALOG = ("nowplaying", "chat", "approvals", "anime-news-schedule", "anime-news-livechart",
+CATALOG = ("nowplaying", "chat", "approvals", "alerts", "anime-news-schedule", "anime-news-livechart",
            "anime-tracker", "manga", "todo", "system")
-DEFAULT_WIDGETS = ("nowplaying", "chat", "approvals")
-SIZES = ("normal", "wide", "tall")
+DEFAULT_WIDGETS = ("nowplaying", "chat", "approvals", "alerts")
+SIZES = ("normal", "wide", "tall", "large")
 MAX_WIDGETS = len(CATALOG)
 
 

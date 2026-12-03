@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 # What Eden asks Spotify for. Playback scopes were there from the start; the rest enable taste and playlists.
 SCOPE_LIST = (
+    "streaming",                      # the panel's Web Playback SDK becomes the Spotify device
     "user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing",
     "user-top-read", "user-read-recently-played", "user-library-read",
     "playlist-read-private", "playlist-modify-private",

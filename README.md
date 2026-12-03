@@ -31,6 +31,36 @@ Open **http://127.0.0.1:8080** (use `127.0.0.1`, not `localhost`). Sign in, then
 
 Add family or guests: `docker compose run --rm eden python -m eden.cli create-user --name bola --display-name "Bola" --role family`
 
+## Use Eden from your other devices (Tailscale)
+
+Eden stays published on `127.0.0.1` only. [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) runs on the PC, gives
+it a real HTTPS address on your private tailnet, and forwards to that local port. Nothing is opened to your Wi-Fi or the
+internet, and HTTPS is what lets your phone's browser allow the microphone (browsers refuse it on plain `http://` addresses).
+
+1. Install Tailscale on the PC that runs Docker (on Windows, install it on Windows, not inside WSL) and on the phone or laptop. Sign in to the same tailnet on both.
+2. In the Tailscale admin console, open **DNS** and make sure **MagicDNS** and **HTTPS Certificates** are on (one time).
+3. On the PC, run `tailscale serve --bg 8080`, then `tailscale serve status`. It prints your address, like `https://my-pc.tail1234.ts.net`.
+4. In `.env` set that address and secure cookies, then restart the panel and Eden:
+
+   ```
+   PUBLIC_ORIGIN=https://my-pc.tail1234.ts.net
+   COOKIE_SECURE=true
+   ```
+
+   ```bash
+   docker compose up -d --force-recreate eden panel
+   ```
+
+5. Open that `https://...ts.net` address on every device, including the PC, so the session cookie and the microphone (HTTPS-only) work. Eden accepts the address it is actually opened at, so `http://127.0.0.1:8080` also loads — but with `COOKIE_SECURE=true` and `https://...ts.net` in `PUBLIC_ORIGIN`, stick to the `https://...ts.net` address.
+6. Using Spotify? Add the redirect URI for the address you use (`https://my-pc.tail1234.ts.net/api/spotify/callback` for Tailscale, `http://127.0.0.1:8080/api/spotify/callback` for this PC) in your Spotify app, then reconnect Spotify. Eden returns to whichever address the Connect button was pressed at.
+
+To go back to PC-only, set `PUBLIC_ORIGIN=http://127.0.0.1:8080` and `COOKIE_SECURE=false`, run `tailscale serve reset`, and recreate the containers.
+
+Notes:
+- Use `serve`, never `tailscale funnel`: Funnel puts the panel on the public internet.
+- Anyone on your tailnet (including devices you share into it) can reach the sign-in page. Eden still needs a passphrase, but you can limit which devices may connect with Tailscale ACLs.
+- The wake word program on the PC keeps using `ws://127.0.0.1:8080/ws/wake` and is not affected.
+
 ## Make it yours
 
 Open **Settings → Your profile** to change the name shown in Eden, what Eden calls you, and your banner and profile picture. PNG, JPEG, WebP and animated GIF all work; images are limited to 2 MB and stay on this server. Your login name, role and passphrase are not changed here. The greeting uses the name you chose for Eden to call you.
@@ -66,9 +96,9 @@ After each answer Eden keeps that wake session open for **3 minutes** (`WAKE_IDL
 
 ## Spotify
 
-1. Create a free app at developer.spotify.com. Add the redirect URI `http://127.0.0.1:8080/api/spotify/callback`.
+1. Create a free app at developer.spotify.com. Add the redirect URI `http://127.0.0.1:8080/api/spotify/callback` (and the Tailscale equivalent if you use it).
 2. Put the Client ID in `.env` as `SPOTIFY_CLIENT_ID`, then `docker compose up -d` again.
-3. In the panel, open **Spotify** and press Connect. Playback control needs **Spotify Premium** and the Spotify app open on a device.
+3. In the panel, open **Spotify** and press Connect. The panel itself is the player: Spotify's Web Playback SDK turns the open tab into a device called **Eden**, so no desktop or phone app is needed. Playback needs **Spotify Premium** and the `streaming` permission, which the Connect/Reconnect button requests.
 
 **Music taste and playlists.** Eden reads your top artists and tracks, listening history, saved songs and playlist names, then recommends music
 from her own knowledge and checks each song exists on Spotify. Try: "Recommend something for me", "make me a playlist for a rainy evening",
@@ -149,17 +179,20 @@ Neither command prints secrets, so you can paste the whole output when asking fo
 | Problem | Likely cause |
 | --- | --- |
 | Login works but chat says it cannot reach its language models | Run the connection check above. Usual causes: a wrong key, or a model name your key cannot use (change `GEMINI_MODEL` / `OPENAI_MODEL` in `.env`). |
-| "Bad origin" errors | You opened the panel as `localhost`. Use `http://127.0.0.1:8080`. |
+| "Bad origin" errors | The browser is sending a different site as its `Origin` (for example you opened `localhost` instead of `127.0.0.1`, or a stale `PUBLIC_ORIGIN` is still in the running container — edit `.env` then `docker compose up -d --force-recreate eden panel`). |
+| Spotify says "Bad origin", or Connect/Disconnect does nothing | The address you opened the panel at is not one of the Spotify app's redirect URIs. Add that exact callback address (`http://127.0.0.1:8080/api/spotify/callback`, or `https://...ts.net/api/spotify/callback`) in the Spotify app, then recreate `eden` and `panel`. |
+| Signing in over Tailscale fails or the page keeps returning to the sign-in screen | `.env` and the address disagree. Over `https://...ts.net` you need `COOKIE_SECURE=true`; over `http://127.0.0.1:8080` you need `false` (a secure cookie is never sent over plain `http://`, except by some browsers on localhost). Fix `.env` and recreate `eden` and `panel`. |
+| Microphone is blocked on the phone | You opened a plain `http://` address. Use the `https://...ts.net` address from `tailscale serve status`. |
 | Orb says voice is turned off | No Gemini key set. |
 | Voice ID says the service is unavailable | The `speaker` container is not running or still starting. Check `docker compose ps` and `docker compose logs speaker`. |
 | Everyone gets rejected, or nobody does | Calibrate `SPEAKER_THRESHOLD` (see Voice ID above). Enrol and test with the same microphone. |
 | Voice stays on "Connecting" then fails | Run the connection check. The panel now shows Gemini's reason (for example a wrong `GEMINI_LIVE_MODEL`). Also see `docker compose logs eden`. |
 | Container cannot read secrets | Run `chmod 644 secrets/*` (the folder stays `chmod 700`). |
-| Spotify says no active device | Open Spotify on your phone or PC and play anything once. |
+| Spotify says no device to play on | Open the Eden panel in a browser and press play once. If the tab cannot be a player, press **Reconnect** in Spotify settings (the `streaming` permission) and make sure the account has Premium. |
 
 ## Security notes (read before exposing anything)
 
-- Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router.
+- Only the panel container is published, and only on `127.0.0.1`. Do not change this to `0.0.0.0` or forward the port on your router. To reach it from other devices, use Tailscale Serve (see above) instead.
 - Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify (including its image hosts `i.scdn.co` and `mosaic.scdn.co`, fetched by the server so the browser never contacts them) and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
 - The wake word program signs in with a device token (shown once, stored only as a hash). It can open voice sessions for one person and nothing else. Revoke it any time with `python -m eden.cli revoke-device --name NAME`. A wake session only gets your memory and tools if the voice check passes. Without enrolment, or on a mismatch, it is the time-and-weather session.

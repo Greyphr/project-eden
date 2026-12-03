@@ -77,7 +77,7 @@ class ChatAgent:
         except Exception:   # a vault problem must never stop a chat
             return False
 
-    async def handle(self, user: User, text: str, channel: str = "text") -> dict:
+    async def handle(self, user: User, text: str, channel: str = "text", extra: str = "", images: list | None = None) -> dict:
         mem = self.s.memory
         mem.add_message(user.id, "user", text, channel)
         web = getattr(self.s, "web", None)
@@ -85,6 +85,8 @@ class ChatAgent:
             web.allow_urls(user.id, web.extract_urls(text))   # links the person typed may be opened by read_webpage
         history = mem.recent_messages(user.id, HISTORY_LIMIT)
         messages = [Message(role=m["role"], text=m["content"]) for m in history]
+        if extra and messages and messages[-1].role == "user":
+            messages[-1] = Message(role="user", text=messages[-1].text + extra, images=list(images or []))   # this turn only; history keeps the short note
         auto_reminder, auto_created = extract_reminder(text), False
         if auto_reminder:
             todos = getattr(self.s, "todos", None)
@@ -110,6 +112,7 @@ class ChatAgent:
                     break
                 messages.append(Message(role="assistant", text=comp.text, tool_calls=comp.tool_calls,
                                         raw=comp.raw, provider=comp.provider))
+                waiting = False
                 for call in comp.tool_calls:
                     result = await self.gateway.invoke(user, call.name, call.args, channel=channel, tainted=tainted)
                     used.append(call.name)
@@ -122,8 +125,13 @@ class ChatAgent:
                         opened = result.data.get("open") or opened
                     if result.approval_id:
                         approvals.append({"id": result.approval_id, "tool": call.name})
+                        waiting = True
                     messages.append(Message(role="tool", name=call.name, call_id=call.id,
                                             data=result.for_model(), provider=comp.provider))
+                if waiting:
+                    # Stop here: retrying the same risky tool would only queue duplicate approvals.
+                    reply = "I need your approval to finish that. Approve it on Home, then ask me again."
+                    break
             else:
                 log.info("Stopped after %d tool steps; tools used: %s", MAX_TOOL_STEPS,
                          ", ".join(used) if used else "none")

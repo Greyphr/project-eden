@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -112,18 +113,18 @@ def _http_500():
                                  response=httpx.Response(500, request=request))
 
 
-@pytest.mark.parametrize("exc_factory,error_type,message", [
+@pytest.mark.parametrize("exc_factory,error_type,message,level", [
     (lambda: ToolError("Spotify is not connected. Connect it in the panel."), "ToolError",
-     "Spotify is not connected. Connect it in the panel."),
+     "Spotify is not connected. Connect it in the panel.", "INFO"),
     (lambda: PermissionError("Spotify is not connected. Connect it in the panel."), "PermissionError",
-     "Spotify is not connected. Connect it in the panel."),
-    (lambda: httpx.TimeoutException("slow"), "TimeoutException", "The service did not answer in time."),
-    (_http_500, "HTTPStatusError", "The service returned HTTP 500."),
-    (lambda: EgressBlocked("not allowed"), "EgressBlocked", "That address is not allowed."),
-    (lambda: RuntimeError("failed with gsk_ABCDEFGH1234567890abcd"), "RuntimeError", "The tool failed."),
+     "Spotify is not connected. Connect it in the panel.", "ERROR"),
+    (lambda: httpx.TimeoutException("slow"), "TimeoutException", "The service did not answer in time.", "ERROR"),
+    (_http_500, "HTTPStatusError", "The service returned HTTP 500.", "ERROR"),
+    (lambda: EgressBlocked("not allowed"), "EgressBlocked", "That address is not allowed.", "ERROR"),
+    (lambda: RuntimeError("failed with gsk_ABCDEFGH1234567890abcd"), "RuntimeError", "The tool failed.", "ERROR"),
 ])
 async def test_execute_error_branches(gateway, registry, owner, services, monkeypatch,
-                                      exc_factory, error_type, message):
+                                      exc_factory, error_type, message, level):
     name = f"failing_{error_type.lower()}"
 
     async def handler(ctx, args):
@@ -132,12 +133,15 @@ async def test_execute_error_branches(gateway, registry, owner, services, monkey
     registry.register(ToolSpec(name, "A tool that fails on purpose.", NoArgs, Risk.LOW,
                                frozenset({"owner"}), handler))
     logged = []
-    monkeypatch.setattr("eden.gateway.log.exception", lambda *a, **kw: logged.append((a, kw)))
+    monkeypatch.setattr("eden.gateway.log.exception",
+                        lambda *a, **kw: logged.append(("ERROR", a, kw)))
+    monkeypatch.setattr("eden.gateway.log.log",
+                        lambda lvl, *a, **kw: logged.append((logging.getLevelName(lvl), a, kw)))
 
     r = await gateway.invoke(owner, name, {}, channel="text")
     assert r.status == "error" and r.message == message
     assert "Traceback" not in json.dumps(r.for_model())
-    assert len(logged) == 1
+    assert len(logged) == 1 and logged[0][0] == level
     entry = next(e for e in services.audit.tail() if e["action"] == "tool.error" and e["detail"]["tool"] == name)
     assert entry["detail"]["error_type"] == error_type and len(entry["detail"]["error_msg"]) <= 200
     assert "gsk_" not in entry["detail"]["error_msg"] and "gsk_" not in str(logged)

@@ -103,20 +103,24 @@
               <h2>Your home</h2>
               <p class="muted small">Add widgets, remove what you do not need, and keep the essentials close.</p>
             </div>
-            <button type="button" id="home-customize" class="icon-btn glass-btn" aria-label="Add or remove widgets" aria-haspopup="dialog" aria-expanded="false">
+            <button type="button" id="home-customize" class="icon-btn glass-btn" aria-label="Customize Home" aria-haspopup="dialog" aria-expanded="false">
               <i class="ico" data-icon="plus"></i>
             </button>
           </div>
 
           <div id="home-customize-panel" class="home-customize glass" role="dialog" aria-modal="true" aria-labelledby="home-customize-title" hidden>
             <header class="w-head">
-              <h2 id="home-customize-title">Add widgets</h2>
+              <h2 id="home-customize-title">Customize Home</h2>
               <button type="button" id="home-customize-close" class="icon-btn ghost" aria-label="Close"><i class="ico" data-icon="x"></i></button>
             </header>
-            <p class="muted small">Changes save to your account.</p>
+            <p class="muted small">Add what you need. While this panel is open, drag cards on Home to arrange them; changes save to your account.</p>
+            <div class="home-catalog-search">
+              <i class="ico" data-icon="search"></i>
+              <input id="home-catalog-search" type="search" placeholder="Find a widget" autocomplete="off" aria-label="Find a widget">
+            </div>
             <div id="home-catalog" class="home-catalog"></div>
             <h3 class="home-layout-title">On Home</h3>
-            <p class="muted small">Move widgets up or down, and make one wide or tall.</p>
+            <p class="muted small">While this panel is open, drag cards on Home to reorder. Drag the corner grip to resize, or use the controls here.</p>
             <div id="home-layout" class="home-layout"></div>
           </div>
 
@@ -160,6 +164,11 @@
               <div id="home-approvals" class="ap-list"></div>
             </article>
 
+            <article class="widget glass alerts-widget" data-widget="alerts" hidden>
+              <header class="w-head"><h2>Eden alerts</h2><span id="home-alerts-count" class="muted small">All clear</span></header>
+              <div id="home-alerts" class="alert-list"></div>
+            </article>
+
             <article class="widget glass manga-widget" data-widget="manga" hidden>
               <header class="w-head"><h2>Manga releases</h2><button type="button" class="ghost sm" id="home-manga-open">Open bookmarks</button></header>
               <div id="home-manga" class="home-manga"></div>
@@ -201,8 +210,22 @@
           <div class="chat-main">
             <div id="log" class="log" aria-live="polite"></div>
             <form id="chat-form">
-              <input id="chat-input" placeholder="Message Eden" maxlength="2000" autocomplete="off" aria-label="Message Eden">
-              <button type="submit" class="icon-btn" aria-label="Send"><i class="ico" data-icon="send"></i></button>
+              <div id="attach-tray" class="attach-tray" hidden></div>
+              <div class="chat-box">
+                <input id="chat-input" placeholder="Message Eden" maxlength="2000" autocomplete="off" aria-label="Message Eden">
+                <div class="attach-wrap">
+                  <button type="button" id="attach-btn" class="icon-btn sm ghost" aria-label="Attach files" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu"><i class="ico" data-icon="plus"></i></button>
+                  <div id="attach-menu" class="attach-menu" role="menu" hidden>
+                    <button type="button" role="menuitem" class="ghost" data-attach="document"><i class="ico" data-icon="doc"></i><span>Documents</span></button>
+                    <button type="button" role="menuitem" class="ghost" data-attach="image"><i class="ico" data-icon="image"></i><span>Images</span></button>
+                    <button type="button" role="menuitem" class="ghost" data-attach="file"><i class="ico" data-icon="paperclip"></i><span>Files</span></button>
+                  </div>
+                </div>
+                <button type="submit" class="icon-btn sm" aria-label="Send"><i class="ico" data-icon="send"></i></button>
+              </div>
+              <input type="file" id="attach-document" hidden multiple accept=".txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.rtf,.pdf,.doc,.docx,.odt,.xls,.xlsx,.ppt,.pptx">
+              <input type="file" id="attach-image" hidden multiple accept="image/png,image/jpeg,image/gif,image/webp">
+              <input type="file" id="attach-file" hidden multiple>
             </form>
           </div>
           <aside class="voice-dock">
@@ -226,6 +249,10 @@
         <!-- ============================ Approvals -->
         <section id="tab-approvals" class="tab card" hidden>
           <header class="t-head"><div><h2>Pending approvals</h2><p class="muted small">Risky actions wait here. Approving needs your passphrase again. Voice can never approve.</p></div></header>
+          <section id="approval-alerts-wrap" class="approval-alerts" hidden>
+            <header class="w-head"><h3>Eden alerts</h3><span id="approval-alerts-count" class="muted small"></span></header>
+            <div id="approval-alerts" class="alert-list"></div>
+          </section>
           <div id="approvals"></div>
         </section>
 
@@ -391,14 +418,16 @@
             <h2 class="sr">Manga</h2>
             <div class="manga-topbar">
               <div class="manga-view-switch" role="tablist" aria-label="Manga view">
-                <button id="manga-view-recent" type="button" class="ghost is-on" role="tab" aria-selected="true">Recently Updated</button>
-                <button id="manga-view-bookmarks" type="button" class="ghost" role="tab" aria-selected="false">Bookmarks<span id="manga-new-badge" class="manga-new-badge" hidden></span></button>
+                <button id="manga-view-recent" type="button" class="ghost is-on" role="tab" aria-selected="true">Recently Updated<span id="manga-recent-count" class="manga-count" hidden></span></button>
+                <button id="manga-view-recommended" type="button" class="ghost" role="tab" aria-selected="false">Recommended</button>
+                <button id="manga-view-bookmarks" type="button" class="ghost" role="tab" aria-selected="false">Bookmarks<span id="manga-bookmark-count" class="manga-count" hidden></span><span id="manga-new-badge" class="manga-new-badge" hidden></span></button>
               </div>
               <button id="manga-top-back" type="button" class="ghost manga-back-top" hidden aria-label="Go back">Back</button>
             </div>
             <form id="manga-form" class="anime-search manga-search" role="search">
               <i class="ico" data-icon="search" aria-hidden="true"></i>
-              <input id="manga-search" type="search" maxlength="120" placeholder="Search for manga titles" autocomplete="off" aria-label="Search manga">
+              <input id="manga-search" type="search" maxlength="120" placeholder="Search for manga titles" autocomplete="off" aria-label="Search manga" aria-controls="manga-suggest" aria-autocomplete="list">
+              <div id="manga-suggest" class="manga-suggest" role="listbox" aria-label="Manga suggestions" hidden></div>
             </form>
             <p id="manga-status" class="muted small" role="status"></p>
             <section id="manga-recent-read" class="manga-recent-read" hidden>
@@ -455,9 +484,11 @@
             <h2 class="sr">Anime</h2>
             <form id="anime-form" class="anime-search" role="search">
               <i class="ico" data-icon="search"></i>
-              <input id="anime-search" type="search" maxlength="120" placeholder="Search for anime titles" autocomplete="off" aria-label="Search anime">
+              <input id="anime-search" type="search" maxlength="120" placeholder="Search for anime titles" autocomplete="off" aria-label="Search anime" aria-controls="anime-suggest" aria-autocomplete="list">
               <button type="submit" class="sr">Search</button>
               <button id="anime-refresh" type="button" class="ghost anime-refresh" aria-label="Refresh anime" title="Refresh"><i class="ico" data-icon="refresh"></i></button>
+              <button id="anime-top-back" type="button" class="ghost anime-back-top" aria-label="Back to catalogue" title="Back to catalogue" hidden><i class="ico" data-icon="chevron-left"></i></button>
+              <div id="anime-suggest" class="anime-suggest" role="listbox" aria-label="Anime suggestions" hidden></div>
             </form>
             <p id="anime-status" class="muted small" role="status"></p>
             <section id="anime-feature" class="anime-feature" hidden aria-roledescription="carousel" aria-label="Recently updated">
@@ -693,6 +724,7 @@
                     </form>
                     <div id="manga-account-actions" class="manga-account-actions" hidden>
                       <button id="manga-import-btn" type="button" class="anime-cta primary">Import bookmarks</button>
+                      <button id="manga-sync-btn" type="button" class="ghost">Sync with mgeko</button>
                       <button id="manga-signout-btn" type="button" class="ghost">Sign out</button>
                     </div>
                   </section>
@@ -703,6 +735,7 @@
                   <strong>Spotify</strong>
                   <p id="spotify-set-status" class="muted small">Not connected.</p>
                 </div>
+                <button id="spotify-settings-connect" class="ghost" hidden>Connect Spotify</button>
                 <button id="spotify-disconnect" class="ghost" hidden>Disconnect</button>
               </div>
             </section>
@@ -720,6 +753,30 @@
           <article class="card">
             <div class="t-head"><h2>Tools</h2></div>
             <div class="scroll"><table id="tools"></table></div>
+          </article>
+          <article class="card">
+            <div class="t-head"><h2>Eden update</h2>
+              <p><button id="update-check" class="ghost">Check now</button> <span id="update-note" class="muted small"></span></p>
+            </div>
+            <div id="update-status" class="update-status"></div>
+            <div id="update-release" class="update-release" hidden>
+              <pre id="update-notes"></pre>
+              <button id="update-queue" class="ghost" hidden>Queue this update</button>
+            </div>
+          </article>
+          <article class="card">
+            <div class="t-head"><h2>Internal logs</h2>
+              <p class="row tight">
+                <select id="logs-level" aria-label="Minimum log level">
+                  <option value="INFO">Info and above</option>
+                  <option value="WARNING">Warnings</option>
+                  <option value="ERROR">Errors</option>
+                </select>
+                <input id="logs-source" placeholder="Filter source" maxlength="40" aria-label="Filter log source">
+                <button id="logs-refresh" class="ghost">Refresh</button>
+              </p>
+            </div>
+            <div id="logs-list" class="log-list" aria-live="polite"></div>
           </article>
           <article class="card">
             <div class="t-head"><h2>Audit log</h2>

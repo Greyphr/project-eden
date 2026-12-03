@@ -55,6 +55,20 @@ async def test_cooldown_skips_failed_provider_next_time():
     assert len(g.calls) == 1  # second request went straight to OpenAI
 
 
+async def test_rate_limited_provider_is_not_retried_and_is_quiet(caplog):
+    g = FakeProvider("gemini", [ProviderError("HTTP 429 quota", retryable=True, rate_limited=True),
+                                text("gemini", "never reached")])
+    o = FakeProvider("openai", [text("openai", "from backup")])
+    r = LLMRouter([g, o], retry_delay=0, cooldown_s=60, rate_limit_cooldown_s=600)
+    with caplog.at_level(logging.DEBUG, logger="eden.router"):
+        c = await r.complete("s", [Message(role="user", text="hi")], [])
+    assert c.provider == "openai" and len(g.calls) == 1
+    st = r.status()[0]
+    assert st["fail"] == 1 and st["cooldown_s"] >= 500
+    assert "rate limited" in caplog.text
+    assert not [r for r in caplog.records if r.name == "eden.router" and r.levelno >= logging.WARNING]
+
+
 async def test_unconfigured_provider_skipped_and_all_failed_raises():
     g = FakeProvider("gemini", [], available=False)
     o = FakeProvider("openai", [ProviderError("401")])

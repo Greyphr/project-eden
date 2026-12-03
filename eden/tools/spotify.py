@@ -9,7 +9,7 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Annotated, Callable, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 from pydantic import Field
@@ -23,8 +23,6 @@ TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 SCOPES = music.SCOPES   # playback + taste (top items, history, library) + private playlists
 TASTE_TTL_S = 1800
-LAUNCH_WAIT_S = 15.0       # how long a music command waits for the Spotify app to start after the panel is asked to open it
-LAUNCH_POLL_S = 1.5
 HOUSEHOLD = frozenset({"owner", "family"})
 
 
@@ -33,33 +31,42 @@ class SpotifyService:
         self.s = services
         self._pending: dict[str, dict] = {}  # state -> {user_id, verifier, expires}
         self._taste: dict[int, tuple[float, dict]] = {}  # user_id -> (fetched_at, snapshot); memory only, never stored
-        self._launchers: dict[int, list[tuple[Callable[[], None], bool]]] = {}  # user_id -> (callback, live) of open panels
+        self._devices: dict[int, str] = {}  # user_id -> the panel's Web Playback SDK device id
 
     @property
     def configured(self) -> bool:
         return bool(self.s.settings.spotify_client_id)
 
     # --- OAuth ---------------------------------------------------------------
-    def begin_login(self, user_id: int) -> str:
+    def begin_login(self, user_id: int, return_origin: str | None = None) -> str:
+        """Start OAuth and come back to the origin the panel was opened at. PUBLIC_ORIGIN is only the
+        fallback for clients that send no Origin header (the PC-only default is 127.0.0.1)."""
         if not self.configured:
             raise RuntimeError("Spotify is not configured (SPOTIFY_CLIENT_ID missing).")
         now = time.time()
         self._pending = {k: v for k, v in self._pending.items() if v["expires"] > now}
+        origin = (return_origin or self.s.settings.public_origin).rstrip("/")
         verifier = secrets.token_urlsafe(64)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         state = secrets.token_urlsafe(24)
-        self._pending[state] = {"user_id": user_id, "verifier": verifier, "expires": now + 600}
+        self._pending[state] = {"user_id": user_id, "verifier": verifier, "expires": now + 600,
+                                "redirect_uri": f"{origin}/api/spotify/callback", "return_origin": origin}
         return AUTH_URL + "?" + urlencode({
             "client_id": self.s.settings.spotify_client_id, "response_type": "code", "scope": SCOPES,
-            "redirect_uri": self.s.settings.spotify_redirect_uri, "code_challenge_method": "S256",
+            "redirect_uri": self._pending[state]["redirect_uri"], "code_challenge_method": "S256",
             "code_challenge": challenge, "state": state})
+
+    def pending_origin(self, state: str) -> str:
+        """The panel origin saved for this login attempt, or "" if the state is unknown/expired."""
+        pending = self._pending.get(state)
+        return pending["return_origin"] if pending and pending["expires"] >= time.time() else ""
 
     async def finish_login(self, code: str, state: str) -> int:
         pending = self._pending.pop(state, None)
         if not pending or pending["expires"] < time.time():
             raise ValueError("Unknown or expired login attempt.")
         r = await self.s.http.post(TOKEN_URL, data={
-            "grant_type": "authorization_code", "code": code, "redirect_uri": self.s.settings.spotify_redirect_uri,
+            "grant_type": "authorization_code", "code": code, "redirect_uri": pending["redirect_uri"],
             "client_id": self.s.settings.spotify_client_id, "code_verifier": pending["verifier"]})
         if r.status_code != 200:
             raise ValueError("Spotify rejected the login.")
@@ -91,6 +98,7 @@ class SpotifyService:
 
     def disconnect(self, user_id: int) -> None:
         self._taste.pop(user_id, None)
+        self._devices.pop(user_id, None)
         with self.s.db.tx() as c:
             c.execute("DELETE FROM vault WHERE user_id=? AND name='spotify'", (user_id,))
 
@@ -107,58 +115,30 @@ class SpotifyService:
             blob = self._load(user_id)
         return blob["access_token"]
 
-    # --- opening the Spotify app ---------------------------------------------
-    def add_launcher(self, user_id: int, fn: Callable[[], None], live: bool = True) -> Callable[[], None]:
-        """Register something that can tell this person's open panel to start the Spotify app. A `live` launcher acts
-        at once (an open socket), so a command may wait for the app to appear. A non-live one only records the request
-        for later. Returns the function that removes it again."""
-        entry = (fn, live)
-        self._launchers.setdefault(user_id, []).append(entry)
+    async def access_token(self, user_id: int) -> str:
+        """A current access token for the panel's Web Playback SDK, which must receive it in the browser."""
+        return await self._access_token(user_id)
 
-        def remove() -> None:
-            lst = self._launchers.get(user_id, [])
-            if entry in lst:
-                lst.remove(entry)
-            if not lst:
-                self._launchers.pop(user_id, None)
-        return remove
+    # --- the panel's in-browser playback device ------------------------------
+    def set_device(self, user_id: int, device_id: str | None) -> None:
+        """Remember this person's Web Playback SDK device (the open panel). Playback commands are sent there
+        so the panel is the speaker, with no Spotify desktop or phone app needed."""
+        if device_id:
+            self._devices[user_id] = device_id
+        else:
+            self._devices.pop(user_id, None)
 
-    def request_launch(self, user_id: int) -> bool:
-        """Ask the person's panel to open Spotify. True if something live was told (so waiting makes sense)."""
-        live = False
-        for fn, is_live in list(self._launchers.get(user_id, [])):
-            try:
-                fn()
-            except Exception:
-                continue
-            live = live or is_live
-        return live
-
-    async def wait_for_device(self, user_id: int) -> str | None:
-        """No device is active: have the panel open the app, then wait for a device and return its id."""
-        if not self.request_launch(user_id):
-            return None
-        deadline = time.monotonic() + LAUNCH_WAIT_S
-        while time.monotonic() < deadline:
-            await asyncio.sleep(LAUNCH_POLL_S)
-            r = await self.call(user_id, "GET", "/me/player/devices")
-            if r.status_code != 200:
-                continue
-            devices = [d for d in (r.json().get("devices") or []) if d.get("id") and not d.get("is_restricted")]
-            pick = next((d for d in devices if d.get("is_active")), None) or (devices[0] if devices else None)
-            if pick:
-                return pick["id"]
-        return None
+    def device_id(self, user_id: int) -> str | None:
+        return self._devices.get(user_id)
 
     async def call_with_device(self, user_id: int, method: str, path: str, **kw):
-        """Like call(), but if Spotify says there is no active device, open the app, wait for it, and try once more."""
-        r = await self.call(user_id, method, path, **kw)
-        if r.status_code != 404:
-            return r
-        device = await self.wait_for_device(user_id)
-        if not device:
-            return r
-        return await self.call(user_id, method, path, **{**kw, "params": {**(kw.get("params") or {}), "device_id": device}})
+        """Like call(), but targets the person's panel device when one is registered."""
+        device = self._devices.get(user_id)
+        if device:
+            params = dict(kw.get("params") or {})
+            params.setdefault("device_id", device)
+            kw["params"] = params
+        return await self.call(user_id, method, path, **kw)
 
     async def call(self, user_id: int, method: str, path: str, **kw):
         """One Spotify request. Refreshes an expired token once (401) and waits briefly once if rate limited (429)."""
@@ -181,13 +161,32 @@ class SpotifyService:
         return r
 
 
+def _spotify_error(r) -> str:
+    """Spotify's own wording, without leaking the request or credentials."""
+    try:
+        body = r.json()
+    except Exception:
+        return (r.text or "").strip()
+    error = body.get("error") if isinstance(body, dict) else body
+    if isinstance(error, dict):
+        return " ".join(str(error.get(k) or "") for k in ("message", "reason")).strip()
+    return str(error or "")
+
+
 def _friendly(r) -> dict | None:
     if r.status_code == 404:
-        return {"error": "No active Spotify device. Open Spotify on a phone or computer first."}
+        return {"error": "Spotify has no device to play on. Open the Eden panel on the device you want to hear "
+                         "music from."}
     if r.status_code == 403:
-        if "scope" in (r.text or "").lower():
+        detail = _spotify_error(r).lower()
+        if "scope" in detail:
             return {"error": "Spotify needs new permissions for this. Open the Spotify tab and press Reconnect."}
-        return {"error": "Spotify refused this. Playback control needs Spotify Premium."}
+        if "premium" in detail:
+            return {"error": "Spotify refused this. Playback control needs Spotify Premium."}
+        if "restriction" in detail:
+            return {"error": "Spotify will not do that right now. The device may already be in that state, there "
+                             "may be no earlier track, or this device blocks that control."}
+        return {"error": "Spotify refused this. Check that playback is active and your account can control this device."}
     if r.status_code >= 400:
         return {"error": f"Spotify error {r.status_code}."}
     return None
@@ -236,17 +235,30 @@ async def spotify_play(ctx: ToolContext, a: PlayArgs) -> dict:
     return {"playing": top["name"], "by": by}
 
 
-def _simple(method: str, path: str, ok: str, open_app: bool = False):
+def _simple(method: str, path: str, ok: str):
     async def handler(ctx: ToolContext, a: NoArgs) -> dict:
         sp: SpotifyService = ctx.services.spotify
-        r = await (sp.call_with_device if open_app else sp.call)(ctx.user.id, method, path)
+        r = await sp.call_with_device(ctx.user.id, method, path)
         return _friendly(r) or {"ok": ok}
     return handler
 
 
 async def spotify_volume(ctx: ToolContext, a: VolumeArgs) -> dict:
-    r = await ctx.services.spotify.call(ctx.user.id, "PUT", "/me/player/volume", params={"volume_percent": a.percent})
+    r = await ctx.services.spotify.call_with_device(ctx.user.id, "PUT", "/me/player/volume",
+                                                    params={"volume_percent": a.percent})
     return _friendly(r) or {"ok": f"Volume set to {a.percent}%."}
+
+
+async def spotify_previous(ctx: ToolContext, a: NoArgs) -> dict:
+    """Go back a track. A single-song request has no earlier track, so Spotify rejects "previous" with
+    "Restriction violated"; in that case restart the current song, which is what the Spotify app does."""
+    sp: SpotifyService = ctx.services.spotify
+    r = await sp.call_with_device(ctx.user.id, "POST", "/me/player/previous")
+    if r.status_code == 403 and "restriction" in _spotify_error(r).lower():
+        seek = await sp.call_with_device(ctx.user.id, "PUT", "/me/player/seek", params={"position_ms": 0})
+        if seek.status_code < 400:
+            return {"ok": "Restarted the current track."}
+    return _friendly(r) or {"ok": "Went back."}
 
 
 async def spotify_now_playing(ctx: ToolContext, a: NoArgs) -> dict:
@@ -265,7 +277,7 @@ def _data_error(r) -> dict | None:
     if r.status_code < 400:
         return None
     if r.status_code == 403:
-        if "scope" in (r.text or "").lower():
+        if "scope" in _spotify_error(r).lower():
             return {"error": "Spotify needs new permissions for this. Open the Spotify tab and press Reconnect."}
         return {"error": "Spotify refused this request."}
     if r.status_code == 429:
@@ -389,9 +401,9 @@ def register(reg: ToolRegistry) -> None:
                           HOUSEHOLD, spotify_play, timeout_s=35.0, returns_untrusted=True))
     reg.register(ToolSpec("spotify_pause", "Pause Spotify.", NoArgs, low, HOUSEHOLD, _simple("PUT", "/me/player/pause", "Paused.")))
     reg.register(ToolSpec("spotify_resume", "Resume Spotify playback.", NoArgs, low, HOUSEHOLD,
-                          _simple("PUT", "/me/player/play", "Resumed.", open_app=True), timeout_s=35.0))
+                          _simple("PUT", "/me/player/play", "Resumed."), timeout_s=35.0))
     reg.register(ToolSpec("spotify_next", "Skip to the next track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/next", "Skipped.")))
-    reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/previous", "Went back.")))
+    reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, spotify_previous))
     reg.register(ToolSpec("spotify_volume", "Set Spotify volume from 0 to 100.", VolumeArgs, low, HOUSEHOLD, spotify_volume))
     reg.register(ToolSpec("spotify_now_playing", "Say what is playing on Spotify right now.", NoArgs, low, HOUSEHOLD,
                           spotify_now_playing, returns_untrusted=True))

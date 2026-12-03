@@ -30,6 +30,9 @@ BOOKMARK_PATHS = ("/portal/bookmark/", "/portal/bookmarks/", "/portal/api/bookma
 HOSTS = ("www.mgeko.cc", "mgeko.cc")
 CSRF_RE = re.compile(r'name="csrfmiddlewaretoken"\s+value="([^"]+)"', re.I)
 ANCHOR_RE = re.compile(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.I | re.S)
+MANGA_ID_RE = re.compile(r"manga[_-]?id['\"]?\s*[:=]\s*(\d+)", re.I)
+BOOKMARK_ADD = "/api/v1/addbookmark/"
+BOOKMARK_REMOVE = "/api/v1/bookmarkremovel/"
 WORDS = ("bookmark", "reading list", "library", "favorite", "favourite", "my list")
 HISTORY_PATHS = ("/portal/bookmark/", "/portal/history/", "/portal/reading-history/", "/portal/read-history/",
                  "/portal/recent/", "/portal/recently-read/", "/portal/continue-reading/", "/history/",
@@ -296,7 +299,14 @@ class MgekoAccount:
             out.append(card)
         return out
 
-    async def import_bookmarks(self, user_id: int) -> list[dict]:
+    @staticmethod
+    def _manga_id(page: str) -> int | None:
+        """The numeric id the site's own bookmark button posts, read from the title page."""
+        m = MANGA_ID_RE.search(page or "")
+        return int(m.group(1)) if m else None
+
+    async def bookmark_cards(self, user_id: int, require_any: bool = False) -> list[dict]:
+        """The titles saved on mgeko, or [] when the panel is simply empty."""
         if not self.enabled:
             raise MgekoAuthError("Manga is turned off.")
         cookies = self._load(user_id)
@@ -324,11 +334,55 @@ class MgekoAccount:
             raise MgekoAuthError("mgeko could not be reached.") from None
         finally:
             await client.aclose()
-        if not cards:
-            if signed_out:
-                self.clear(user_id)
+        if not cards and signed_out:
+            self.clear(user_id)
+            raise MgekoAuthError("Your mgeko session may have expired; sign in again.")
+        if require_any and not cards:
             raise MgekoAuthError("No bookmarks were found. Your mgeko session may have expired; sign in again.")
         return cards[:MAX_BOOKMARKS]
+
+    async def import_bookmarks(self, user_id: int) -> list[dict]:
+        return await self.bookmark_cards(user_id, require_any=True)
+
+    async def set_bookmark(self, user_id: int, slug: str, add: bool) -> bool:
+        """Push a bookmark to mgeko using the site's own add/remove endpoints, best effort."""
+        if not self.enabled:
+            return False
+        cookies = self._load(user_id)
+        if not cookies:
+            return False
+        client = self.http.clone(cookies=cookies)
+        try:
+            url = self.base + f"/manga/{slug}/"
+            page = await client.get(url, headers=self._headers(url))
+            if page.status_code != 200:
+                return False
+            self._save(user_id, self._jar(client, page))
+            manga_id = self._manga_id(page.text)
+            if manga_id is None:
+                return False
+            endpoint = self.base + (BOOKMARK_ADD if add else BOOKMARK_REMOVE)
+            reply = await client.post(endpoint, json={"manga_id": manga_id}, headers={
+                "User-Agent": UA, "Referer": url, "Origin": self.base,
+                "Accept": "application/json", "Content-Type": "application/json"})
+            if reply.status_code in (401, 403):
+                self.clear(user_id)
+                raise MgekoAuthError("Your mgeko session expired; sign in again.")
+            if reply.status_code != 200:
+                return False
+            try:
+                data = reply.json()
+            except ValueError:
+                return False
+            if data.get("login") is False:
+                self.clear(user_id)
+                raise MgekoAuthError("Your mgeko session expired; sign in again.")
+            return data.get("action") == "success"
+        except (httpx.HTTPError, EgressBlocked):
+            log.warning("mgeko bookmark sync failed")
+            return False
+        finally:
+            await client.aclose()
 
     async def import_history(self, user_id: int) -> list[dict]:
         """Pull the titles and chapters mgeko remembers, so Eden can resume where the person left off."""

@@ -9,6 +9,8 @@ import asyncio
 import json
 import os
 import re
+import signal
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -16,6 +18,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 def _secret(name: str, default: str = "") -> str:
@@ -40,13 +43,30 @@ PROVIDER_WORDS = re.compile(
     re.I,
 )
 SECRETS = re.compile(r"(?i)\b(?:sk|pk|ghp|gho|ghs|xoxb)-[A-Za-z0-9_-]{8,}")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _log(message: str) -> None:
+    print(f"[code-harness] {message}", file=sys.stderr, flush=True)
 
 
 def scrub(text: str) -> str:
+    """Neutralise provider names/secrets in text shown to Eden. Never truncates content."""
     if not isinstance(text, str):
         return ""
+    text = ANSI.sub("", text)
     text = SECRETS.sub("[redacted]", text)
-    return PROVIDER_WORDS.sub("Eden", text)[:8000]
+    return PROVIDER_WORDS.sub("Eden", text)
+
+
+def _kill_group(pgid: int | None) -> None:
+    """Kill an entire process group (the CLI may leave detached children behind)."""
+    if not pgid:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
 
 
 def _workspace_path(value: str) -> Path:
@@ -57,6 +77,71 @@ def _workspace_path(value: str) -> Path:
     return path
 
 
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+
+def _headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "User-Agent": UA, "Accept": "application/json"}
+    if UPSTREAM_KEY:
+        headers["Authorization"] = f"Bearer {UPSTREAM_KEY}"
+    return headers
+
+
+_UNSUPPORTED_MESSAGE_FIELDS = ("reasoning_content", "reasoning", "reasoning_details")
+
+
+def _clean_messages(messages: Any) -> Any:
+    """Drop fields providers reject on input (e.g. Groq refuses assistant reasoning_content)."""
+    if not isinstance(messages, list):
+        return messages
+    clean = []
+    for msg in messages:
+        if isinstance(msg, dict):
+            msg = {k: v for k, v in msg.items() if k not in _UNSUPPORTED_MESSAGE_FIELDS}
+        clean.append(msg)
+    return clean
+
+
+def _retry_delay(headers: httpx.Headers, text: str) -> float:
+    """How long to wait for a rate-limited/busy upstream (Retry-After or message hint)."""
+    ra = headers.get("retry-after")
+    if ra:
+        try:
+            return max(0.5, min(float(ra), 60.0))
+        except ValueError:
+            pass
+    match = re.search(r"try again in ([0-9.]+)s", text or "")
+    if match:
+        try:
+            return max(0.5, min(float(match.group(1)) + 0.5, 60.0))
+        except ValueError:
+            pass
+    return 5.0
+
+
+async def _post(client: httpx.AsyncClient, url: str, body: dict[str, Any], attempts: int = 5) -> httpx.Response:
+    """POST with retries on transient connection failures and upstream rate limits."""
+    res: httpx.Response | None = None
+    for attempt in range(attempts):
+        try:
+            res = await client.post(url, json=body, headers=_headers())
+        except httpx.TransportError as exc:
+            if attempt == attempts - 1:
+                raise
+            _log(f"upstream connect retry {attempt + 1}: {type(exc).__name__}")
+            await asyncio.sleep(1.5 * (attempt + 1))
+            continue
+        if (res.status_code == 429 or res.status_code >= 500) and attempt < attempts - 1:
+            wait = _retry_delay(res.headers, res.text)
+            _log(f"upstream {res.status_code}, retrying in {wait:.1f}s")
+            await asyncio.sleep(wait)
+            continue
+        return res
+    assert res is not None
+    return res
+
+
 async def _model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if not UPSTREAM:
         raise RuntimeError("Model endpoint unavailable.")
@@ -64,14 +149,16 @@ async def _model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | N
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    headers = {"Content-Type": "application/json"}
-    if UPSTREAM_KEY:
-        headers["Authorization"] = f"Bearer {UPSTREAM_KEY}"
     async with httpx.AsyncClient(timeout=180) as client:
-        res = await client.post(f"{UPSTREAM}/chat/completions", json=body, headers=headers)
+        res = await _post(client, f"{UPSTREAM}/chat/completions", body)
     if res.status_code >= 400:
+        _log(f"upstream model error {res.status_code}: {res.text[:400]!r}")
         raise RuntimeError("Model request failed.")
-    return res.json()
+    try:
+        return res.json()
+    except ValueError:
+        _log(f"upstream returned non-JSON: {res.text[:300]!r}")
+        raise RuntimeError("Model returned an invalid response.")
 
 
 _TOOLS = [
@@ -141,6 +228,10 @@ def _write_cli_config() -> None:
     cfg = {
         "$schema": "https://opencode.ai/config.json",
         "model": "eden/eden",
+        # Keep the sandbox light and stable: no language servers, formatters, or updater.
+        "autoupdate": False,
+        "lsp": False,
+        "formatter": False,
         "provider": {"eden": {
             "npm": "@ai-sdk/openai-compatible",
             "name": "Eden",
@@ -202,7 +293,7 @@ class _Jobs:
         job["status"] = "cancelled"
         proc = job.get("proc")
         if proc and proc.returncode is None:
-            proc.kill()
+            _kill_group(job.get("pgid"))
         return True
 
     async def _run(self, job_id: str, prompt: str) -> None:
@@ -223,17 +314,37 @@ class _Jobs:
                     })
                     _write_cli_config()
                     proc = await asyncio.create_subprocess_exec(
-                        CLI, "run", "--model", "eden/eden", prompt,
+                        CLI, "run", "--model", "eden/eden", "--auto", prompt,
                         cwd=WORKSPACE,
                         env=env,
+                        stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT,
+                        start_new_session=True,
                     )
                     job["proc"] = proc
-                    assert proc.stdout is not None
-                    async for raw in proc.stdout:
-                        emit(raw.decode("utf-8", "replace"))
-                    code = await proc.wait()
+                    job["pgid"] = proc.pid
+
+                    async def pump() -> None:
+                        assert proc.stdout is not None
+                        async for raw in proc.stdout:
+                            emit(raw.decode("utf-8", "replace"))
+
+                    reader = asyncio.create_task(pump())
+                    try:
+                        code = await proc.wait()
+                    finally:
+                        # Detached children can hold the stdout pipe open forever; stop
+                        # reading and reap the whole group so the job always finishes.
+                        if not reader.done():
+                            reader.cancel()
+                        try:
+                            await reader
+                        except asyncio.CancelledError:
+                            pass
+                        except Exception:
+                            pass
+                        _kill_group(job.get("pgid"))
                     if job["status"] == "running":
                         job["status"] = "done" if code == 0 else "error"
                 else:
@@ -268,28 +379,98 @@ async def health() -> dict[str, Any]:
     return {"ok": True, "engine": "Eden Code", "model": "Eden", "ready": bool(UPSTREAM)}
 
 
+_ALLOWED_FIELDS = {
+    "messages", "tools", "tool_choice", "temperature", "top_p", "max_tokens",
+    "max_completion_tokens", "stop", "stream", "stream_options", "response_format",
+    "frequency_penalty", "presence_penalty", "seed", "parallel_tool_calls",
+    "reasoning_effort", "user",
+}
+
+
 @app.post("/v1/chat/completions")
 async def completions(payload: dict[str, Any], x_harness_token: str | None = Header(default=None),
                       authorization: str | None = Header(default=None)) -> Any:
     _auth(x_harness_token, authorization)
     if not UPSTREAM:
         raise HTTPException(503, "Model endpoint unavailable.")
-    body = dict(payload)
+    # Forward only standard OpenAI-compatible fields and leave message content
+    # intact: scrubbing prompts used to truncate/corrupt the code we send to the model.
+    body = {k: v for k, v in payload.items() if k in _ALLOWED_FIELDS}
     body["model"] = MODEL
-    for msg in body.get("messages", []):
-        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
-            msg["content"] = scrub(msg["content"])
-    headers = {"Content-Type": "application/json"}
-    if UPSTREAM_KEY:
-        headers["Authorization"] = f"Bearer {UPSTREAM_KEY}"
+    if "messages" in body:
+        body["messages"] = _clean_messages(body["messages"])
+    stream = bool(body.get("stream"))
+    url = f"{UPSTREAM}/chat/completions"
+
+    if stream:
+        async def event_stream():
+            client = httpx.AsyncClient(timeout=httpx.Timeout(connect=30, read=None, write=60, pool=30))
+            res: httpx.Response | None = None
+            try:
+                req = client.build_request("POST", url, json=body, headers=_headers())
+                attempts = 5
+                for attempt in range(attempts):
+                    try:
+                        res = await client.send(req, stream=True)
+                    except httpx.TransportError as exc:
+                        res = None
+                        if attempt == attempts - 1:
+                            _log(f"upstream connect failed: {type(exc).__name__}")
+                            break
+                        _log(f"upstream connect retry {attempt + 1}: {type(exc).__name__}")
+                        await asyncio.sleep(1.5 * (attempt + 1))
+                        continue
+                    if res.status_code == 429 or res.status_code >= 500:
+                        status = res.status_code
+                        detail = await res.aread()
+                        text = detail.decode("utf-8", "replace")
+                        wait = _retry_delay(res.headers, text)
+                        await res.aclose()
+                        res = None
+                        if attempt == attempts - 1:
+                            _log(f"upstream model error {status}: {text[:300]!r}")
+                            break
+                        _log(f"upstream {status}, retrying in {wait:.1f}s")
+                        await asyncio.sleep(wait)
+                        continue
+                    break
+                if res is None:
+                    yield b'data: {"error": {"message": "Model endpoint unavailable."}}\n\n'
+                    yield b"data: [DONE]\n\n"
+                    return
+                if res.status_code >= 400:
+                    detail = await res.aread()
+                    _log(f"upstream model error {res.status_code}: {detail[:400]!r}")
+                    yield b'data: {"error": {"message": "Model request failed."}}\n\n'
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for chunk in res.aiter_bytes():
+                    yield chunk
+            finally:
+                if res is not None:
+                    await res.aclose()
+                await client.aclose()
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     try:
         async with httpx.AsyncClient(timeout=120) as client:
-            res = await client.post(f"{UPSTREAM}/chat/completions", json=body, headers=headers)
-    except httpx.HTTPError:
+            res = await _post(client, url, body)
+    except httpx.TransportError as exc:
+        _log(f"upstream connection error: {type(exc).__name__}")
         raise HTTPException(502, "Model endpoint unavailable.")
     if res.status_code >= 400:
+        _log(f"upstream model error {res.status_code}: {res.text[:400]!r}")
         raise HTTPException(502, "Model request failed.")
-    data = res.json()
+    try:
+        data = res.json()
+    except ValueError:
+        _log(f"upstream returned non-JSON: {res.text[:300]!r}")
+        raise HTTPException(502, "Model returned an invalid response.")
     data["model"] = "eden"
     for choice in data.get("choices", []):
         if isinstance(choice, dict) and isinstance(choice.get("message"), dict):

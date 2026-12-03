@@ -19,11 +19,18 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 RETRYABLE = {429, 500, 502, 503, 504}
 
 
-def to_messages(system: str, messages: list[Message], provider: str) -> list[dict]:
+def to_messages(system: str, messages: list[Message], provider: str, vision: bool = False) -> list[dict]:
     out: list[dict] = [{"role": "system", "content": system}]
     for m in messages:
         if m.role == "user":
-            out.append({"role": "user", "content": m.text})
+            if m.images and vision:
+                content = [{"type": "text", "text": m.text}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}} for i in m.images]
+                out.append({"role": "user", "content": content})
+            elif m.images:
+                out.append({"role": "user", "content": m.text + "\n(The attached image could not be shown to this model.)"})
+            else:
+                out.append({"role": "user", "content": m.text})
         elif m.role == "assistant":
             if m.raw is not None and m.provider == provider:
                 out.append(m.raw)  # the assistant turn that asked for tools, replayed as we built it
@@ -43,7 +50,8 @@ def to_tools(tools: list[dict]) -> list[dict]:
 
 class ChatCompletionsProvider:
     def __init__(self, http: EgressClient, name: str, label: str, url: str, api_key: str, model: str,
-                 extra_headers: dict[str, str] | None = None):
+                 extra_headers: dict[str, str] | None = None, vision: bool = False):
+        self.vision = vision   # Groq's default model is text-only; OpenRouter can route to a vision model
         self.http, self.name, self.label, self.url = http, name, label, url
         self.api_key, self.model, self.extra_headers = api_key, model, extra_headers or {}
 
@@ -52,7 +60,7 @@ class ChatCompletionsProvider:
         return bool(self.api_key)
 
     async def complete(self, system: str, messages: list[Message], tools: list[dict]) -> Completion:
-        body: dict = {"model": self.model, "messages": to_messages(system, messages, self.name)}
+        body: dict = {"model": self.model, "messages": to_messages(system, messages, self.name, self.vision)}
         if tools:
             body["tools"] = to_tools(tools)
         headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
@@ -65,7 +73,7 @@ class ChatCompletionsProvider:
         if r.status_code != 200:
             detail = api_error_text(r, self.api_key)
             raise ProviderError(f"{self.label} {self.model} HTTP {r.status_code}" + (f": {detail}" if detail else ""),
-                                retryable=r.status_code in RETRYABLE)
+                                retryable=r.status_code in RETRYABLE, rate_limited=r.status_code == 429)
         try:
             data = r.json()
         except ValueError:
@@ -106,4 +114,4 @@ def make_groq(settings: Settings, http: EgressClient) -> ChatCompletionsProvider
 
 def make_openrouter(settings: Settings, http: EgressClient) -> ChatCompletionsProvider:
     return ChatCompletionsProvider(http, "openrouter", "OpenRouter", OPENROUTER_URL, settings.openrouter_api_key,
-                                   settings.openrouter_model, extra_headers={"X-Title": "Eden"})
+                                   settings.openrouter_model, extra_headers={"X-Title": "Eden"}, vision=True)

@@ -119,7 +119,21 @@ services:
         CODE_BINARY_URL: ${CODE_BINARY_URL:-}
     mem_limit: 1g
     cpus: 1.5
+    pids_limit: 512
+    tmpfs:
+      - /tmp:size=128m          # keep RAM tmpfs small; agent state goes on disk below
     environment:
+      HOME: /home/eden
+      XDG_CONFIG_HOME: /home/eden/.config
+      XDG_DATA_HOME: /home/eden/.local/share
+      XDG_CACHE_HOME: /home/eden/.cache
+      # Trim opencode's background subsystems (LSP downloads, watchers, model fetch) that
+      # are unnecessary inside this sandbox and were stalling the container.
+      OPENCODE_DISABLE_AUTOUPDATE: "true"
+      OPENCODE_DISABLE_LSP_DOWNLOAD: "true"
+      OPENCODE_DISABLE_MODELS_FETCH: "true"
+      OPENCODE_DISABLE_PRUNE: "true"
+      OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
       CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
       CODE_UPSTREAM: ${CODE_UPSTREAM:-}
       CODE_UPSTREAM_KEY_FILE: ${CODE_UPSTREAM_KEY_FILE:-}
@@ -127,6 +141,7 @@ services:
     secrets: [code_harness_token, groq_api_key]
     volumes:
       - code_workspace:/workspace
+      - code_home:/home/eden     # persistent, disk-backed agent home (sessions/snapshots)
     networks: [back_net, egress_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/health', timeout=3)"]
@@ -178,3 +193,4 @@ secrets:
 volumes:
   eden_data:
   code_workspace:
+  code_home:

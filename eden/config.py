@@ -34,7 +34,8 @@ ALLOWED_HOSTS = frozenset({
 # Anime tab. Only these exact hosts are reachable; no redirects and no remote script execution.
 KAA_HOSTS = frozenset({"kaa.lt", "kaa.si", "kaa.to", "kaa.rs", "kickassanime.cx"})
 ANIME_HOSTS = frozenset({"kickassanime.com.es"}) | KAA_HOSTS
-ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co"}) | KAA_HOSTS
+ANIME_IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co",
+                               "s4.anilist.co"}) | KAA_HOSTS
 ANIME_PLAYER_HOSTS = frozenset()  # all playback is proxied HLS; no third-party player frames
 ANIME_NEWS_HOSTS = frozenset({"animeschedule.net", "www.animeschedule.net", "www.livechart.me"})
 
@@ -74,7 +75,8 @@ def _float(name: str) -> float | None:
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = Path("/data")
-    # Must be 127.0.0.1, not localhost: Spotify rejects localhost redirect URIs.
+    # Fallback only: Spotify OAuth returns to the origin the panel was actually opened at. Use 127.0.0.1,
+    # not localhost, in the fallback (Spotify rejects localhost redirect URIs).
     public_origin: str = "http://127.0.0.1:8080"
     cookie_secure: bool = False  # set True once the panel is served over HTTPS
     session_hours: int = 12
@@ -144,6 +146,13 @@ class Settings:
     wake_idle_seconds: float = 180.0      # follow-up window after an answer, and backstop with no audio at all
     wake_service_url: str = ""            # local detection container; empty = feature off
     wake_token_file: str = ""             # shared secret for the local detection container
+    update_enabled: bool = True            # check GitHub releases for newer Eden versions
+    update_repo: str = "Greyphr/project-eden"  # owner/name of the release repository
+    update_channel: str = "stable"        # stable (latest release) or prerelease
+    update_check_hours: int = 6           # background check interval
+    update_apply_enabled: bool = True     # allow the owner to queue a host-side update request
+    update_request_dir: str = "/data/update"  # where scripts/update.sh looks for request.json
+    github_token: str = ""               # optional, raises GitHub's anonymous rate limit
     extra_allowed_hosts: tuple[str, ...] = ()  # tests only
 
     def llm_rate_limits(self) -> dict[str, int]:
@@ -162,10 +171,6 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return Path(self.data_dir) / "eden.sqlite3"
-
-    @property
-    def spotify_redirect_uri(self) -> str:
-        return f"{self.public_origin}/api/spotify/callback"
 
     @property
     def wake_available(self) -> bool:
@@ -215,7 +220,9 @@ class Settings:
                     bridge = frozenset({h})
             except ValueError:
                 pass
-        return ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | manga | harness | bridge
+        updates = frozenset({"api.github.com"}) if self.update_enabled else frozenset()
+        return (ALLOWED_HOSTS | frozenset(self.extra_allowed_hosts) | images | video | anime | manga | harness | bridge
+                | updates)
 
     @classmethod
     def load(cls) -> "Settings":
@@ -296,4 +303,11 @@ class Settings:
             wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "180")),
             wake_service_url=e("WAKE_SERVICE_URL", "").strip().rstrip("/"),
             wake_token_file=e("WAKE_TOKEN_FILE", "").strip(),
+            update_enabled=_bool("EDEN_UPDATE_CHECK", True),
+            update_repo=e("EDEN_UPDATE_REPO", cls.update_repo).strip(),
+            update_channel="prerelease" if e("EDEN_UPDATE_CHANNEL", "stable").strip().lower() == "prerelease" else "stable",
+            update_check_hours=max(1, int(e("EDEN_UPDATE_CHECK_HOURS", str(cls.update_check_hours)))),
+            update_apply_enabled=_bool("EDEN_UPDATE_APPLY", True),
+            update_request_dir=e("EDEN_UPDATE_REQUEST_DIR", cls.update_request_dir).strip(),
+            github_token=read_secret("EDEN_GITHUB_TOKEN"),
         )

@@ -17,7 +17,12 @@ def to_input(messages: list[Message]) -> list[dict]:
     items: list[dict] = []
     for m in messages:
         if m.role == "user":
-            items.append({"role": "user", "content": m.text})
+            if m.images:
+                content = [{"type": "input_text", "text": m.text}] + [
+                    {"type": "input_image", "image_url": f"data:{i['mime']};base64,{i['data']}"} for i in m.images]
+                items.append({"role": "user", "content": content})
+            else:
+                items.append({"role": "user", "content": m.text})
         elif m.role == "assistant":
             if m.raw is not None and m.provider == "openai":
                 items.extend(m.raw)
@@ -54,7 +59,7 @@ class OpenAIProvider:
         if r.status_code != 200:
             detail = api_error_text(r, self.s.openai_api_key)
             raise ProviderError(f"OpenAI HTTP {r.status_code}" + (f": {detail}" if detail else ""),
-                                retryable=r.status_code in RETRYABLE)
+                                retryable=r.status_code in RETRYABLE, rate_limited=r.status_code == 429)
         data = r.json()
         output = data.get("output") or []
         text_parts, calls = [], []

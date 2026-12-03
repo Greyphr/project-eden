@@ -62,7 +62,7 @@
   };
 
   // Eden's voice states -> Mercury states. "idle" means always-listening is off or not ready yet.
-  const EDEN_TO_MERCURY = { idle: 'sleep', armed: 'idle', listening: 'listening', thinking: 'processing', speaking: 'speaking' };
+  const EDEN_TO_MERCURY = { idle: 'sleep', armed: 'idle', listening: 'listening', thinking: 'processing', speaking: 'speaking', alert: 'error' };
   const resolve = (s) => (PRESETS[EDEN_TO_MERCURY[s] || s] ? (EDEN_TO_MERCURY[s] || s) : 'idle');
 
   const VERTEX = [

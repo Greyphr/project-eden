@@ -1,6 +1,7 @@
 """KickAssAnime catalogue and player links, parsed server-side through Eden's egress client."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import math
@@ -19,11 +20,13 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,299}\Z")
 STREAM_PREFIX = "kaa-hls:"
 STREAM_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,3000}\.[A-Za-z0-9_-]{32,100}\Z")
 IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp)\Z", re.I)
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAY = 0.35
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_HQ_IMAGE_BYTES = 8 * 1024 * 1024   # full-size originals for the banner and detail page
 SIZE_SUFFIX = re.compile(r"-\d{2,4}x\d{2,4}(?=\.(?:jpe?g|png|webp)\Z)", re.I)  # WordPress thumbnail suffix
-MAX_PAGE = 10
+MAX_PAGE = 60
 MAX_ITEMS = 60
 EPISODES_PER_PAGE = 60
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -287,12 +290,23 @@ class AnimeLibrary:
         return bases
 
     async def _bridge_json(self, path: str, params: dict) -> dict | list:
-        try:
-            r = await self.http.get(self.bridge + path, params=params)
-        except (httpx.HTTPError, EgressBlocked):
-            log.warning("anime bridge %s could not be reached", path)
-            raise AnimeError("Anime bridge could not be reached.") from None
-        if r.status_code != 200:
+        for attempt in range(2):
+            try:
+                r = await self.http.get(self.bridge + path, params=params)
+            except (httpx.HTTPError, EgressBlocked):
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                log.warning("anime bridge %s could not be reached", path)
+                raise AnimeError("Anime bridge could not be reached.") from None
+            if r.status_code == 200:
+                try:
+                    return r.json()
+                except ValueError:
+                    raise AnimeError("Anime bridge sent an unreadable reply.") from None
+            if r.status_code in RETRY_STATUS and attempt == 0:
+                await asyncio.sleep(RETRY_DELAY)
+                continue
             detail = None
             try:
                 body = r.json()
@@ -305,10 +319,7 @@ class AnimeLibrary:
                 if 3 <= len(detail) <= 200:
                     raise AnimeError(detail[0].upper() + detail[1:])
             raise AnimeError(f"Anime bridge refused the request (HTTP {r.status_code}).")
-        try:
-            return r.json()
-        except ValueError:
-            raise AnimeError("Anime bridge sent an unreadable reply.") from None
+        raise AnimeError("Anime bridge could not be reached.")
 
     async def _html(self, path: str, params: dict | None = None) -> str:
         if not self.enabled:
@@ -316,16 +327,23 @@ class AnimeLibrary:
         last = "KickAssAnime could not be reached."
         for base in self._bases():
             headers = {"Accept": "text/html,application/xhtml+xml", "Referer": base + "/", "User-Agent": UA}
-            try:
-                r = await self.http.get(base + path, params=params, headers=headers)
-            except (httpx.HTTPError, EgressBlocked):
-                log.warning("anime %s request failed for %s", path, base)
-                continue
-            body = r.text.lstrip()
-            if r.status_code == 200 and ("<html" in body.lower() or "<article" in body.lower()):
-                return r.text[:1_000_000]
-            log.warning("anime %s refused/challenged at %s: status=%s", path, base, r.status_code)
-            last = f"KickAssAnime refused the request (HTTP {r.status_code})." if r.status_code != 200 else "KickAssAnime returned an anti-bot page. Try again later."
+            for attempt in range(2):
+                try:
+                    r = await self.http.get(base + path, params=params, headers=headers)
+                except (httpx.HTTPError, EgressBlocked):
+                    log.info("anime %s request failed for %s", path, base)
+                    r = None
+                if r is not None:
+                    body = r.text.lstrip()
+                    if r.status_code == 200 and ("<html" in body.lower() or "<article" in body.lower()):
+                        return r.text[:1_000_000]
+                    log.info("anime %s refused/challenged at %s: status=%s", path, base, r.status_code)
+                    last = f"KickAssAnime refused the request (HTTP {r.status_code})." if r.status_code != 200 else "KickAssAnime returned an anti-bot page. Try again later."
+                    if r.status_code < 500 and r.status_code != 429:
+                        break
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)   # 522s are usually brief; give the mirror one more try
+        log.warning("anime %s request failed at every mirror: %s", path, last)
         raise AnimeError(last)
 
     def _titles(self, rows: object) -> list[dict]:
@@ -346,7 +364,8 @@ class AnimeLibrary:
             out.append({"id": ident if isinstance(ident, int) else None, "title": title,
                         "session": session, "year": year,
                         "type": _text(row.get("type"), 40), "poster": _image_url(row.get("poster")),
-                        "art": _image_url(row.get("poster"), hq=True)})
+                        "art": _image_url(row.get("poster"), hq=True),
+                        "episode": _text(row.get("episode"), 12)})
         return out
 
     def _episode_rows(self, rows: object) -> list[dict]:
@@ -397,16 +416,24 @@ class AnimeLibrary:
             raise AnimeError("That stream link is not valid.")
         if not self.bridge:
             raise AnimeError("Anime streaming needs the anime bridge.")
-        try:
-            r = await self.http.stream("GET", self.bridge + "/hls", params={"u": token})
-        except (httpx.HTTPError, EgressBlocked):
-            log.warning("anime bridge stream could not be reached")
-            raise AnimeError("Anime bridge could not be reached.") from None
-        if r.status_code != 200:
+        for attempt in range(2):
+            try:
+                r = await self.http.stream("GET", self.bridge + "/hls", params={"u": token})
+            except (httpx.HTTPError, EgressBlocked):
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                log.warning("anime bridge stream could not be reached")
+                raise AnimeError("Anime bridge could not be reached.") from None
+            if r.status_code == 200:
+                ctype = (r.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
+                return r, ctype
             await r.aclose()
+            if r.status_code in RETRY_STATUS and attempt == 0:
+                await asyncio.sleep(RETRY_DELAY)
+                continue
             raise AnimeError(f"Anime bridge refused the stream (HTTP {r.status_code}).")
-        ctype = (r.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
-        return r, ctype
+        raise AnimeError("Anime bridge could not be reached.")
 
     def _details_view(self, data: object, ident: str) -> dict:
         if isinstance(data, list):
@@ -475,18 +502,30 @@ class AnimeLibrary:
         parser.feed(await self._html(f"/series/{ident}/"))
         return self._details_view(parser.data, ident)
 
-    async def episodes(self, session: str, page: int = 1) -> dict:
+    async def episodes(self, session: str, page: int = 1, full: bool = False) -> dict:
         ident = _slug(session)
         if not ident:
             raise AnimeError("That anime link is not valid.")
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
         if self.bridge:
-            data = await self._bridge_json("/episodes", {"session": ident, "page": page})
-            return self._page(self._episode_rows(data), page)
+            params = {"session": ident, "page": page}
+            if full:
+                params["all"] = True
+            data = await self._bridge_json("/episodes", params)
+            rows = self._episode_rows(data)
+            if full:
+                return {"episodes": rows, "page": 1, "last_page": 1}
+            last = data.get("last_page") if isinstance(data, dict) else None
+            if isinstance(last, int) and last >= 1:   # the bridge already paginated with its own page size
+                return {"episodes": rows, "page": page, "last_page": last}
+            return self._page(rows, page)
         parser = _Episodes()
         parser.feed(await self._html(f"/series/{ident}/"))
-        return self._page(self._episode_rows(parser.rows), page)
+        rows = self._episode_rows(parser.rows)
+        if full:
+            return {"episodes": sorted(rows, key=lambda r: r["number"]), "page": 1, "last_page": 1}
+        return self._page(rows, page)
 
     async def episode_list(self, session: str) -> list[dict]:
         """Every episode of a title, oldest first (the page-by-page view is for the panel; Eden wants the latest)."""
@@ -496,7 +535,8 @@ class AnimeLibrary:
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
         if self.bridge:
-            rows = self._episode_rows(await self._bridge_json("/episodes", {"session": ident, "page": 1}))
+            rows = self._episode_rows(await self._bridge_json(
+                "/episodes", {"session": ident, "page": 1, "all": True}))
         else:
             parser = _Episodes()
             parser.feed(await self._html(f"/series/{ident}/"))
@@ -533,13 +573,23 @@ class AnimeLibrary:
         return await self._fetch_image(url, MAX_IMAGE_BYTES)
 
     async def _fetch_image(self, url: str, limit: int) -> tuple[bytes, str]:
-        try:
-            target = self.bridge + "/image" if self.bridge else url
-            params = {"u": url} if self.bridge else None
-            r = await self.http.get(target, params=params)
-        except (httpx.HTTPError, EgressBlocked):
-            log.warning("anime image request failed")
-            raise AnimeError("KickAssAnime could not be reached.") from None
+        for attempt in range(2):
+            try:
+                target = self.bridge + "/image" if self.bridge else url
+                params = {"u": url} if self.bridge else None
+                r = await self.http.get(target, params=params)
+            except (httpx.HTTPError, EgressBlocked):
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                log.warning("anime image request failed")
+                raise AnimeError("KickAssAnime could not be reached.") from None
+            if r.status_code == 200:
+                break
+            if r.status_code in RETRY_STATUS and attempt == 0:
+                await asyncio.sleep(RETRY_DELAY)
+                continue
+            raise AnimeError("That picture is no longer available.")
         if r.status_code != 200:
             raise AnimeError("That picture is no longer available.")
         ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()

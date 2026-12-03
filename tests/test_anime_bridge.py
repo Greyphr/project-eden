@@ -391,3 +391,36 @@ def test_legacy_kaa_sessions_are_refused_instead_of_using_the_old_player(bridge)
         bridge.asyncio.run(bridge.sources("abc12345", "one-piece-episode-9-english-subbed"))
     assert exc.value.status_code == 410
     assert "outdated" in exc.value.detail
+
+
+def test_kaa_episodes_follow_the_listed_locale_so_donghua_loads(bridge, monkeypatch):
+    async def fake_kaa(path, params=None, payload=None):
+        if path == "/api/show/douluo-dalu":
+            return {"title_en": "Douluo Dalu", "locales": ["zh-CN"]}
+        assert path == "/api/show/douluo-dalu/episodes"
+        assert params["lang"] == "zh-CN"
+        return {"result": [{"episode_number": 1, "slug": "first", "title": "First"}],
+                "pages": [{"number": 1}]}
+
+    monkeypatch.setattr(bridge, "fetch_kaa_json", fake_kaa)
+    data = bridge.asyncio.run(bridge.episodes("kaa-douluo-dalu"))
+    assert [(episode["number"], episode["session"]) for episode in data["episodes"]] == [
+        (1, "kaa-douluo-dalu-ep-1-first")]
+
+
+def test_kaa_long_series_combines_every_page_when_all_is_requested(bridge, monkeypatch):
+    pages = {1: [1, 2], 2: [3, 4], 3: [5, 5]}
+
+    async def fake_kaa(path, params=None, payload=None):
+        if path == "/api/show/one-piece":
+            return {"title_en": "One Piece", "locales": ["ja-JP"]}
+        assert path == "/api/show/one-piece/episodes"
+        return {"result": [{"episode_number": number, "slug": f"ep-{number}", "title": ""}
+                           for number in pages[params["page"]]],
+                "pages": [{"number": 1}, {"number": 2}, {"number": 3}]}
+
+    monkeypatch.setattr(bridge, "fetch_kaa_json", fake_kaa)
+    data = bridge.asyncio.run(bridge.episodes("kaa-one-piece", full=True))
+    assert [episode["number"] for episode in data["episodes"]] == [1, 2, 3, 4, 5]
+    assert data["last_page"] == 1
+

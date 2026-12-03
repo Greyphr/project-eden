@@ -178,12 +178,17 @@ class PolicyGateway:
     def _secrets(self) -> tuple[str, ...]:
         return secret_values(self.s.settings)
 
-    def _fail(self, actor: str, spec: ToolSpec, e: Exception, message: str) -> ToolResult:
+    def _fail(self, actor: str, spec: ToolSpec, e: Exception, message: str,
+              level: int = logging.ERROR) -> ToolResult:
         error_type = type(e).__name__
         error_msg = scrub(str(e), *self._secrets())[:200]
-        # A raw traceback could repeat a secret from the exception text, so log the scrubbed summary only.
-        log.exception("Tool %s failed (%s): %s", spec.name, error_type, error_msg, exc_info=False,
-                      extra={"where": where(e)})
+        if level >= logging.ERROR:
+            # A raw traceback could repeat a secret from the exception text, so log the scrubbed summary only.
+            log.exception("Tool %s failed (%s): %s", spec.name, error_type, error_msg, exc_info=False,
+                          extra={"where": where(e)})
+        else:
+            log.log(level, "Tool %s failed (%s): %s", spec.name, error_type, error_msg,
+                    extra={"where": where(e)})
         self.s.audit.append(actor, "tool.error", {"tool": spec.name, "error": error_type,
                                                   "error_type": error_type, "error_msg": error_msg})
         return ToolResult("error", message=message)
@@ -195,7 +200,7 @@ class PolicyGateway:
         try:
             data = await asyncio.wait_for(spec.handler(ctx, args), timeout=spec.timeout_s)
         except ToolError as e:
-            return self._fail(actor, spec, e, str(e))
+            return self._fail(actor, spec, e, str(e), level=logging.INFO)
         except PermissionError as e:
             return self._fail(actor, spec, e, str(e))
         except (httpx.TimeoutException, asyncio.TimeoutError) as e:

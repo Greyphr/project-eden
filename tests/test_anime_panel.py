@@ -337,12 +337,13 @@ def test_anime_page_loads_on_demand_and_is_hidden_when_turned_off():
     assert "stopPlayback" not in switch and "stopWake" not in switch
 
 
-def test_csp_allows_youtube_and_local_media_only():
+def test_csp_allows_youtube_spotify_and_local_media():
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
     assert "frame-src https://www.youtube-nocookie.com;" in caddy
-    assert "media-src 'self' blob:; worker-src 'self' blob:;" in caddy
-    assert "img-src 'self' data:;" in caddy
-    assert "script-src 'self';" in caddy and "connect-src 'self'" in caddy
+    assert "media-src 'self' blob: https://*.scdn.co https://*.spotifycdn.com; worker-src 'self' blob:;" in caddy
+    assert "img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com;" in caddy
+    assert "script-src 'self' https://sdk.scdn.co;" in caddy and "connect-src 'self'" in caddy
+    assert "https://api.spotify.com https://*.spotify.com" in caddy       # the Web Playback SDK's API and audio
 
 
 THUMB_HTML = SEARCH_HTML.replace("uploads/a.jpg", "uploads/2024/05/a-247x350.jpg")

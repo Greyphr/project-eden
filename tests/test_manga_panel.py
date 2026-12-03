@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from eden.api import create_app
 from eden.config import MANGA_HOSTS, MANGA_IMAGE_HOSTS
-from eden.manga import MangaLibrary, _ChapterList, _chapter_time
+from eden.manga import MangaLibrary, _ChapterList, _chapter_time, _image_proxy
 from eden.mgeko_account import _history_rows
 
 from .conftest import PASS, FakeProvider
@@ -240,8 +240,12 @@ class WatchState:
             return httpx.Response(200, text=LOGIN_PAGE)
         if path.endswith("/all-chapters/"):
             return httpx.Response(200, text=self.chapter_page())
+        if path in ("/api/v1/addbookmark/", "/api/v1/bookmarkremovel/"):
+            if "sessionid=abc123" in req.headers.get("cookie", ""):
+                return httpx.Response(200, json={"action": "success"})
+            return httpx.Response(200, json={"login": False})
         if path.startswith("/manga/") and path.endswith("/"):
-            return httpx.Response(200, text="<html><body></body></html>")
+            return httpx.Response(200, text='<html><body><script>var manga_id = 42;</script></body></html>')
         return httpx.Response(503, text="upstream secret-token")
 
 
@@ -291,6 +295,12 @@ RECENT_PAGE = '''<ul>
 <h5 class="chapter-title">Chapter 1-eng-li</h5>
 <div class="novel-stats"><span>Added 2 hours</span></div></a></li>
 </ul>'''
+
+
+def test_root_relative_cover_is_resolved_against_the_catalogue():
+    proxied = _image_proxy("/media/manga_covers/LylMGR-m.jpg")
+    assert proxied and proxied.startswith("/api/manga/image?u=")
+    assert parse_qs(urlparse(proxied).query)["u"][0] == "https://www.mgeko.cc/media/manga_covers/LylMGR-m.jpg"
 
 
 def test_recent_catalogue_prefers_the_row_with_chapter_and_time():
@@ -409,6 +419,36 @@ def test_sign_in_syncs_mgeko_reading_history(watch_panel):
     assert imported.json()["history"] == 2
 
 
+def test_bookmark_edits_are_pushed_to_mgeko_when_signed_in(watch_panel):
+    c, state = watch_panel()
+    c.post("/api/manga/account/login", json={"username": "ada", "password": "secret"}, headers=c.csrf)
+    added = c.post("/api/manga/bookmark", json={"slug": "lord", "title": "Lord"}, headers=c.csrf)
+    assert added.status_code == 200 and added.json()["synced"] is True
+    assert any(r.url.path == "/api/v1/addbookmark/" for r in state.requests)
+    gone = c.post("/api/manga/bookmark", json={"slug": "lord", "remove": True}, headers=c.csrf)
+    assert gone.json()["synced"] is True
+    assert any(r.url.path == "/api/v1/bookmarkremovel/" for r in state.requests)
+
+
+def test_two_way_sync_pulls_mgeko_bookmarks_and_pushes_local_ones(watch_panel):
+    c, state = watch_panel()
+    c.post("/api/manga/account/login", json={"username": "ada", "password": "secret"}, headers=c.csrf)
+    c.post("/api/manga/bookmark", json={"slug": "solo", "title": "Solo"}, headers=c.csrf)
+    out = c.post("/api/manga/sync", headers=c.csrf)
+    assert out.status_code == 200, out.text
+    body = out.json()
+    assert {a["slug"] for a in body["added"]} == {"demon-lord-city", "secret-player"}
+    assert [p["slug"] for p in body["pushed"]] == ["solo"]
+    slugs = {r["slug"] for r in c.get("/api/manga/bookmarks").json()["bookmarks"]}
+    assert slugs == {"demon-lord-city", "secret-player", "solo"}
+
+
+def test_sync_requires_a_signed_in_mgeko_account(watch_panel):
+    c, state = watch_panel()
+    assert c.post("/api/manga/sync", headers=c.csrf).status_code == 400
+    assert not state.requests
+
+
 def test_guests_cannot_touch_bookmarks_or_the_mgeko_account(watch_panel):
     c, state = watch_panel(name="gue")
     assert c.get("/api/manga/bookmarks").status_code == 403
@@ -419,4 +459,6 @@ def test_guests_cannot_touch_bookmarks_or_the_mgeko_account(watch_panel):
     assert c.post("/api/manga/account/login",
                   json={"username": "ada", "password": "secret"}, headers=c.csrf).status_code == 403
     assert c.post("/api/manga/import", headers=c.csrf).status_code == 403
+    assert c.post("/api/manga/sync", headers=c.csrf).status_code == 403
+    assert c.post("/api/manga/recommend", json={"refresh": False}, headers=c.csrf).status_code == 403
     assert not state.requests

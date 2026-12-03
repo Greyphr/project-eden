@@ -32,6 +32,8 @@ if urlparse(KAA_BASE).hostname not in KAA_HOSTS:
     KAA_BASE = "https://kaa.lt"
 KAA_ORIGIN = "https://krussdomi.com"
 KAA_PREFIX = "kaa-"
+KAA_AUDIO_LANGS = ("ja-JP", "en-US", "zh-CN", "zh-TW")
+KAA_EPISODE_PAGE_CAP = 80
 ANIWATCH_BASE = "https://aniwatchtv.ws"
 ANIWATCH_PREFIX = "aw-"
 ZOKO_HOST = "zokoanime.video"
@@ -46,7 +48,13 @@ MEGA_CDN = re.compile(r"/anime/[a-f0-9]{32}/[a-f0-9]{32}/"
                       r"(?:[A-Za-z0-9._-]{1,160}|(?:subtitles|preview)/[A-Za-z0-9._-]{1,160})\Z")
 MEGA_SOURCE_KEY = b"i?LMTAx0Q6,:}50U"
 MEGA_SOURCE_IV = b"W0;27ToaUpl_P%'c"
-IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co"} | KAA_HOSTS)
+IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co", "s4.anilist.co"} | KAA_HOSTS)
+KAA_MIRRORS = [KAA_BASE] + [f"https://{host}" for host in sorted(KAA_HOSTS) if f"https://{host}" != KAA_BASE]
+ANILIST_URL = "https://graphql.anilist.co"
+ANILIST_QUERY = ("query ($search: String) { Media(search: $search, type: ANIME) { "
+                 "bannerImage description(asHtml: false) title { english romaji } synonyms "
+                 "coverImage { extraLarge large } } }")
+ANILIST_CACHE = {}
 PLAYER_RULES = {
     MEGA_HOST: re.compile(r"/stream/s-\d+/[A-Za-z0-9_-]{1,80}/(?:sub|dub)\Z"),
     "www.blogger.com": re.compile(r"/video\.g\Z"),
@@ -173,29 +181,34 @@ async def fetch_html(path, params=None):
 
 async def fetch_aniwatch(path, params=None):
     last = 502
-    try:
-        async with client(ANIWATCH_BASE) as c:
-            r = await c.get(ANIWATCH_BASE + path, params=params,
-                            headers={"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"})
-        if r.status_code == 200:
-            return r
-        last = r.status_code
-    except Exception:
-        pass
-    if AsyncSession is not None:
+    for attempt in range(2):
         try:
-            kwargs = {"impersonate": "chrome", "timeout": 20,
-                      "headers": {"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"}}
-            if PROXY:
-                kwargs["proxies"] = {"http": PROXY, "https": PROXY}
-            async with AsyncSession(**kwargs) as session:
-                r2 = await session.get(ANIWATCH_BASE + path, params=params)
-            if r2.status_code == 200:
-                return r2
-            last = r2.status_code
+            async with client(ANIWATCH_BASE) as c:
+                r = await c.get(ANIWATCH_BASE + path, params=params,
+                                headers={"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"})
+            if r.status_code == 200:
+                return r
+            last = r.status_code
         except Exception:
             pass
-    raise HTTPException(502, f"upstream {last}")
+        if AsyncSession is not None:
+            try:
+                kwargs = {"impersonate": "chrome", "timeout": 20,
+                          "headers": {"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"}}
+                if PROXY:
+                    kwargs["proxies"] = {"http": PROXY, "https": PROXY}
+                async with AsyncSession(**kwargs) as session:
+                    r2 = await session.get(ANIWATCH_BASE + path, params=params)
+                if r2.status_code == 200:
+                    return r2
+                last = r2.status_code
+            except Exception:
+                pass
+        if last < 500 and last != 429:
+            break
+        if attempt == 0:
+            await asyncio.sleep(0.4)   # Cloudflare 522/524s are often brief
+    raise HTTPException(502, "the anime source is temporarily unavailable" if last >= 500 else f"upstream {last}")
 
 
 async def fetch_aniwatch_html(path, params=None):
@@ -215,23 +228,86 @@ async def fetch_aniwatch_json(path, params=None):
 
 async def fetch_kaa_json(path, params=None, payload=None):
     last = 502
-    try:
-        async with client(KAA_BASE) as c:
-            headers = {"User-Agent": UA, "Accept": "application/json", "Referer": KAA_BASE + "/"}
-            if payload is None:
-                r = await c.get(KAA_BASE + path, params=params, headers=headers)
-            else:
-                r = await c.post(KAA_BASE + path, params=params, json=payload, headers=headers)
-        if r.status_code == 200:
+    for attempt in range(2):
+        for base in KAA_MIRRORS:
             try:
-                return r.json()
-            except ValueError:
+                async with client(base) as c:
+                    headers = {"User-Agent": UA, "Accept": "application/json", "Referer": base + "/"}
+                    if payload is None:
+                        r = await c.get(base + path, params=params, headers=headers)
+                    else:
+                        r = await c.post(base + path, params=params, json=payload, headers=headers)
+                if r.status_code == 200:
+                    try:
+                        return r.json()
+                    except ValueError:
+                        last = 502
+                else:
+                    last = r.status_code
+            except Exception:
                 last = 502
-        else:
-            last = r.status_code
-    except Exception:
-        pass
+            if last in (403, 404, 429):
+                break
+        if last in (403, 404, 429) or attempt:
+            break
+        await asyncio.sleep(0.4)
+    if last >= 500:
+        raise HTTPException(502, "the anime source is temporarily unavailable")
     raise HTTPException(502, f"upstream {last}")
+
+
+async def anilist_art(name):
+    query = clean(name, 200)
+    if not query:
+        return None
+    if query in ANILIST_CACHE:
+        return ANILIST_CACHE[query]
+    data = None
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=True,
+                                     headers={"User-Agent": UA, "Accept": "application/json"}) as c:
+            r = await c.post(ANILIST_URL, json={"query": ANILIST_QUERY, "variables": {"search": query}})
+        if r.status_code == 200:
+            data = (r.json().get("data") or {}).get("Media") or {}
+    except Exception:
+        data = None
+    out = None
+    if isinstance(data, dict):
+        cover = data.get("coverImage") or {}
+        titles = []
+        for value in ((data.get("title") or {}).get("english"), (data.get("title") or {}).get("romaji"),
+                      *((data.get("synonyms") or [])[:5])):
+            value = clean(value, 200)
+            if value and value not in titles:
+                titles.append(value)
+        out = {"banner": image_url(data.get("bannerImage")),
+               "cover": image_url(cover.get("extraLarge")) or image_url(cover.get("large")),
+               "titles": titles,
+               "description": clean(re.sub(r"<[^>]+>", " ", data.get("description") or ""), 1200)}
+    if len(ANILIST_CACHE) < 400:
+        ANILIST_CACHE[query] = out
+    return out
+
+
+async def enrich_details(data):
+    if not isinstance(data, dict):
+        return data
+    art = await anilist_art(data.get("title"))
+    if not art:
+        return data
+    cover = art.get("cover")
+    if cover:
+        data["poster"] = cover
+    if art.get("banner"):
+        data["banner"] = art["banner"]
+    elif cover:
+        data["banner"] = cover   # a portrait cover is not a wide banner; keep the panel's backdrop path
+    elif not data.get("banner"):
+        data["banner"] = data.get("poster")
+    if art.get("description") and not data.get("synopsis"):
+        data["synopsis"] = art["description"]
+    return data
+
 
 
 async def fetch_image(url):
@@ -374,9 +450,13 @@ def parse_kaa_cards(payload):
         if not name:
             continue
         year = row.get("year")
-        out.append({"id": None, "session": session, "title": name,
-                    "year": year if isinstance(year, int) and 1900 <= year <= 2100 else None,
-                    "type": kaa_type(row.get("type")), "poster": kaa_poster(row.get("poster"))})
+        card = {"id": None, "session": session, "title": name,
+                "year": year if isinstance(year, int) and 1900 <= year <= 2100 else None,
+                "type": kaa_type(row.get("type")), "poster": kaa_poster(row.get("poster"))}
+        episode = clean(row.get("episode_string") or row.get("episode_number"), 12)
+        if episode:
+            card["episode"] = episode
+        out.append(card)
     return out
 
 
@@ -423,6 +503,98 @@ def kaa_last_page(payload):
         return 1
     numbers = [page.get("number") for page in pages if isinstance(page, dict) and isinstance(page.get("number"), int)]
     return max(1, max(numbers)) if numbers else 1
+
+
+async def kaa_languages(show):
+    languages = []
+    try:
+        details = await fetch_kaa_json(f"/api/show/{show}")
+    except HTTPException:
+        details = {}
+    for language in details.get("locales") or []:
+        if isinstance(language, str) and language not in languages:
+            languages.append(language)
+    for language in KAA_AUDIO_LANGS:
+        if language not in languages:
+            languages.append(language)
+    return languages
+
+
+async def kaa_episode_page(show, page, languages=None):
+    """One page of a KAA show's episodes, trying every audio language it lists."""
+    for language in (languages or await kaa_languages(show)):
+        try:
+            payload = await fetch_kaa_json(f"/api/show/{show}/episodes", {"page": page, "lang": language})
+        except HTTPException:
+            continue
+        rows = parse_kaa_episodes(payload, show)
+        if rows:
+            return payload, rows
+    return {}, []
+
+
+async def kaa_all_episodes(show):
+    languages = await kaa_languages(show)
+    payload, rows = await kaa_episode_page(show, 1, languages)
+    if not rows:
+        return []
+    last = min(kaa_last_page(payload), KAA_EPISODE_PAGE_CAP)
+    if last > 1:
+        semaphore = asyncio.Semaphore(4)   # keep KAA happy instead of firing every page at once
+
+        async def fetch_page(page):
+            async with semaphore:
+                return await kaa_episode_page(show, page, languages)
+
+        chunks = await asyncio.gather(*(fetch_page(page) for page in range(2, last + 1)),
+                                      return_exceptions=True)
+        for chunk in chunks:
+            if isinstance(chunk, tuple):
+                rows.extend(chunk[1])
+    seen = set()
+    unique = []
+    for row in rows:
+        if row["session"] in seen:
+            continue
+        seen.add(row["session"])
+        unique.append(row)
+    return sorted(unique, key=lambda row: row["number"])
+
+
+async def kaa_aniwatch_episodes(show):
+    """Fallback for KAA titles that have no playable episodes: borrow AniWatch's list for the same title."""
+    try:
+        details = parse_kaa_details(await fetch_kaa_json(f"/api/show/{show}"), KAA_PREFIX + show)
+    except HTTPException:
+        return []
+    name = details.get("title")
+    if not name:
+        return []
+    art = await anilist_art(name)
+    candidates = []
+    for value in [name] + ((art or {}).get("titles") or []):
+        for query in title_queries(value):
+            if query not in candidates:
+                candidates.append(query)
+    for query in candidates[:6]:
+        try:
+            cards = parse_aniwatch_cards(await fetch_aniwatch_html("/browse", {"keyword": query, "page": 1}))
+        except HTTPException:
+            continue
+        card = match_kaa_card(cards, query) or match_kaa_card(cards, name)
+        found = aw_anime(card.get("session")) if card else None
+        if not found:
+            continue
+        anime_id, _ = found
+        try:
+            listing = await fetch_aniwatch_json(f"/api/theme/episode/list/{anime_id}")
+        except HTTPException:
+            continue
+        rows = parse_aniwatch_episodes(listing, details.get("poster"))
+        if rows:
+            return rows
+    return []
+
 
 
 def kaa_player_url(value):
@@ -1161,42 +1333,48 @@ async def details(session: str):
     found = aw_anime(session)
     if found:
         anime_id, slug = found
-        return parse_aniwatch_details(await fetch_aniwatch_html(f"/{slug}"), session)
+        return await enrich_details(parse_aniwatch_details(await fetch_aniwatch_html(f"/{slug}"), session))
     show = kaa_anime(session)
     if show:
-        return parse_kaa_details(await fetch_kaa_json(f"/api/show/{show}"), session)
+        return await enrich_details(parse_kaa_details(await fetch_kaa_json(f"/api/show/{show}"), session))
     ident = slug_from(session)
     if not ident:
         raise HTTPException(400, "invalid anime")
-    return parse_details(await fetch_html(f"/series/{ident}/"))
+    return await enrich_details(parse_details(await fetch_html(f"/series/{ident}/")))
 
 
 @app.get("/episodes")
-async def episodes(session: str, page: int = Query(1, ge=1, le=10)):
+async def episodes(session: str, page: int = Query(1, ge=1, le=100), full: bool = Query(False, alias="all")):
     found = aw_anime(session)
     if found:
         anime_id, slug = found
         data = parse_aniwatch_details(await fetch_aniwatch_html(f"/{slug}"), session)
         payload = await fetch_aniwatch_json(f"/api/theme/episode/list/{anime_id}")
         rows = parse_aniwatch_episodes(payload, data.get("poster"))
-        pages = max(1, min(10, math.ceil(len(rows) / EPISODES_PER_PAGE)))
+        if full:
+            return {"episodes": rows, "page": 1, "last_page": 1}
+        pages = max(1, math.ceil(len(rows) / EPISODES_PER_PAGE))
         start = (page - 1) * EPISODES_PER_PAGE
         return {"episodes": rows[start:start + EPISODES_PER_PAGE], "page": page, "last_page": pages}
     show = kaa_anime(session)
     if show:
-        payload = {}
-        rows = []
-        for language in ("ja-JP", "en-US"):
-            payload = await fetch_kaa_json(f"/api/show/{show}/episodes", {"ep": page, "lang": language})
-            rows = parse_kaa_episodes(payload, show)
-            if rows:
-                break
+        if full:
+            rows = await kaa_all_episodes(show) or await kaa_aniwatch_episodes(show)
+            return {"episodes": rows, "page": 1, "last_page": 1}
+        payload, rows = await kaa_episode_page(show, page)
+        if not rows:
+            rows = await kaa_aniwatch_episodes(show)
+            pages = max(1, math.ceil(len(rows) / EPISODES_PER_PAGE))
+            start = (page - 1) * EPISODES_PER_PAGE
+            return {"episodes": rows[start:start + EPISODES_PER_PAGE], "page": page, "last_page": pages}
         return {"episodes": rows, "page": page, "last_page": kaa_last_page(payload)}
     ident = slug_from(session)
     if not ident:
         raise HTTPException(400, "invalid anime")
     rows = parse_episodes(await fetch_html(f"/series/{ident}/"))
-    pages = max(1, min(10, math.ceil(len(rows) / EPISODES_PER_PAGE)))
+    if full:
+        return {"episodes": rows, "page": 1, "last_page": 1}
+    pages = max(1, math.ceil(len(rows) / EPISODES_PER_PAGE))
     start = (page - 1) * EPISODES_PER_PAGE
     return {"episodes": rows[start:start + EPISODES_PER_PAGE], "page": page, "last_page": pages}
 
@@ -1225,7 +1403,17 @@ async def sources(anime_session: str, episode_session: str):
     show = kaa_anime(anime_session)
     if show:
         episode = kaa_episode(episode_session)
-        if not episode or episode[0] != show:
+        if not episode:
+            episode_id = aw_episode(episode_session)   # a KAA title borrowing its AniWatch episode list
+            if episode_id:
+                zoko = await aniwatch_zoko_source(episode_id)
+                if zoko:
+                    return [zoko]
+                mega = await aniwatch_mega_source(episode_id)
+                if mega:
+                    return [mega]
+            raise HTTPException(400, "invalid episode")
+        if episode[0] != show:
             raise HTTPException(400, "invalid episode")
         _, number, slug = episode
         payload = await fetch_kaa_json(f"/api/show/{show}/episode/ep-{number}-{slug}")

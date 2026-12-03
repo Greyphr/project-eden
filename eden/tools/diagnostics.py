@@ -23,6 +23,13 @@ async def read_system_logs(ctx: ToolContext, args: LogArgs) -> dict:
     since = time.time() - args.hours * 3600
     found = [(e["ts"], {"source": e["source"], "level": e["level"], "message": e["message"],
                         "location": e["location"]}) for e in s.errors.recent(since, args.limit)]
+    # The in-memory ring has debug/info lines too, so Eden can read ordinary activity as well as failures.
+    logs = getattr(s, "logs", None)
+    if logs is not None:
+        for e in logs.recent(min_level="INFO", limit=args.limit):
+            if e["ts"] >= since and e["level"] in {"DEBUG", "INFO"}:
+                found.append((e["ts"], {"source": e["source"], "level": e["level"], "message": e["message"],
+                                        "location": e["location"]}))
     with s.db.connect() as c:
         # This person's own voice problems. Transcripts are never selected.
         voice = c.execute(
@@ -49,7 +56,7 @@ async def read_system_logs(ctx: ToolContext, args: LogArgs) -> dict:
 
 def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec(
-        "read_system_logs", "Read Eden's recent error log: failed tools, voice session errors and service failures. "
-        "Use it when the owner asks what went wrong or why something failed.", LogArgs, Risk.LOW,
-        frozenset({"owner"}), read_system_logs, rate_limit_per_min=10, returns_untrusted=True,
-        enabled=lambda services: services.errors is not None))
+        "read_system_logs", "Read Eden's recent internal logs: ordinary activity, failed tools, voice session "
+        "errors and service failures. Use it when the owner asks what went wrong or what Eden has been doing.",
+        LogArgs, Risk.LOW, frozenset({"owner"}), read_system_logs, rate_limit_per_min=10, returns_untrusted=True,
+        enabled=lambda services: services.errors is not None or getattr(services, "logs", None) is not None))

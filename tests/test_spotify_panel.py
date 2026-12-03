@@ -2,6 +2,7 @@
 import dataclasses
 import itertools
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ ORIGIN = "http://127.0.0.1:8080"
 HASH = "ab67616d0000b273" + "0123456789abcdef0123456789abcdef"[:24]   # 16 + 24 = 40 hex chars
 MOSAIC = ("ab67616d00001e02" + "0" * 24) * 4   # Spotify mosaics concatenate 40-hex cover ids
 URI = "spotify:track:" + "A" * 22
+ALBUM = "spotify:album:" + "M" * 22
 PID = "P" * 22
 
 
@@ -31,8 +33,13 @@ class FakeSpotify:
         self.log, self.idle, self.art_type = [], idle, art_type
 
     def __call__(self, req: httpx.Request):
-        body = json.loads(req.content) if req.content else None
+        try:
+            body = json.loads(req.content) if req.content else None
+        except ValueError:
+            body = req.content.decode("utf-8", "replace")
         self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), body))
+        if req.url.host == "accounts.spotify.com" and req.url.path == "/api/token":
+            return httpx.Response(200, json={"access_token": "A", "refresh_token": "R", "expires_in": 3600, "scope": music.SCOPES})
         if req.url.host in {"i.scdn.co", "mosaic.scdn.co"}:
             return httpx.Response(200, content=b"\xff\xd8jpeg", headers={"content-type": self.art_type})
         if req.url.path == "/v1/me/player" and req.method == "GET":
@@ -67,19 +74,47 @@ class FakeSpotify:
             return httpx.Response(200, json={"items": [spotify_track(), {"name": "No uri"}]})
         if req.url.path == "/v1/search":
             return httpx.Response(200, json={"tracks": {"items": [spotify_track(), {"name": "No uri"}]}})
+        if req.url.path.startswith("/v1/tracks/"):
+            return httpx.Response(200, json={"name": "Essence", "uri": URI,
+                                             "album": {"name": "Made in Lagos", "uri": ALBUM}})
         return httpx.Response(204)
 
     def calls(self, method, path):
         return [e for e in self.log if e[0] == method and e[2] == path]
 
 
+class RefusingSpotify(FakeSpotify):
+    def __init__(self, body, seek_status=204):
+        super().__init__()
+        self.body, self.seek_status = body, seek_status
+
+    def __call__(self, req: httpx.Request):
+        if req.url.path == "/v1/me/player/previous":
+            self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), None))
+            return httpx.Response(403, json=self.body)
+        if req.url.path == "/v1/me/player/seek":
+            self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), None))
+            return httpx.Response(self.seek_status)
+        return super().__call__(req)
+
+
+class NoAlbumSpotify(FakeSpotify):
+    """A track lookup that fails: a single song must still play as a one-track context."""
+
+    def __call__(self, req: httpx.Request):
+        if req.url.path.startswith("/v1/tracks/"):
+            return httpx.Response(404, json={"error": {"status": 404}})
+        return super().__call__(req)
+
+
 @pytest.fixture
 def panel(settings, tmp_path):
     counter = itertools.count()
 
-    def make(fake=None, connect=True):
+    def make(fake=None, connect=True, client_id=""):
         fake = fake or FakeSpotify()
-        own = dataclasses.replace(settings, data_dir=tmp_path / f"app{next(counter)}")   # each app gets its own database
+        own = dataclasses.replace(settings, data_dir=tmp_path / f"app{next(counter)}",
+                                  spotify_client_id=client_id or settings.spotify_client_id)   # each app gets its own database
         app = create_app(own, providers=[FakeProvider("gemini", [])], transport=httpx.MockTransport(fake))
         s = app.state.services
         ada = s.users.create_user("ada", "Ada", "owner", PASS)
@@ -94,6 +129,21 @@ def login(client, name="ada"):
     r = client.post("/api/login", json={"name": name, "passphrase": PASS})
     assert r.status_code == 200
     return {"x-csrf-token": r.json()["csrf"]}
+
+
+def test_login_returns_to_the_origin_the_panel_was_opened_at(panel):
+    c, _, _ = panel(connect=False, client_id="cid")
+    h = login(c)
+    r = c.post("/api/spotify/login", headers={**h, "origin": ORIGIN})
+    assert r.status_code == 200
+    query = parse_qs(urlsplit(r.json()["url"]).query)
+    assert query["redirect_uri"] == [ORIGIN + "/api/spotify/callback"]
+    assert "tail" not in r.json()["url"]
+
+    state = query["state"][0]
+    cb = c.get("/api/spotify/callback", params={"code": "thecode", "state": state}, follow_redirects=False)
+    assert cb.status_code == 303 and cb.headers["location"] == ORIGIN + "/?spotify=connected"
+    assert c.get("/api/me").json()["spotify"]["connected"] is True
 
 
 def test_player_shows_the_song_with_art_as_an_id_never_a_url(panel):
@@ -144,6 +194,30 @@ def test_controls_go_through_the_gateway_and_reach_spotify(panel, action, method
     assert any(e["action"].startswith("tool.") for e in s.audit.tail(20))   # the gateway audited it
 
 
+def test_previous_restriction_restarts_the_current_track(panel):
+    fake = RefusingSpotify({"error": {"status": 403, "message": "Player command failed: Restriction violated",
+                                      "reason": "UNKNOWN"}})
+    c, _, _ = panel(fake); h = login(c)
+    assert c.post("/api/spotify/control", json={"action": "previous"}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/seek")[0][3] == {"position_ms": "0"}
+
+
+def test_previous_restriction_that_cannot_seek_does_not_claim_premium(panel):
+    fake = RefusingSpotify({"error": {"status": 403, "message": "Player command failed: Restriction violated",
+                                      "reason": "UNKNOWN"}}, seek_status=403)
+    c, _, _ = panel(fake); h = login(c)
+    d = c.post("/api/spotify/control", json={"action": "previous"}, headers=h).json()
+    assert "Spotify will not do that right now" in d["error"]
+    assert "Premium" not in d["error"]
+
+
+def test_previous_reports_premium_only_when_spotify_says_so(panel):
+    fake = RefusingSpotify({"error": {"status": 403, "message": "Player command failed: Premium required"}})
+    c, _, _ = panel(fake); h = login(c)
+    d = c.post("/api/spotify/control", json={"action": "previous"}, headers=h).json()
+    assert "Premium" in d["error"]
+
+
 def test_volume_needs_a_percent_in_range(panel):
     c, _, fake = panel(); h = login(c)
     assert c.post("/api/spotify/control", json={"action": "volume"}, headers=h).status_code == 422
@@ -157,10 +231,16 @@ def test_play_and_queue_an_exact_song_only_accept_a_real_track_uri(panel):
     for bad in ("spotify:album:" + "A" * 22, "spotify:track:short", "https://evil.example", URI + "x"):
         assert c.post("/api/spotify/play", json={"uri": bad}, headers=h).status_code == 422
     assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).json() == {"ok": True}
-    assert fake.calls("PUT", "/v1/me/player/play")[0][4] == {"uris": [URI]}
+    assert fake.calls("PUT", "/v1/me/player/play")[0][4] == {"context_uri": ALBUM, "offset": {"uri": URI}}
     assert c.post("/api/spotify/play", json={"uri": URI, "queue": True}, headers=h).json() == {"ok": True}
     assert fake.calls("POST", "/v1/me/player/queue")[0][3] == {"uri": URI}
     assert {"spotify.played", "spotify.queued"} <= {e["action"] for e in s.audit.tail(20)}
+
+
+def test_a_single_song_falls_back_to_a_one_track_context_when_its_album_is_unknown(panel):
+    c, _, fake = panel(NoAlbumSpotify()); h = login(c)
+    assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/play")[0][4] == {"uris": [URI]}
 
 
 def test_seek_is_bounded(panel):
@@ -277,3 +357,31 @@ def test_shape_playlist_cleans_names_and_rejects_non_playlist_uris():
     assert "\x00" not in p["name"] and len(p["name"]) <= 80 and p["tracks"] is None and p["id"] is None
     assert music.shape_playlist({"id": PID, "name": "Gym", "uri": "spotify:playlist:" + PID})["id"] == PID
     assert music.shape_playlist({"id": "bad id", "name": "Gym", "uri": "spotify:playlist:" + PID})["id"] is None
+
+
+def test_the_panel_gets_a_token_for_its_web_playback_sdk(panel):
+    c, _, _ = panel(); h = login(c)
+    assert c.get("/api/spotify/sdk-token", headers=h).json() == {"access_token": "A"}
+
+
+def test_sdk_token_asks_for_reconnect_when_streaming_permission_is_missing(panel):
+    c, s, _ = panel(); h = login(c)
+    uid = c.get("/api/me").json()["user"]["id"]
+    s.spotify._store(uid, {"access_token": "A", "refresh_token": "R", "expires_in": 3600,
+                           "scope": "user-read-playback-state"}, None)
+    r = c.get("/api/spotify/sdk-token", headers=h)
+    assert r.status_code == 409 and "Reconnect" in r.json()["detail"]
+
+
+def test_the_panel_registers_its_device_and_play_targets_it(panel):
+    c, _, fake = panel(); h = login(c)
+    assert c.post("/api/spotify/device", json={"device_id": "PANEL1"}, headers=h).json() == {"ok": True}
+    assert c.post("/api/spotify/play", json={"uri": URI}, headers=h).json() == {"ok": True}
+    assert fake.calls("PUT", "/v1/me/player/play")[0][3]["device_id"] == "PANEL1"
+
+
+def test_a_device_id_must_look_like_an_sdk_id(panel):
+    c, _, _ = panel(); h = login(c)
+    for bad in ("short!", "a" * 65, "with space"):
+        assert c.post("/api/spotify/device", json={"device_id": bad}, headers=h).status_code == 422, bad
+    assert c.post("/api/spotify/device", json={"device_id": ""}, headers=h).json() == {"ok": True}

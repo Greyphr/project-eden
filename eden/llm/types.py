@@ -22,6 +22,7 @@ class Message:
     data: dict | None = None       # tool messages: the (already labelled) result
     raw: Any = None                # provider-specific original, replayed only to the same provider
     provider: str | None = None
+    images: list[dict] = field(default_factory=list)   # user messages: [{"mime": "image/jpeg", "data": <base64>}], this turn only
 
 
 @dataclass
@@ -35,10 +36,12 @@ class Completion:
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, retryable: bool = False, cooldown: bool = True):
+    def __init__(self, message: str, retryable: bool = False, cooldown: bool = True,
+                 rate_limited: bool = False):
         super().__init__(message)
         self.retryable = retryable
         self.cooldown = cooldown   # False: this one request failed (for example a blocked prompt), the provider itself is fine
+        self.rate_limited = rate_limited   # 429: retrying the same provider immediately only burns quota noise
 
 
 class Provider(Protocol):

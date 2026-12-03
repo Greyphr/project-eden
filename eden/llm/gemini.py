@@ -20,7 +20,8 @@ def to_contents(messages: list[Message], provider: str = "gemini") -> list[dict]
         if m.role != "tool":
             tool_turn = None
         if m.role == "user":
-            contents.append({"role": "user", "parts": [{"text": m.text}]})
+            parts = [{"text": m.text}] + [{"inlineData": {"mimeType": i["mime"], "data": i["data"]}} for i in m.images]
+            contents.append({"role": "user", "parts": parts})
         elif m.role == "assistant":
             if m.raw is not None and m.provider == provider:
                 contents.append(m.raw)  # replays thought signatures Gemini 3 requires
@@ -61,7 +62,7 @@ class GeminiProvider:
         if r.status_code != 200:
             detail = api_error_text(r, self.s.gemini_api_key)
             raise ProviderError(f"{self.model} HTTP {r.status_code}" + (f": {detail}" if detail else ""),
-                                retryable=r.status_code in RETRYABLE)
+                                retryable=r.status_code in RETRYABLE, rate_limited=r.status_code == 429)
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:

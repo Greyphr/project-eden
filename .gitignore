@@ -3,6 +3,7 @@ secrets/
 __pycache__/
 *.pyc
 .pytest_cache/
+.repair-worktrees/
 *.sqlite3*
 .venv/
 wake/wheelhouse/*.whl

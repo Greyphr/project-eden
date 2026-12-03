@@ -1,13 +1,14 @@
 """Mgeko manga catalogue and reader pages, parsed server-side through Eden's egress client."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
 import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
@@ -19,10 +20,13 @@ log = logging.getLogger("eden.manga")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,180}\Z")
 CHAPTER_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,220}\Z")
 IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp|gif)(?:\?.*)?\Z", re.I)
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAY = 0.35
 PAGE_DIRS = ("/comic/", "/cdn_mangaraw/", "/fastcdn/")
 IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 60
+RELATIVE_IMAGE_BASE = "https://www.mgeko.cc"
 MAX_CHAPTERS = 500
 MAX_PAGES = 200
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -81,6 +85,10 @@ def _image_proxy(url: str | None) -> str | None:
     url = html.unescape(url).strip()
     if url.startswith("//"):
         url = "https:" + url
+    elif url.startswith("/"):
+        # Search and detail pages hand back root-relative covers while the home page uses an absolute
+        # imgsrv host. Resolve them against the catalogue origin so the proxy can serve them too.
+        url = urljoin(RELATIVE_IMAGE_BASE, url)
     parts = urlparse(url)
     if (parts.scheme != "https" or parts.hostname not in MANGA_IMAGE_HOSTS
             or parts.username or parts.password or parts.port):
@@ -396,15 +404,23 @@ class MangaLibrary:
         if not self.enabled:
             raise MangaError("Manga is turned off.")
         headers = {"Accept": "text/html,application/xhtml+xml", "Referer": self.base + "/", "User-Agent": UA}
-        try:
-            r = await self.http.get(self.base + path, params=params, headers=headers)
-        except (httpx.HTTPError, EgressBlocked):
-            log.warning("manga %s request failed", path)
-            raise MangaError("Manga source could not be reached.") from None
-        body = r.text.lstrip()
-        if r.status_code != 200 or "<html" not in body.lower():
+        for attempt in range(2):
+            try:
+                r = await self.http.get(self.base + path, params=params, headers=headers)
+            except (httpx.HTTPError, EgressBlocked):
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                log.warning("manga %s request failed", path)
+                raise MangaError("Manga source could not be reached.") from None
+            body = r.text.lstrip()
+            if r.status_code == 200 and "<html" in body.lower():
+                return r.text[:1_500_000]
+            if r.status_code in RETRY_STATUS and attempt == 0:
+                await asyncio.sleep(RETRY_DELAY)
+                continue
             raise MangaError(f"Manga source refused the request (HTTP {r.status_code}).")
-        return r.text[:1_500_000]
+        raise MangaError("Manga source could not be reached.")
 
     async def search(self, query: str, page: int = 1) -> list[dict]:
         if not self.enabled:
@@ -512,11 +528,21 @@ class MangaLibrary:
             raise MangaError("That picture link is not valid.")
         if not (IMAGE_EXT.search(parts.path) or "/media/manga_covers/" in parts.path or "/avatar/" in parts.path):
             raise MangaError("That picture link is not valid.")
-        try:
-            r = await self.http.get(raw, headers={"Referer": self.base + "/", "User-Agent": UA})
-        except (httpx.HTTPError, EgressBlocked):
-            log.warning("manga image request failed")
-            raise MangaError("Manga source could not be reached.") from None
+        for attempt in range(2):
+            try:
+                r = await self.http.get(raw, headers={"Referer": self.base + "/", "User-Agent": UA})
+            except (httpx.HTTPError, EgressBlocked):
+                if attempt == 0:
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                log.warning("manga image request failed")
+                raise MangaError("Manga source could not be reached.") from None
+            if r.status_code == 200:
+                break
+            if r.status_code in RETRY_STATUS and attempt == 0:
+                await asyncio.sleep(RETRY_DELAY)
+                continue
+            raise MangaError("That picture is no longer available.")
         if r.status_code != 200:
             raise MangaError("That picture is no longer available.")
         ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()

@@ -40,3 +40,7 @@ class Services:
     code: Any = None         # CodeHarness, set in api.py
     home_widgets: Any = None # HomeWidgets (which widgets each person shows), set in api.py
     todos: Any = None        # TodoStore (the Home reminder checklist), set in api.py
+    logs: Any = None         # LogBuffer (in-memory recent log lines), set in api.py
+    alerts: Any = None       # SystemMonitor (errors, services, disk, updates), set in api.py
+    updates: Any = None      # UpdateChecker (GitHub releases), set in api.py
+    repairs: Any = None      # RepairQueue (host-side coding-agent hand-off), set in api.py

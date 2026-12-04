@@ -1,7 +1,8 @@
 """The Policy Gateway: the ONE place a tool call is allowed or refused.
 
-Order of checks: tool exists -> role allowed -> channel allowed -> rate limit -> argument schema ->
-risk tier (approval) -> run with timeout -> audit. The model's opinion never enters these checks.
+Order of checks: tool exists -> role allowed -> channel allowed -> taint blocks state changes ->
+rate limit -> argument schema -> risk tier (approval) -> run with timeout -> audit. The model's
+opinion never enters these checks.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from .llm.types import scrub
 from .services import Services
 from .tools.base import Risk, ToolContext, ToolError, ToolRegistry, ToolSpec, clean_schema
 from .users import User
+from .audit import redact
 
 APPROVAL_TTL_S = 120
 log = logging.getLogger("eden.gateway")
@@ -69,6 +71,10 @@ class PolicyGateway:
             return self._deny(actor, name, "role_not_allowed", "You are not allowed to use that tool.")
         if channel == "voice" and spec.risk > Risk.LOW:
             return self._deny(actor, name, "voice_not_allowed", "That action cannot be done by voice.")
+        if tainted and spec.mutates_state:
+            return self._deny(actor, name, "tainted_state_change",
+                              "That action is blocked because this turn included untrusted content. "
+                              "Ask me again in a new message.")
         if not self.s.limiter.allow(f"tool:{user.id}:{name}", spec.rate_limit_per_min, 60):
             return self._deny(actor, name, "rate_limited", "Too many requests for that tool. Try again shortly.")
         dropped: list[str] = []
@@ -128,7 +134,7 @@ class PolicyGateway:
         """Step-up approval: needs the approver's passphrase again. Only a logged-in panel session can
         reach this; voice and the LLM have no path to it."""
         actor = f"user:{approver.name}"
-        if not self.s.users.check_passphrase(approver.id, passphrase):
+        if not await self.s.users.check_passphrase(approver.id, passphrase):
             self.s.audit.append(actor, "approval.bad_passphrase", {"id": approval_id})
             return ToolResult("denied", message="Passphrase incorrect.")
         now = time.time()
@@ -211,7 +217,9 @@ class PolicyGateway:
             return self._fail(actor, spec, e, "That address is not allowed.")
         except Exception as e:  # never leak internals to the model or the user
             return self._fail(actor, spec, e, "The tool failed.")
-        detail = {"tool": spec.name, "risk": int(spec.risk), "channel": channel, "args": args.model_dump()}
+        # Redact sensitive args for tools that handle secrets (tokens, keys, passwords)
+        detail_args = redact(args.model_dump()) if spec.sensitive_args else args.model_dump()
+        detail = {"tool": spec.name, "risk": int(spec.risk), "channel": channel, "args": detail_args}
         if dropped_args:
             detail["dropped_args"] = dropped_args
         self.s.audit.append(actor, "tool.ok", detail)

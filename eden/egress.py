@@ -22,6 +22,11 @@ def check_url(url: str, allowed: frozenset[str]) -> None:
         raise EgressBlocked(f"Outbound host not allowed: {parts.hostname}")
 
 
+def _internal_host(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return bool(host) and "." not in host
+
+
 class EgressClient:
     def __init__(self, allowed: frozenset[str], timeout: float = 25.0, transport: httpx.AsyncBaseTransport | None = None,
                  proxy: str | None = None):
@@ -31,34 +36,56 @@ class EgressClient:
         self._proxy = proxy
         cafile = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
         verify = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+        self._verify = verify
+        self._client = self._make_client(proxy, verify)
+        self._direct = self._client if not proxy else self._make_client(None, verify)
+
+    def _make_client(self, proxy: str | None, verify: ssl.SSLContext, *, timeout: float | None = None) -> httpx.AsyncClient:
         kwargs = {}
         if proxy:
             kwargs["proxy"] = proxy
-        self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=transport, verify=verify,
-                                         headers={"user-agent": "eden-base/0.1"}, **kwargs)
+        return httpx.AsyncClient(timeout=timeout or self._timeout, follow_redirects=False, transport=self._transport, verify=verify,
+                                 headers={"user-agent": "eden-base/0.1"}, **kwargs)
 
-    async def request(self, method: str, url: str, **kwargs) -> httpx.Response:
+    def _client_for(self, url: str) -> httpx.AsyncClient:
+        if self._direct is not self._client and _internal_host(url):
+            return self._direct
+        return self._client
+
+    def _clients(self) -> list[httpx.AsyncClient]:
+        return [self._client] if self._direct is self._client else [self._client, self._direct]
+
+    async def request(self, method: str, url: str, *, timeout: float | None = None, **kwargs) -> httpx.Response:
+        """Make a request. Optional `timeout` overrides the client's default for this call only."""
         check_url(url, self.allowed)
-        return await self._client.request(method, url, **kwargs)
+        client = self._client_for(url)
+        if timeout is not None:
+            # Build a one-off client with the custom timeout to avoid mutating the shared one
+            temp_client = self._make_client(client._transport.proxy if hasattr(client._transport, 'proxy') else None,
+                                            self._verify, timeout=timeout)
+            return await temp_client.request(method, url, **kwargs)
+        return await client.request(method, url, **kwargs)
 
-    async def get(self, url: str, **kw) -> httpx.Response:
-        return await self.request("GET", url, **kw)
+    async def get(self, url: str, *, timeout: float | None = None, **kw) -> httpx.Response:
+        return await self.request("GET", url, timeout=timeout, **kw)
 
-    async def post(self, url: str, **kw) -> httpx.Response:
-        return await self.request("POST", url, **kw)
+    async def post(self, url: str, *, timeout: float | None = None, **kw) -> httpx.Response:
+        return await self.request("POST", url, timeout=timeout, **kw)
 
-    async def stream(self, method: str, url: str, **kwargs) -> httpx.Response:
+    async def stream(self, method: str, url: str, *, timeout: float | None = None, **kwargs) -> httpx.Response:
         """Send a request whose body is read later, for media that must not be buffered."""
         check_url(url, self.allowed)
-        request = self._client.build_request(method, url, **kwargs)
-        return await self._client.send(request, stream=True)
+        client = self._client_for(url)
+        request = client.build_request(method, url, **kwargs)
+        return await client.send(request, stream=True)
 
     def clone(self, cookies: dict[str, str] | None = None) -> "EgressClient":
         """A separate client with its own empty cookie jar, so one person's login session never leaks into another
         request. An existing session's cookies can be seeded for a signed-in fetch."""
         copy = EgressClient(self.allowed, timeout=self._timeout, transport=self._transport, proxy=self._proxy)
         if cookies:
-            copy._client.cookies.update(cookies)
+            for client in copy._clients():
+                client.cookies.update(cookies)
         return copy
 
     def cookies(self) -> dict[str, str]:
@@ -71,14 +98,16 @@ class EgressClient:
         the jar wins any remaining tie."""
         out: dict[str, str] = {}
         best: dict[str, tuple] = {}
-        for cookie in self._client.cookies.jar:
-            if not cookie.name or cookie.value is None:
-                continue
-            rank = (bool(cookie.domain), len(cookie.domain or ""), len(cookie.path or ""))
-            if cookie.name not in out or rank >= best[cookie.name]:
-                out[cookie.name] = cookie.value
-                best[cookie.name] = rank
+        for client in self._clients():
+            for cookie in client.cookies.jar:
+                if not cookie.name or cookie.value is None:
+                    continue
+                rank = (bool(cookie.domain), len(cookie.domain or ""), len(cookie.path or ""))
+                if cookie.name not in out or rank >= best[cookie.name]:
+                    out[cookie.name] = cookie.value
+                    best[cookie.name] = rank
         return out
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        for client in self._clients():
+            await client.aclose()

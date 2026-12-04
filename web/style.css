@@ -1142,6 +1142,8 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .code-form { display: flex; align-items: center; gap: 8px; padding: 5px 5px 5px 14px; border-radius: 999px; background: rgba(0,0,0,.55); border: 1px solid var(--line-strong); }
 .code-form input { margin: 0; border: 0; background: transparent; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .code-form input:focus { outline: none; box-shadow: none; }
+.code-form #code-prompt { flex: 1; min-width: 0; }
+.code-form .code-pass { flex: 0 1 150px; min-width: 90px; padding-left: 10px; border-left: 1px solid var(--line); font-family: inherit; }
 .code-caret { color: var(--v-soft2); font: 700 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .code-form button { flex: none; padding: .45rem 1rem; }
 

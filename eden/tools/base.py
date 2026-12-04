@@ -49,7 +49,9 @@ class ToolSpec:
     rate_limit_per_min: int = 20
     timeout_s: float = 20.0
     returns_untrusted: bool = False  # tool output may contain text written by strangers
+    mutates_state: bool = False      # durable change (reminders, playback, bookmarks, jobs); blocked after taint
     enabled: Callable[[Services], bool] | None = None  # optional feature gate for declarations
+    sensitive_args: bool = False     # args contain secrets (tokens, keys, passwords); redact in audit
 
 
 KEEP_KEYS = {"type", "description", "properties", "required", "enum", "items"}

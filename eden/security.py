@@ -22,13 +22,17 @@ def hash_passphrase(passphrase: str) -> str:
     return _ph.hash(passphrase)
 
 
-def verify_passphrase(stored_hash: str | None, passphrase: str) -> bool:
-    """Always does one argon2 verification, so unknown users cost the same time as known ones."""
-    try:
-        _ph.verify(stored_hash or _DUMMY_HASH, passphrase)
-    except (VerifyMismatchError, VerificationError, InvalidHashError):
-        return False
-    return stored_hash is not None
+async def verify_passphrase(stored_hash: str | None, passphrase: str) -> bool:
+    """Always does one argon2 verification, so unknown users cost the same time as known ones.
+    Runs in a thread pool to avoid blocking the event loop."""
+    def _verify() -> bool:
+        try:
+            _ph.verify(stored_hash or _DUMMY_HASH, passphrase)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+        return stored_hash is not None
+    import asyncio
+    return await asyncio.to_thread(_verify)
 
 
 def new_token() -> str:

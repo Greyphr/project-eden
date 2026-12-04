@@ -154,18 +154,21 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("get_time", "Get the current local date and time.", NoArgs, Risk.LOW, ANYONE, get_time))
     reg.register(ToolSpec("get_weather", "Get the current weather at home or at a named place.", WeatherArgs,
                           Risk.LOW, ANYONE, get_weather, enabled=weather_enabled))
+    # Not mutates_state: tainted input is stored with trusted=False and never placed in a future prompt.
     reg.register(ToolSpec("remember_fact", "Save a fact about the person you are talking to so you remember it later. "
-                          "Only when they ask you to remember something.", RememberArgs, Risk.LOW, ALL, remember_fact))
+                          "Only when they ask you to remember something.", RememberArgs, Risk.LOW, ALL, remember_fact,
+                          sensitive_args=True))
     reg.register(ToolSpec("recall", "Search your memory of the person you are talking to (facts and notes from earlier conversations). "
                           "Use it before saying you do not know something personal about them.", RecallArgs, Risk.LOW, ALL, recall))
     reg.register(ToolSpec("list_facts", "List the saved facts about the person you are talking to.", NoArgs, Risk.LOW, ALL, list_facts))
-    reg.register(ToolSpec("forget_fact", "Forget one saved fact by its id.", ForgetArgs, Risk.LOW, ALL, forget_fact))
+    reg.register(ToolSpec("forget_fact", "Forget one saved fact by its id.", ForgetArgs, Risk.LOW, ALL, forget_fact,
+                          mutates_state=True))
     reg.register(ToolSpec("forget_all_facts", "Erase ALL saved facts about the person. Needs approval in the admin panel.",
-                          NoArgs, Risk.MEDIUM, HOUSEHOLD, forget_all_facts))
+                          NoArgs, Risk.MEDIUM, HOUSEHOLD, forget_all_facts, mutates_state=True))
     reg.register(ToolSpec("add_reminder", "Add a reminder to the person's Home To-do widget. Use it when they ask "
                           "to be reminded about something; it also appears in your reminder list.",
-                          ReminderArgs, Risk.LOW, ALL, add_reminder))
+                          ReminderArgs, Risk.LOW, ALL, add_reminder, mutates_state=True))
     reg.register(ToolSpec("list_reminders", "List the person's open reminders from the Home To-do widget.",
                           NoArgs, Risk.LOW, ALL, list_reminders))
     reg.register(ToolSpec("complete_reminder", "Mark one of the person's reminders as done.", ReminderIdArgs,
-                          Risk.LOW, ALL, complete_reminder))
+                          Risk.LOW, ALL, complete_reminder, mutates_state=True))

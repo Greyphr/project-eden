@@ -158,6 +158,7 @@ def attachment_context(attachments: list[AttachmentBody]) -> str:
 
 class CodeRunBody(Strict):
     prompt: str = Field(min_length=1, max_length=6000)
+    passphrase: str = Field(min_length=1, max_length=256)
 
 
 class ApproveBody(Strict):
@@ -453,7 +454,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if not (limiter.allow(f"login-ip:{ip}", 10, 60) and limiter.allow(f"login-name:{body.name.lower()}", 10, 60)):
             raise HTTPException(429, "Too many attempts. Wait a minute.")
         try:
-            user = services.users.authenticate(body.name, body.passphrase)
+            user = await services.users.authenticate(body.name, body.passphrase)
         except AuthError:
             services.audit.append("anonymous", "login.failed", {"name": body.name[:64], "ip": ip})
             raise HTTPException(401, "Invalid credentials or account temporarily locked.")
@@ -1425,6 +1426,10 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.post("/api/code/run")
     async def code_run(body: CodeRunBody, user: Mutating):
         code_household(user, write=True)
+        code_limit(user, "stepup", 5)
+        if not await services.users.check_passphrase(user.id, body.passphrase):
+            services.audit.append(f"user:{user.name}", "code.run_refused", {})
+            raise HTTPException(403, "Passphrase incorrect.")
         code_limit(user, "run")
         result = await services.code.submit(body.prompt)
         if result.get("ok"):
@@ -1583,7 +1588,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def speaker_start(body: ApproveBody, user: Mutating):
         speaker_guard(user, "spk-start", 5)
         try:
-            return {"prompts": services.speaker.start_enrolment(user, body.passphrase)}
+            return {"prompts": await services.speaker.start_enrolment(user, body.passphrase)}
         except SpeakerError as e:
             raise HTTPException(400, str(e))
 
@@ -1615,7 +1620,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.post("/api/speaker/delete")
     async def speaker_delete(body: ApproveBody, user: Mutating):
         speaker_guard(user, "spk-delete", 5)
-        if not services.speaker.delete(user, body.passphrase):
+        if not await services.speaker.delete(user, body.passphrase):
             raise HTTPException(400, "Passphrase incorrect.")
         return {"ok": True}
 

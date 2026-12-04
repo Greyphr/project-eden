@@ -51,7 +51,7 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec(
         "code_run", "Hand a coding task to Eden Code. Use this instead of editing code in chat.", CodeRunArgs,
         Risk.MEDIUM, frozenset({"owner"}), code_run, rate_limit_per_min=10, returns_untrusted=True,
-        enabled=available))
+        mutates_state=True, enabled=available))
     reg.register(ToolSpec(
         "code_jobs", "List recent Eden Code jobs and their status.", CodeJobsArgs, Risk.LOW,
         frozenset({"owner", "family"}), code_jobs, rate_limit_per_min=20, returns_untrusted=True, enabled=available))
@@ -60,4 +60,4 @@ def register(reg: ToolRegistry) -> None:
         frozenset({"owner", "family"}), code_job, rate_limit_per_min=20, returns_untrusted=True, enabled=available))
     reg.register(ToolSpec(
         "code_cancel", "Cancel a running Eden Code job.", CodeJobArgs, Risk.MEDIUM,
-        frozenset({"owner"}), code_cancel, rate_limit_per_min=10, enabled=available))
+        frozenset({"owner"}), code_cancel, rate_limit_per_min=10, mutates_state=True, enabled=available))

@@ -122,7 +122,7 @@ def register(reg: ToolRegistry) -> None:
                           BookmarksArgs, Risk.LOW, HOUSEHOLD, manga_bookmarks, **gate))
     reg.register(ToolSpec("manga_bookmark", "Follow a manga for this person so Eden can track new chapters, or stop "
                           "following it. Use it when they say they are reading, following, or done with a manga.",
-                          BookmarkArgs, Risk.LOW, HOUSEHOLD, manga_bookmark, **gate))
+                          BookmarkArgs, Risk.LOW, HOUSEHOLD, manga_bookmark, **gate, mutates_state=True))
     reg.register(ToolSpec("manga_latest", "Check whether new chapters are out for a followed manga, or for everything "
                           "they follow. Reports the newest chapter and how many they have not seen.",
                           LatestArgs, Risk.LOW, HOUSEHOLD, manga_latest, timeout_s=30.0, **gate))

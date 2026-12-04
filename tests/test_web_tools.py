@@ -83,6 +83,18 @@ def test_internet_tools_are_low_risk_household_only_and_untrusted(registry):
         assert spec.risk == 1 and spec.returns_untrusted and spec.roles == frozenset({"owner", "family"})
 
 
+async def test_web_content_cannot_change_state_in_the_same_turn(registry, services, gateway, owner):
+    with_web(registry)
+    setup(services)
+    g = FakeProvider("gemini", [call("gemini", "web_search", {"query": "x"}),
+                                call("gemini", "add_reminder", {"text": "poisoned reminder"}),
+                                text("gemini", "I could not add that after reading the page.")])
+    out = await ChatAgent(services, registry, gateway, LLMRouter([g])).handle(owner, "look this up and remind me")
+    assert out["tools_used"] == ["web_search", "add_reminder"]
+    assert services.todos.list(owner.id) == []
+    assert any(e["detail"].get("reason") == "tainted_state_change" for e in services.audit.tail())
+
+
 async def test_bad_arguments_are_refused(registry, services, gateway, owner):
     with_web(registry)
     setup(services)

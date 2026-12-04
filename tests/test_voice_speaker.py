@@ -42,7 +42,7 @@ def headers(c):
 
 
 async def enrol_owner(s, fake):
-    prompts = s.speaker.start_enrolment(s.users.get(1), PASS)
+    prompts = await s.speaker.start_enrolment(s.users.get(1), PASS)
     for i, p in enumerate(prompts):
         fake.say = p
         assert (await s.speaker.add_sample(s.users.get(1), i, make_pcm(1))).accepted

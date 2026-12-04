@@ -184,8 +184,8 @@ class SpeakerService:
                 "threshold": self.s.speaker_threshold, "required_samples": self.s.speaker_samples + self._wake_n(),
                 "genuine": info["genuine"] if info else None, "enrolling": user.id in self._pending}
 
-    def delete(self, user: User, passphrase: str) -> bool:
-        if not self.users.check_passphrase(user.id, passphrase):
+    async def delete(self, user: User, passphrase: str) -> bool:
+        if not await self.users.check_passphrase(user.id, passphrase):
             self.audit.append(f"user:{user.name}", "speaker.delete_refused", {})
             return False
         with self.db.tx() as c:
@@ -195,10 +195,10 @@ class SpeakerService:
         return True
 
     # --- enrolment -----------------------------------------------------------
-    def start_enrolment(self, user: User, passphrase: str) -> list[str]:
+    async def start_enrolment(self, user: User, passphrase: str) -> list[str]:
         if not self.enabled:
             raise SpeakerError("Voice ID is not turned on (SPEAKER_URL is empty).")
-        if not self.users.check_passphrase(user.id, passphrase):  # replacing a voiceprint needs the passphrase
+        if not await self.users.check_passphrase(user.id, passphrase):  # replacing a voiceprint needs the passphrase
             self.audit.append(f"user:{user.name}", "speaker.enrol_refused", {})
             raise SpeakerError("Passphrase incorrect.")
         prompts = secrets.SystemRandom().sample(PROMPTS, self.s.speaker_samples) + wake_prompts(self.s.wake_phrase, self._wake_n())

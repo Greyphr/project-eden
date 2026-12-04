@@ -19,7 +19,7 @@ def speaker(settings, services, fake):
 
 
 async def enrol(speaker, fake, user, voice=1):
-    prompts = speaker.start_enrolment(user, PASS)
+    prompts = await speaker.start_enrolment(user, PASS)
     for i, prompt in enumerate(prompts):
         fake.say = prompt
         r = await speaker.add_sample(user, i, make_pcm(voice))
@@ -67,12 +67,12 @@ async def test_enrol_flow_and_encrypted_storage(speaker, fake, services, owner):
 
 async def test_start_needs_passphrase(speaker, owner, services):
     with pytest.raises(SpeakerError):
-        speaker.start_enrolment(owner, "wrong passphrase!!")
+        await speaker.start_enrolment(owner, "wrong passphrase!!")
     assert any(e["action"] == "speaker.enrol_refused" for e in services.audit.tail())
 
 
 async def test_sample_rejections(speaker, fake, owner):
-    prompts = speaker.start_enrolment(owner, PASS)
+    prompts = await speaker.start_enrolment(owner, PASS)
     fake.say = prompts[0]
     assert "too short" in (await speaker.add_sample(owner, 0, make_pcm(1, 0.5))).message
     assert "too long" in (await speaker.add_sample(owner, 0, make_pcm(1, 20))).message
@@ -86,7 +86,7 @@ async def test_sample_rejections(speaker, fake, owner):
 
 
 async def test_different_voice_mid_enrolment_rejected(speaker, fake, owner):
-    prompts = speaker.start_enrolment(owner, PASS)
+    prompts = await speaker.start_enrolment(owner, PASS)
     fake.say = prompts[0]
     assert (await speaker.add_sample(owner, 0, make_pcm(1))).accepted
     fake.say = prompts[1]
@@ -97,7 +97,7 @@ async def test_different_voice_mid_enrolment_rejected(speaker, fake, owner):
 async def test_cannot_finish_early_or_without_start(speaker, fake, owner):
     with pytest.raises(SpeakerError):
         speaker.finish_enrolment(owner)
-    prompts = speaker.start_enrolment(owner, PASS)
+    prompts = await speaker.start_enrolment(owner, PASS)
     fake.say = prompts[0]
     await speaker.add_sample(owner, 0, make_pcm(1))
     with pytest.raises(SpeakerError):
@@ -105,7 +105,7 @@ async def test_cannot_finish_early_or_without_start(speaker, fake, owner):
 
 
 async def test_pending_enrolment_expires(speaker, fake, owner):
-    speaker.start_enrolment(owner, PASS)
+    await speaker.start_enrolment(owner, PASS)
     speaker._pending[owner.id].created -= 3600
     with pytest.raises(SpeakerError):
         await speaker.add_sample(owner, 0, make_pcm(1))
@@ -125,5 +125,5 @@ async def test_verify_match_mismatch_and_states(speaker, fake, owner, family):
 
 async def test_delete_needs_passphrase_and_removes(speaker, fake, owner):
     await enrol(speaker, fake, owner)
-    assert speaker.delete(owner, "wrong passphrase!!") is False and speaker.is_enrolled(owner.id)
-    assert speaker.delete(owner, PASS) is True and not speaker.is_enrolled(owner.id)
+    assert await speaker.delete(owner, "wrong passphrase!!") is False and speaker.is_enrolled(owner.id)
+    assert await speaker.delete(owner, PASS) is True and not speaker.is_enrolled(owner.id)

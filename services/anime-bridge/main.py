@@ -3,10 +3,13 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
+import time
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import httpx
@@ -46,6 +49,7 @@ MEGA_ORIGIN = "https://megaplay.buzz"
 MEGA_STREAM = re.compile(r"/stream/s-\d+/([A-Za-z0-9_-]{1,80})/(?:sub|dub)\Z")
 MEGA_CDN = re.compile(r"/anime/[a-f0-9]{32}/[a-f0-9]{32}/"
                       r"(?:[A-Za-z0-9._-]{1,160}|(?:subtitles|preview)/[A-Za-z0-9._-]{1,160})\Z")
+MEGA_CDN_HOST = re.compile(r"(?:[a-z0-9-]+\.)*(?:nexabloom\.top|distantdaydreams\.org)\Z")
 MEGA_SOURCE_KEY = b"i?LMTAx0Q6,:}50U"
 MEGA_SOURCE_IV = b"W0;27ToaUpl_P%'c"
 IMAGE_HOSTS = frozenset({"kickassanime.com.es", "aniwatchtv.ws", "cdn.anipixcdn.co", "s4.anilist.co"} | KAA_HOSTS)
@@ -68,6 +72,12 @@ for item in os.environ.get("ANIME_BASES", os.environ.get("ANIME_BASE", DEFAULT_B
 if not BASES:
     BASES = [DEFAULT_BASE]
 PROXY = os.environ.get("OUTBOUND_PROXY", "").strip() or None
+MAX_REDIRECTS = 4
+REDIRECTS = frozenset({301, 302, 303, 307, 308})
+PUBLIC_HOST_CACHE = {}
+PUBLIC_HOST_TTL = 60.0
+_BLOCKED_V6 = tuple(ipaddress.ip_network(n) for n in
+                    ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,299}\Z")
 STREAM_SECRET = os.urandom(32)
@@ -131,6 +141,88 @@ def image_url(value):
     return value
 
 
+def _plain_host_url(value, hosts):
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlparse(value)
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and (parts.hostname or "").lower() in hosts
+            and not parts.username and not parts.password and parts.port is None)
+
+
+async def _require_public_host(host):
+    host = (host or "").lower()
+    if not host:
+        raise ValueError("missing host")
+    now = time.monotonic()
+    if PUBLIC_HOST_CACHE.get(host, 0) > now:
+        return
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("unresolvable host") from exc
+    if not infos:
+        raise ValueError("unresolvable host")
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except (ValueError, IndexError):
+            raise ValueError("invalid address") from None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if (not ip.is_global or ip.is_multicast or ip.is_reserved
+                or (isinstance(ip, ipaddress.IPv6Address) and any(ip in net for net in _BLOCKED_V6))):
+            raise ValueError("not a public address")
+    if len(PUBLIC_HOST_CACHE) > 512:
+        PUBLIC_HOST_CACHE.clear()
+    PUBLIC_HOST_CACHE[host] = now + PUBLIC_HOST_TTL
+
+
+async def _safe_request(http, method, url, validator, **kwargs):
+    """Follow redirects by hand, re-checking every hop against the same URL rule."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        if not validator(current):
+            raise ValueError("unsafe url")
+        await _require_public_host(urlparse(current).hostname)
+        if method == "GET":
+            response = await http.get(current, follow_redirects=False, **kwargs)
+        else:
+            response = await http.post(current, follow_redirects=False, **kwargs)
+        if response.status_code not in REDIRECTS:
+            return response
+        where = response.headers.get("location")
+        if not where:
+            return response
+        current = urljoin(current, where)
+        kwargs.pop("params", None)
+        if method == "POST" and response.status_code not in (307, 308):
+            method = "GET"
+            for key in ("json", "content", "data"):
+                kwargs.pop(key, None)
+    raise ValueError("too many redirects")
+
+
+async def _safe_stream(http, url, validator):
+    """Like _safe_request, but keeps the body streaming instead of buffering it."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        if not validator(current):
+            raise ValueError("unsafe url")
+        await _require_public_host(urlparse(current).hostname)
+        response = await http.send(http.build_request("GET", current), stream=True)
+        if response.status_code not in REDIRECTS:
+            return response
+        where = response.headers.get("location")
+        await response.aclose()
+        if not where:
+            raise ValueError("redirect without a location")
+        current = urljoin(current, where)
+    raise ValueError("too many redirects")
+
+
 def number(value):
     found = re.search(r"\d+", clean(value, 20) or "")
     if not found:
@@ -140,7 +232,7 @@ def number(value):
 
 
 def client(base):
-    kwargs = {"timeout": 20, "follow_redirects": True,
+    kwargs = {"timeout": 20, "follow_redirects": False,
               "headers": {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml", "Referer": base + "/"}}
     if PROXY:
         kwargs["proxy"] = PROXY
@@ -153,7 +245,7 @@ async def fetch_html(path, params=None):
         html_text = None
         try:
             async with client(base) as c:
-                r = await c.get(base + path, params=params)
+                r = await _safe_request(c, "GET", base + path, kaa_page_url, params=params)
             if r.status_code == 200 and "<html" in r.text[:2000].lower():
                 html_text = r.text[:1000000]
             else:
@@ -162,12 +254,12 @@ async def fetch_html(path, params=None):
             pass
         if html_text is None and AsyncSession is not None:
             try:
-                kwargs = {"impersonate": "chrome", "timeout": 20,
+                kwargs = {"impersonate": "chrome", "timeout": 20, "allow_redirects": False,
                           "headers": {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml", "Referer": base + "/"}}
                 if PROXY:
                     kwargs["proxies"] = {"http": PROXY, "https": PROXY}
                 async with AsyncSession(**kwargs) as session:
-                    r2 = await session.get(base + path, params=params)
+                    r2 = await session.get(base + path, params=params, allow_redirects=False)
                 if r2.status_code == 200 and "<html" in r2.text[:2000].lower():
                     html_text = r2.text[:1000000]
                 else:
@@ -184,8 +276,9 @@ async def fetch_aniwatch(path, params=None):
     for attempt in range(2):
         try:
             async with client(ANIWATCH_BASE) as c:
-                r = await c.get(ANIWATCH_BASE + path, params=params,
-                                headers={"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"})
+                r = await _safe_request(
+                    c, "GET", ANIWATCH_BASE + path, aniwatch_page_url, params=params,
+                    headers={"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"})
             if r.status_code == 200:
                 return r
             last = r.status_code
@@ -193,12 +286,12 @@ async def fetch_aniwatch(path, params=None):
             pass
         if AsyncSession is not None:
             try:
-                kwargs = {"impersonate": "chrome", "timeout": 20,
+                kwargs = {"impersonate": "chrome", "timeout": 20, "allow_redirects": False,
                           "headers": {"User-Agent": UA, "Accept": "text/html,application/json", "Referer": ANIWATCH_BASE + "/"}}
                 if PROXY:
                     kwargs["proxies"] = {"http": PROXY, "https": PROXY}
                 async with AsyncSession(**kwargs) as session:
-                    r2 = await session.get(ANIWATCH_BASE + path, params=params)
+                    r2 = await session.get(ANIWATCH_BASE + path, params=params, allow_redirects=False)
                 if r2.status_code == 200:
                     return r2
                 last = r2.status_code
@@ -234,9 +327,10 @@ async def fetch_kaa_json(path, params=None, payload=None):
                 async with client(base) as c:
                     headers = {"User-Agent": UA, "Accept": "application/json", "Referer": base + "/"}
                     if payload is None:
-                        r = await c.get(base + path, params=params, headers=headers)
+                        r = await _safe_request(c, "GET", base + path, kaa_page_url, params=params, headers=headers)
                     else:
-                        r = await c.post(base + path, params=params, json=payload, headers=headers)
+                        r = await _safe_request(c, "POST", base + path, kaa_page_url,
+                                                params=params, json=payload, headers=headers)
                 if r.status_code == 200:
                     try:
                         return r.json()
@@ -264,9 +358,10 @@ async def anilist_art(name):
         return ANILIST_CACHE[query]
     data = None
     try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=True,
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False,
                                      headers={"User-Agent": UA, "Accept": "application/json"}) as c:
-            r = await c.post(ANILIST_URL, json={"query": ANILIST_QUERY, "variables": {"search": query}})
+            r = await _safe_request(c, "POST", ANILIST_URL, anilist_url,
+                                    json={"query": ANILIST_QUERY, "variables": {"search": query}})
         if r.status_code == 200:
             data = (r.json().get("data") or {}).get("Media") or {}
     except Exception:
@@ -311,11 +406,11 @@ async def enrich_details(data):
 
 
 async def fetch_image(url):
-    kwargs = {"timeout": 20, "follow_redirects": True, "headers": {"User-Agent": UA, "Referer": DEFAULT_BASE + "/"}}
+    kwargs = {"timeout": 20, "follow_redirects": False, "headers": {"User-Agent": UA, "Referer": DEFAULT_BASE + "/"}}
     if PROXY:
         kwargs["proxy"] = PROXY
     async with httpx.AsyncClient(**kwargs) as c:
-        return await c.get(url)
+        return await _safe_request(c, "GET", url, image_url)
 
 
 def parse_cards(page):
@@ -671,13 +766,34 @@ def kaa_stream_url(value):
         return None
     if host in {"hls.krussdomi.com", "subst.krussdomi.com"}:
         return raw
-    if re.fullmatch(r"st\d+(?:\.[a-z0-9-]+)+\.xyz", host):
+    if re.fullmatch(r"st\d+\.[a-z0-9-]{1,63}\.xyz", host):
         return raw
     if ZOKO_STREAM.fullmatch(host):
         return raw
-    if MEGA_CDN.fullmatch(parts.path):
+    if MEGA_CDN.fullmatch(parts.path) and MEGA_CDN_HOST.fullmatch(host):
         return raw
     return None
+
+
+def kaa_page_url(url):
+    return _plain_host_url(url, KAA_HOSTS)
+
+
+def aniwatch_page_url(url):
+    return _plain_host_url(url, {urlparse(ANIWATCH_BASE).hostname or ""})
+
+
+def anilist_url(url):
+    return _plain_host_url(url, {"graphql.anilist.co"})
+
+
+def zoko_player_url(url):
+    return bool(player_url(url)) and urlparse(url).hostname == ZOKO_HOST
+
+
+def mega_api_url(url):
+    return (_plain_host_url(url, {MEGA_HOST})
+            and urlparse(url).path == "/stream/getSources")
 
 
 def sign_stream(url):
@@ -702,12 +818,12 @@ def verify_stream(token):
 
 
 async def fetch_kaa_player(url):
-    kwargs = {"timeout": 20, "follow_redirects": True,
+    kwargs = {"timeout": 20, "follow_redirects": False,
               "headers": {"User-Agent": UA, "Referer": KAA_BASE + "/", "Accept": "text/html"}}
     if PROXY:
         kwargs["proxy"] = PROXY
     async with httpx.AsyncClient(**kwargs) as c:
-        r = await c.get(url)
+        r = await _safe_request(c, "GET", url, kaa_player_url)
     return r.status_code, r.text[:1000000]
 
 
@@ -780,12 +896,12 @@ def parse_zoko_player(page):
 
 
 async def fetch_zoko_player(url):
-    kwargs = {"timeout": 20, "follow_redirects": True,
+    kwargs = {"timeout": 20, "follow_redirects": False,
               "headers": {"User-Agent": UA, "Referer": ZOKO_ORIGIN + "/", "Accept": "text/html"}}
     if PROXY:
         kwargs["proxy"] = PROXY
     async with httpx.AsyncClient(**kwargs) as c:
-        r = await c.get(url)
+        r = await _safe_request(c, "GET", url, zoko_player_url)
     return r.status_code, r.text[:1000000]
 
 
@@ -837,7 +953,7 @@ async def fetch_mega_sources(url):
     match = MEGA_STREAM.fullmatch(urlparse(url).path)
     if not match or not player_url(url) or urlparse(url).hostname != MEGA_HOST:
         return None, []
-    kwargs = {"timeout": 20, "follow_redirects": True,
+    kwargs = {"timeout": 20, "follow_redirects": False,
               "headers": {"User-Agent": UA, "Referer": url, "Origin": MEGA_ORIGIN,
                           "Accept": "application/json, text/javascript, */*; q=0.01",
                           "X-Requested-With": "XMLHttpRequest"}}
@@ -845,7 +961,8 @@ async def fetch_mega_sources(url):
         kwargs["proxy"] = PROXY
     try:
         async with httpx.AsyncClient(**kwargs) as c:
-            r = await c.get(MEGA_ORIGIN + "/stream/getSources", params={"id": match.group(1)})
+            r = await _safe_request(c, "GET", MEGA_ORIGIN + "/stream/getSources", mega_api_url,
+                                    params={"id": match.group(1)})
     except Exception:
         return None, []
     if r.status_code != 200:
@@ -1223,12 +1340,12 @@ DEAD_PLAYER_MARKERS = (
 
 
 async def fetch_player_text(url):
-    kwargs = {"timeout": 15, "follow_redirects": True,
+    kwargs = {"timeout": 15, "follow_redirects": False,
               "headers": {"User-Agent": UA, "Referer": url}}
     if PROXY:
         kwargs["proxy"] = PROXY
     async with httpx.AsyncClient(**kwargs) as c:
-        r = await c.get(url)
+        r = await _safe_request(c, "GET", url, player_url)
     return r.status_code, r.text[:500000]
 
 
@@ -1437,7 +1554,7 @@ def hls_client(url):
         origin = MEGA_ORIGIN
     else:
         origin = KAA_ORIGIN
-    kwargs = {"timeout": httpx.Timeout(30, read=60), "follow_redirects": True,
+    kwargs = {"timeout": httpx.Timeout(30, read=60), "follow_redirects": False,
               "headers": {"User-Agent": UA, "Referer": origin + "/", "Origin": origin,
                           "Accept": "*/*"}}
     if PROXY:
@@ -1453,7 +1570,7 @@ async def hls(u: str = ""):
     path = urlparse(url).path.lower()
     if path.endswith(".m3u8") or path.endswith(".vtt"):
         async with hls_client(url) as c:
-            r = await c.get(url)
+            r = await _safe_request(c, "GET", url, kaa_stream_url)
         if r.status_code != 200:
             raise HTTPException(502, f"upstream {r.status_code}")
         if len(r.content) > 5_000_000:
@@ -1467,8 +1584,7 @@ async def hls(u: str = ""):
     # A segment is streamed, never buffered whole in the bridge.
     client = hls_client(url)
     try:
-        request = client.build_request("GET", url)
-        upstream = await client.send(request, stream=True)
+        upstream = await _safe_stream(client, url, kaa_stream_url)
     except Exception:
         await client.aclose()
         raise HTTPException(502, "upstream unreachable") from None

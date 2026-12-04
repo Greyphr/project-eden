@@ -4588,12 +4588,15 @@
       $('code-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const prompt = $('code-prompt').value.trim();
+        const passphrase = $('code-pass').value;
         if (!prompt) return;
-        $('code-prompt').value = '';
+        if (!passphrase) { $('code-pass').focus(); return; }
         $('code-status').textContent = 'Starting task…';
         try {
-          const job = await api('/code/run', { method: 'POST', body: { prompt } });
+          const job = await api('/code/run', { method: 'POST', body: { prompt, passphrase } });
           if (!job.ok) { $('code-status').textContent = job.error || 'Task could not start.'; return; }
+          $('code-prompt').value = '';
+          $('code-pass').value = '';
           codeActive = job.id || '';
           $('code-cancel').hidden = !codeActive;
           paintCodeJob(job);

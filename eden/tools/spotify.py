@@ -409,15 +409,19 @@ def register(reg: ToolRegistry) -> None:
     low = Risk.LOW
     reg.register(ToolSpec("spotify_play", "Search Spotify and play a song, album, playlist or artist. If no Spotify app is open, "
                           "this opens it for the person.", PlayArgs, low,
-                          HOUSEHOLD, spotify_play, timeout_s=35.0, returns_untrusted=True))
-    reg.register(ToolSpec("spotify_pause", "Pause Spotify.", NoArgs, low, HOUSEHOLD, _simple("PUT", "/me/player/pause", "Paused.")))
+                          HOUSEHOLD, spotify_play, timeout_s=35.0, returns_untrusted=True, mutates_state=True))
+    reg.register(ToolSpec("spotify_pause", "Pause Spotify.", NoArgs, low, HOUSEHOLD,
+                          _simple("PUT", "/me/player/pause", "Paused."), mutates_state=True))
     reg.register(ToolSpec("spotify_resume", "Resume Spotify playback.", NoArgs, low, HOUSEHOLD,
-                          _simple("PUT", "/me/player/play", "Resumed."), timeout_s=35.0))
-    reg.register(ToolSpec("spotify_next", "Skip to the next track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/next", "Skipped.")))
-    reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, spotify_previous))
-    reg.register(ToolSpec("spotify_volume", "Set Spotify volume from 0 to 100.", VolumeArgs, low, HOUSEHOLD, spotify_volume))
+                          _simple("PUT", "/me/player/play", "Resumed."), timeout_s=35.0, mutates_state=True))
+    reg.register(ToolSpec("spotify_next", "Skip to the next track.", NoArgs, low, HOUSEHOLD,
+                          _simple("POST", "/me/player/next", "Skipped."), mutates_state=True))
+    reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, spotify_previous,
+                          mutates_state=True))
+    reg.register(ToolSpec("spotify_volume", "Set Spotify volume from 0 to 100.", VolumeArgs, low, HOUSEHOLD, spotify_volume,
+                          mutates_state=True))
     reg.register(ToolSpec("spotify_repeat", "Set Spotify repeat: off, repeat the playlist/album, or repeat the current song.",
-                          RepeatArgs, low, HOUSEHOLD, spotify_repeat))
+                          RepeatArgs, low, HOUSEHOLD, spotify_repeat, mutates_state=True))
     reg.register(ToolSpec("spotify_now_playing", "Say what is playing on Spotify right now.", NoArgs, low, HOUSEHOLD,
                           spotify_now_playing, returns_untrusted=True))
     reg.register(ToolSpec("spotify_taste", "Get a snapshot of the person's music taste from their Spotify: top artists and tracks (lately and "
@@ -429,7 +433,7 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("spotify_create_playlist", "Make a PRIVATE Spotify playlist from a list of songs written as 'Song title by Artist'. "
                           "Each song is checked against Spotify and skipped if it does not exist.",
                           PlaylistArgs, low, HOUSEHOLD, _guarded(spotify_create_playlist), rate_limit_per_min=3, timeout_s=60.0,
-                          returns_untrusted=True))
+                          returns_untrusted=True, mutates_state=True))
     reg.register(ToolSpec("spotify_queue", "Add a song to the end of the Spotify queue without interrupting what is playing.",
                           PlayArgs, low, HOUSEHOLD, _guarded(spotify_queue), rate_limit_per_min=20, timeout_s=35.0,
-                          returns_untrusted=True))
+                          returns_untrusted=True, mutates_state=True))

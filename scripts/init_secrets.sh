@@ -25,6 +25,15 @@ if [ ! -e secrets/wake_device_token ]; then
   echo "Created empty secrets/wake_device_token; replace it with the token from 'create-device' (see wake/README.md)."
 fi
 
+# Internal secrets for the optional Eden Code harness. Both files must exist even when the harness is
+# disabled, because compose mounts them whenever the eden and code services are created.
+for name in code_harness_token code_model_token; do
+  if [ ! -s "secrets/$name" ]; then
+    python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())" > "secrets/$name"
+    echo "Generated secrets/$name"
+  fi
+done
+
 ask() {  # name, prompt
   if [ -s "secrets/$1" ]; then echo "secrets/$1 already set (delete the file to change it)."; return; fi
   read -r -s -p "$2 (press Enter to skip): " value; echo

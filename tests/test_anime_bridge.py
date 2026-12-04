@@ -149,6 +149,76 @@ def test_kaa_v3_catalogue_episodes_and_sessions(bridge):
     assert bridge.kaa_episode("kaa-solo-leveling-ep-2-second") == ("solo-leveling", 2, "second")
 
 
+def test_stream_hosts_are_narrow_and_ignore_unlisted_mega_hosts(bridge):
+    assert bridge.kaa_stream_url("https://st1.cdn.xyz/a.ts") == "https://st1.cdn.xyz/a.ts"
+    assert bridge.kaa_stream_url("https://st1.a.b.xyz/a.ts") is None
+    assert bridge.kaa_stream_url("https://st1.cdn.example/a.ts") is None
+    mega = "https://fetch.nexabloom.top/anime/" + "a" * 32 + "/" + "b" * 32 + "/master.m3u8"
+    assert bridge.kaa_stream_url(mega) == mega
+    evil = "https://evil.example/anime/" + "a" * 32 + "/" + "b" * 32 + "/master.m3u8"
+    assert bridge.kaa_stream_url(evil) is None
+
+
+def test_safe_redirects_recheck_each_hop(bridge, monkeypatch):
+    async def public(host):
+        return None
+
+    monkeypatch.setattr(bridge, "_require_public_host", public)
+
+    class Reply:
+        def __init__(self, status, location=None):
+            self.status_code = status
+            self.headers = {"location": location} if location else {}
+
+    class FakeClient:
+        def __init__(self, replies):
+            self.replies = list(replies)
+            self.urls = []
+
+        async def get(self, url, follow_redirects=False, **kwargs):
+            assert follow_redirects is False
+            self.urls.append(url)
+            return self.replies.pop(0)
+
+    allowed = FakeClient([Reply(302, "https://kaa.si/b"), Reply(200)])
+    assert bridge.asyncio.run(bridge._safe_request(
+        allowed, "GET", "https://kaa.lt/a", bridge.kaa_page_url)).status_code == 200
+    assert allowed.urls == ["https://kaa.lt/a", "https://kaa.si/b"]
+
+    blocked = FakeClient([Reply(302, "https://evil.example/b"), Reply(200)])
+    with pytest.raises(ValueError):
+        bridge.asyncio.run(bridge._safe_request(
+            blocked, "GET", "https://kaa.lt/a", bridge.kaa_page_url))
+    assert blocked.urls == ["https://kaa.lt/a"]
+
+
+def test_private_redirect_targets_are_refused(bridge, monkeypatch):
+    async def only_fixed_public(host):
+        if host != "hls.krussdomi.com":
+            raise ValueError("not public")
+
+    monkeypatch.setattr(bridge, "_require_public_host", only_fixed_public)
+
+    class Reply:
+        def __init__(self, status, location=None):
+            self.status_code = status
+            self.headers = {"location": location} if location else {}
+
+    class FakeClient:
+        async def get(self, url, follow_redirects=False, **kwargs):
+            return Reply(302, "https://st1.evil.xyz/seg.ts")
+
+    with pytest.raises(ValueError):
+        bridge.asyncio.run(bridge._safe_request(
+            FakeClient(), "GET", "https://hls.krussdomi.com/a.m3u8", bridge.kaa_stream_url))
+
+
+def test_bridge_never_follows_redirects_automatically(bridge):
+    source = (ROOT / "services" / "anime-bridge" / "main.py").read_text(encoding="utf-8")
+    assert "follow_redirects=True" not in source
+    assert "allow_redirects=True" not in source
+
+
 def test_cat_player_extracts_signed_hls_and_rewrites_playlists(bridge):
     props = {"manifest": [0, "https://hls.krussdomi.com/manifest/abc/master.m3u8"],
              "subtitles": [1, [{"src": [0, "https://subst.krussdomi.com/en.vtt"],

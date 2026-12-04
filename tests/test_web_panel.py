@@ -398,14 +398,15 @@ def test_code_harness_tab_is_neutral_and_cli_shaped():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert '<button data-tab="code" id="code-tab" hidden data-tip="Code">' in html
     tab = html[html.index('id="tab-code"'):html.index('id="tab-settings"')]
-    for control in ("code-status", "code-output", "code-jobs", "code-form", "code-prompt", "code-send", "code-cancel"):
+    for control in ("code-status", "code-output", "code-jobs", "code-form", "code-prompt", "code-pass", "code-send", "code-cancel"):
         assert f'id="{control}"' in tab
+    assert 'id="code-pass" class="code-pass" type="password"' in tab
     assert "<strong>Eden Code</strong>" in tab and "Model: Eden" in tab
     for banned in ("Claude", "OpenAI", "Gemini", "OpenCode", "Groq", "OpenRouter"):
         assert banned not in tab
     assert "$('code-tab').hidden = !me.code_enabled" in js
     assert "if (parent === 'code') loadCode(); else stopCodePoll();" in js
-    assert "api('/code/run', { method: 'POST', body: { prompt } })" in js
+    assert "api('/code/run', { method: 'POST', body: { prompt, passphrase } })" in js
     assert "textContent: String(text)" in js
     code = "\n".join(line for line in js.splitlines() if not line.lstrip().startswith("//"))
     assert "innerHTML" not in code and "insertAdjacentHTML" not in code

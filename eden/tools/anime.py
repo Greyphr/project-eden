@@ -156,10 +156,10 @@ def register(reg: ToolRegistry) -> None:
                           WatchingArgs, Risk.LOW, HOUSEHOLD, anime_watching, enabled=anime_ready))
     reg.register(ToolSpec("anime_track", "Remember an anime this person is watching, and the episode they have reached. "
                           "Use it when they say they started, are watching, or finished an episode of an anime.",
-                          TrackArgs, Risk.LOW, HOUSEHOLD, anime_track, **gate))
+                          TrackArgs, Risk.LOW, HOUSEHOLD, anime_track, **gate, mutates_state=True))
     reg.register(ToolSpec("anime_latest", "Check whether a newer episode of an anime is out, or of everything they are "
                           "watching. Reports the newest episode and how many they have not watched.",
                           LatestArgs, Risk.LOW, HOUSEHOLD, anime_latest, timeout_s=30.0, **gate))
     reg.register(ToolSpec("anime_play", "Open an anime episode in the Anime page so the person can watch it. Use it when "
                           "they ask you to play or put on an anime. With no episode it continues where they left off.",
-                          PlayArgs, Risk.LOW, HOUSEHOLD, anime_play, timeout_s=30.0, **gate))
+                          PlayArgs, Risk.LOW, HOUSEHOLD, anime_play, timeout_s=30.0, **gate, mutates_state=True))

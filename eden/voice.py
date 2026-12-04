@@ -320,7 +320,7 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
                                          weather_enabled=s.home_lat is not None and s.home_lon is not None)
     tools = registry.declarations(acting.role, max_risk=Risk.LOW, services=services)
     url = s.live_ws_url  # the key travels in a header; keep it out of URLs entirely
-    state = {"tainted": False, "in": "", "out": ""}
+    state = {"tainted": False, "next_turn": False, "in": "", "out": ""}
     session_started = time.monotonic()
     audio = {"turn_bytes": 0, "first_audio_ms": None, "interrupted": False}  # counts only; PCM is never stored
     tool_tasks: dict[str, asyncio.Task] = {}   # Gemini call id -> its task, so cancellations can find it
@@ -421,6 +421,7 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
                     continue
                 ctl = json.loads(msg["text"])
                 if ctl.get("type") == "text" and isinstance(ctl.get("text"), str):
+                    state["tainted"], state["next_turn"] = False, False   # a new typed turn starts clean
                     command_activity(awaiting=True)
                     await update_command()
                     await up.send(json.dumps({"realtimeInput": {"text": ctl["text"][:2000]}}))
@@ -541,6 +542,8 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
                     if audio["first_audio_ms"] is None:
                         audio["first_audio_ms"] = int((time.monotonic() - session_started) * 1000)
             if (t := (sc.get("inputTranscription") or {}).get("text")):
+                if state["next_turn"]:   # this speech starts a fresh turn, so drop last turn's taint
+                    state["tainted"], state["next_turn"] = False, False
                 state["in"] += t
                 command_activity(awaiting=True)
                 await ws.send_json({"type": "transcript", "who": "you", "text": t})
@@ -548,10 +551,12 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
                 state["out"] += t
                 await ws.send_json({"type": "transcript", "who": "eden", "text": t})
             if sc.get("interrupted"):
+                state["tainted"], state["next_turn"] = False, False   # barge-in starts a new turn
                 audio["interrupted"] = True
                 command_activity(awaiting=True)   # the person is talking over the answer
                 await ws.send_json({"type": "interrupted"})
             if sc.get("turnComplete"):
+                state["next_turn"] = True   # taint lasts until the person actually speaks again
                 if not audio["interrupted"]:
                     command_activity(awaiting=False)
                 await update_command()

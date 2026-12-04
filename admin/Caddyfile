@@ -27,6 +27,13 @@
 			flush_interval -1
 		}
 	}
+	handle /api/profile* {
+		# Profile images up to 2 MB (base64 ~2.7M chars). Separate limit so the generic 1 MB cap doesn't apply.
+		request_body {
+			max_size 3MB
+		}
+		reverse_proxy eden:8000
+	}
 	handle /api/* {
 		# Voice enrolment clips are at most 16 s of 16 kHz PCM16 (~512 KB).
 		request_body {

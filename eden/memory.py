@@ -21,6 +21,8 @@ MAX_FACT_CHARS = 500
 MAX_FACTS_PER_USER = 1000
 MAX_UNTRUSTED_FACTS = 100   # facts saved after web content was read; capped so an injected page cannot fill the quota
 MAX_SUMMARY_CHARS = 1200
+MAX_MESSAGES_PER_USER = 5000   # hard cap on conversation history per user (prunes oldest)
+MESSAGE_RETENTION_DAYS = 90    # messages older than this are pruned
 
 CATEGORIES = ("general", "preference", "person", "project", "habit", "experience", "goal", "music", "personality")
 
@@ -86,6 +88,21 @@ class MemoryStore:
             rows = c.execute("SELECT role, content, channel, created_at FROM messages WHERE user_id=? "
                              "ORDER BY id DESC LIMIT ?", (user_id, limit)).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def prune_messages(self, user_id: int, max_messages: int = MAX_MESSAGES_PER_USER,
+                       max_age_days: int = MESSAGE_RETENTION_DAYS) -> int:
+        """Delete old messages beyond retention limits. Returns number of messages deleted."""
+        cutoff_ts = time.time() - (max_age_days * 86400)
+        with self.db.tx() as c:
+            # First delete by age
+            c.execute("DELETE FROM messages WHERE user_id=? AND created_at < ?", (user_id, cutoff_ts))
+            age_deleted = c.rowcount
+            # Then enforce hard cap (keep newest)
+            c.execute("DELETE FROM messages WHERE user_id=? AND id NOT IN "
+                      "(SELECT id FROM messages WHERE user_id=? ORDER BY id DESC LIMIT ?)",
+                      (user_id, user_id, max_messages))
+            cap_deleted = c.rowcount
+        return age_deleted + cap_deleted
 
     # --- long-term facts ------------------------------------------------------
     def add_fact(self, user_id: int, text: str, source: str, trusted: bool,
@@ -221,3 +238,14 @@ class MemoryStore:
     def delete_summary(self, user_id: int, summary_id: int) -> bool:
         with self.db.tx() as c:
             return c.execute("DELETE FROM summaries WHERE id=? AND user_id=?", (summary_id, user_id)).rowcount > 0
+
+    def delete_message(self, user_id: int, message_id: int) -> bool:
+        """Delete a single message by id (for 'forget everything' tool)."""
+        with self.db.tx() as c:
+            return c.execute("DELETE FROM messages WHERE id=? AND user_id=?", (message_id, user_id)).rowcount > 0
+
+    def delete_all_messages(self, user_id: int) -> int:
+        """Delete all conversation history for a user (for 'forget everything'). Returns count deleted."""
+        with self.db.tx() as c:
+            c.execute("DELETE FROM messages WHERE user_id=?", (user_id,))
+            return c.rowcount

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from .db import Database
 from .profile import ProfileImage, is_kind
 from .security import hash_passphrase, new_token, token_hash, verify_passphrase
+import asyncio
 
 ROLES = ("owner", "family", "guest")
 
@@ -65,17 +66,20 @@ class UserStore:
 
     def get(self, user_id: int) -> User | None:
         with self.db.connect() as c:
-            row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            row = c.execute("SELECT id, name, display_name, role, preferred_name, banner_at, pfp_at "
+                            "FROM users WHERE id=?", (user_id,)).fetchone()
         return _user(row) if row else None
 
     def get_owner(self) -> User | None:
         with self.db.connect() as c:
-            row = c.execute("SELECT * FROM users WHERE role='owner'").fetchone()
+            row = c.execute("SELECT id, name, display_name, role, preferred_name, banner_at, pfp_at "
+                            "FROM users WHERE role='owner'").fetchone()
         return _user(row) if row else None
 
     def list_users(self) -> list[User]:
         with self.db.connect() as c:
-            return [_user(r) for r in c.execute("SELECT * FROM users ORDER BY id")]
+            return [_user(r) for r in c.execute("SELECT id, name, display_name, role, preferred_name, banner_at, pfp_at "
+                                                 "FROM users ORDER BY id")]
 
     def update_profile(self, user_id: int, **changes) -> User:
         """Edit the profile only. The login name, role and passphrase are deliberately not editable here."""
@@ -117,15 +121,16 @@ class UserStore:
             return None
         return row[0], row[1]
 
-    def authenticate(self, name: str, passphrase: str) -> User:
+    async def authenticate(self, name: str, passphrase: str) -> User:
         """The (slow) argon2 check runs OUTSIDE any write transaction, so a flood of login attempts cannot hold the
         database write lock. Only the short counter update takes it, and it re-reads the counter inside the lock."""
         now = time.time()
         with self.db.connect() as c:
-            row = c.execute("SELECT * FROM users WHERE name=?", (name.strip(),)).fetchone()
+            row = c.execute("SELECT id, name, display_name, role, preferred_name, banner_at, pfp_at, pass_hash, "
+                            "failed_count, locked_until FROM users WHERE name=?", (name.strip(),)).fetchone()
         locked = bool(row and row["locked_until"] > now)
         # A locked or unknown account still costs one argon2 verification, to keep timing similar.
-        ok = verify_passphrase(None if (locked or not row) else row["pass_hash"], passphrase)
+        ok = await verify_passphrase(None if (locked or not row) else row["pass_hash"], passphrase)
         if ok:
             with self.db.tx() as c:
                 c.execute("UPDATE users SET failed_count=0, locked_until=0 WHERE id=?", (row["id"],))
@@ -138,14 +143,14 @@ class UserStore:
                           (0 if lock_until else failed, lock_until, row["id"]))
         raise AuthError("Invalid credentials or account temporarily locked.")
 
-    def check_passphrase(self, user_id: int, passphrase: str) -> bool:
+    async def check_passphrase(self, user_id: int, passphrase: str) -> bool:
         """Step-up check used to approve risky actions. Counts toward lockout like a login."""
         with self.db.connect() as c:
             row = c.execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
         if not row:
             return False
         try:
-            self.authenticate(row["name"], passphrase)
+            await self.authenticate(row["name"], passphrase)
             return True
         except AuthError:
             return False
@@ -163,7 +168,9 @@ class UserStore:
         if not token:
             return None
         with self.db.connect() as c:
-            row = c.execute("SELECT s.csrf, s.expires_at, u.* FROM sessions s JOIN users u ON u.id=s.user_id "
+            row = c.execute("SELECT s.csrf, s.expires_at, u.id, u.name, u.display_name, u.role, "
+                            "u.preferred_name, u.banner_at, u.pfp_at "
+                            "FROM sessions s JOIN users u ON u.id=s.user_id "
                             "WHERE s.token_hash=?", (token_hash(token),)).fetchone()
         if not row or row["expires_at"] < time.time():
             return None

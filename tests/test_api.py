@@ -108,6 +108,32 @@ def test_approval_flow_over_api(make_client):
     assert s.memory.list_facts(1) == []
 
 
+def test_code_run_requires_passphrase(make_client):
+    c, s = make_client([])
+
+    class StubCode:
+        enabled = True
+
+        def __init__(self):
+            self.prompts = []
+
+        async def submit(self, prompt):
+            self.prompts.append(prompt)
+            return {"ok": True, "id": "job1"}
+
+    stub = StubCode()
+    s.code = stub
+    h = login(c)
+    assert c.post("/api/code/run", json={"prompt": "fix it"}, headers=h).status_code == 422
+    assert c.post("/api/code/run", json={"prompt": "fix it", "passphrase": "wrong wrong wrong"},
+                  headers=h).status_code == 403
+    assert stub.prompts == []
+    assert any(e["action"] == "code.run_refused" for e in s.audit.tail())
+    assert c.post("/api/code/run", json={"prompt": "fix it", "passphrase": PASS},
+                  headers=h).status_code == 200
+    assert stub.prompts == ["fix it"]
+
+
 def test_notifications_bundle_approvals_manga_and_todos(make_client):
     c, s = make_client([call("gemini", "forget_all_facts", {}), text("gemini", "Please approve it in the panel.")])
     h = login(c)

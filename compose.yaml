@@ -82,10 +82,16 @@ services:
       retries: 5
 
   proxy:                      # optional outbound HTTP proxy for eden egress (set OUTBOUND_PROXY in .env)
-    image: vimagick/tinyproxy:latest
-    restart: unless-stopped
+    <<: *hardened
+    # vimagick/tinyproxy:latest -> sha256:72b441b95ee1e641af948f68f09492f9f795ead72b73954414e339168c98ad8c
+    image: vimagick/tinyproxy@sha256:72b441b95ee1e641af948f68f09492f9f795ead72b73954414e339168c98ad8c
     mem_limit: 64m
     cpus: 0.25
+    tmpfs:
+      - /tmp:size=16m
+    volumes:
+      - ./services/tinyproxy/tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro
+      - ./services/tinyproxy/filter:/etc/tinyproxy/filter:ro
     networks: [egress_net]
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8888 || exit 1"]
@@ -94,12 +100,15 @@ services:
       retries: 5
 
   anime-bridge:               # optional bridge for anime scraping; set ANIME_BRIDGE_URL=http://anime-bridge:8787
+    <<: *hardened
     build:
       context: ./services/anime-bridge
-    restart: unless-stopped
     mem_limit: 256m
     cpus: 0.5
+    tmpfs:
+      - /tmp:size=64m
     environment:
+      HOME: /tmp
       ANIME_BASE: ${ANIME_BASE:-https://kaa.lt}
       KAA_BASE: ${KAA_BASE:-https://kaa.lt}
       OUTBOUND_PROXY: ${ANIME_BRIDGE_PROXY:-}
@@ -110,13 +119,42 @@ services:
       timeout: 5s
       retries: 5
 
-  code:
+  code:                        # Eden-facing control + model proxy; holds provider key
     <<: *hardened
+    image: eden-code:local
     build:
       context: .
       dockerfile: services/code-harness/Dockerfile
       args:
         CODE_BINARY_URL: ${CODE_BINARY_URL:-}
+        CODE_BINARY_SHA256: ${CODE_BINARY_SHA256:-}
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:size=32m
+    environment:
+      HOME: /tmp
+      CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
+      CODE_MODEL_TOKEN_FILE: /run/secrets/code_model_token
+      CODE_UPSTREAM: ${CODE_UPSTREAM:-}
+      CODE_UPSTREAM_KEY_FILE: ${CODE_UPSTREAM_KEY_FILE:-}
+      CODE_MODEL: ${CODE_MODEL:-eden-code}
+      CODE_RUNNER_URL: http://code-agent:9300
+    secrets: [code_harness_token, code_model_token, groq_api_key]
+    networks: [back_net, egress_net, code_net]
+    command: ["uvicorn", "proxy:app", "--host", "0.0.0.0", "--port", "9300"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      code-agent:
+        condition: service_healthy
+
+  code-agent:                  # sandboxed runner: no provider key, no back_net, no egress
+    <<: *hardened
+    image: eden-code:local
     mem_limit: 1g
     cpus: 1.5
     pids_limit: 512
@@ -134,15 +172,14 @@ services:
       OPENCODE_DISABLE_MODELS_FETCH: "true"
       OPENCODE_DISABLE_PRUNE: "true"
       OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
-      CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
-      CODE_UPSTREAM: ${CODE_UPSTREAM:-}
-      CODE_UPSTREAM_KEY_FILE: ${CODE_UPSTREAM_KEY_FILE:-}
+      CODE_MODEL_TOKEN_FILE: /run/secrets/code_model_token
+      CODE_PROXY_BASE: http://code:9300/v1
       CODE_MODEL: ${CODE_MODEL:-eden-code}
-    secrets: [code_harness_token, groq_api_key]
+    secrets: [code_model_token]
     volumes:
       - code_workspace:/workspace
       - code_home:/home/eden     # persistent, disk-backed agent home (sessions/snapshots)
-    networks: [back_net, egress_net]
+    networks: [code_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/health', timeout=3)"]
       interval: 15s
@@ -171,6 +208,8 @@ networks:
     internal: true            # eden <-> panel only, no internet
   voice_net:
     internal: true            # eden <-> speaker/wake only, no internet
+  code_net:
+    internal: true            # code proxy <-> code-agent only, no internet
   egress_net: {}              # only eden joins this to reach Gemini / Groq / OpenRouter / OpenAI / Spotify (allowlisted in code)
   front_net: {}               # lets the panel publish its one port
 
@@ -189,6 +228,8 @@ secrets:
     file: ./secrets/wake_internal_token
   code_harness_token:
     file: ./secrets/code_harness_token
+  code_model_token:
+    file: ./secrets/code_model_token
 
 volumes:
   eden_data:

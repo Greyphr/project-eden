@@ -39,9 +39,12 @@ def to_contents(messages: list[Message], provider: str = "gemini") -> list[dict]
 class GeminiProvider:
     """One Gemini model. Make a second instance with another model (name 'gemini-backup') as a same-key fallback."""
 
-    def __init__(self, settings: Settings, http: EgressClient, model: str | None = None, name: str = "gemini"):
+    def __init__(self, settings: Settings, http: EgressClient, model: str | None = None, name: str = "gemini",
+                 timeout: float | None = None):
         self.s, self.http, self.name = settings, http, name
         self.model = model or settings.gemini_model
+        # Longer default timeout for reasoning models (they need more time to think)
+        self._timeout = timeout or (300.0 if "thinking" in self.model.lower() or "reasoning" in self.model.lower() else 60.0)
 
     @property
     def available(self) -> bool:
@@ -53,7 +56,7 @@ class GeminiProvider:
             body["tools"] = [{"functionDeclarations": tools}]
         url = f"{BASE}/models/{self.model}:generateContent"
         try:
-            r = await self.http.post(url, json=body, headers={"x-goog-api-key": self.s.gemini_api_key})
+            r = await self.http.post(url, json=body, headers={"x-goog-api-key": self.s.gemini_api_key}, timeout=self._timeout)
         except httpx.TimeoutException:
             # No answer in time usually means the model is overloaded: fail over now instead of waiting again.
             raise ProviderError(f"{self.model} gave no answer in time (it may be overloaded)", retryable=False) from None

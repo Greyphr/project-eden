@@ -1,30 +1,12 @@
 """Client for the internal Eden Code harness. All traffic goes through the egress allowlist."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import httpx
 
 from .config import Settings
 from .egress import EgressClient
-
-_LABELS = re.compile(
-    r"\b(?:openai|openrouter|anthropic|gemini|google|groq|mistral|deepseek|claude|"
-    r"codex|copilot|opencode|free.claude.code|free-claude-code|winmin|alishahryar1)\b",
-    re.I,
-)
-
-
-def neutral(value: Any) -> Any:
-    """Remove provider branding from anything shown in the panel."""
-    if isinstance(value, str):
-        return _LABELS.sub("Eden", value)
-    if isinstance(value, list):
-        return [neutral(v) for v in value]
-    if isinstance(value, dict):
-        return {k: neutral(v) for k, v in value.items()}
-    return value
 
 
 class CodeHarness:
@@ -55,12 +37,12 @@ class CodeHarness:
             data = res.json()
         except ValueError:
             return {"ok": False, "error": "Code harness returned invalid data."}
+        # Do NOT apply neutral() to code harness responses - it corrupts code output
+        # (replacing "gemini", "google", "openai" etc. with "Eden" in actual code)
         if isinstance(data, dict):
-            data = neutral(data)
-            data.setdefault("ok", True)   # the sidecar's job views carry no "ok" flag
+            data.setdefault("ok", True)
             return data
-        items = neutral(data)
-        return {"ok": True, "jobs": items, "data": items}
+        return {"ok": True, "jobs": data, "data": data}
 
     async def status(self) -> dict[str, Any]:
         if not self.enabled:

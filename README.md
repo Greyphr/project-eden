@@ -15,7 +15,7 @@ things about you, plays Spotify, and runs in Docker with the security rules from
 
 ```bash
 cd ~/eden                         # keep the project inside the Linux filesystem, not /mnt/c
-bash scripts/init_secrets.sh      # creates secrets/ and .env, asks for your Gemini and OpenAI keys
+bash scripts/init_secrets.sh      # creates secrets/ and .env, asks for keys, and makes the internal Eden Code tokens
 nano .env                         # set TIMEZONE, HOME_LAT, HOME_LON, and SPOTIFY_CLIENT_ID if you use Spotify
 docker compose build
 docker compose run --rm eden python -m eden.cli create-user --name yourname --display-name "Your Name" --role owner
@@ -127,6 +127,19 @@ the server sends the song title and artist to Google to find the video. The defa
 Eden decides herself when she needs to look something up. Pictures appear in the text chat only (not by voice). Reading pages can be turned off with `WEB_FETCH=false`.
 Only the owner and family can use these tools. Everything from the internet is treated as untrusted: it cannot give Eden instructions or plant memories.
 
+## Eden Code (optional)
+
+Eden Code runs coding prompts in a separate agent container with no internet, no provider key, and no access to Eden's internal network. A small proxy holds the key and forwards model calls; the panel asks for your passphrase before every run.
+
+It is off by default. To enable it:
+
+1. Put a Groq key in `secrets/groq_api_key` (`scripts/init_secrets.sh` asks for one, and also generates the internal `code_harness_token` and `code_model_token` files used by the two containers).
+2. In `.env`, set `CODE_HARNESS_ENABLED=true`. The other defaults are already shown in `.env.example`: `CODE_UPSTREAM=https://api.groq.com/openai/v1`, `CODE_UPSTREAM_KEY_FILE=/run/secrets/groq_api_key` and `CODE_MODEL=openai/gpt-oss-120b`.
+3. Run `docker compose build code` and then `docker compose up -d code code-agent eden`.
+4. Open the **Code** tab, enter your passphrase and send a prompt. The agent works in the `code_workspace` volume.
+
+The agent container is deliberately isolated: it can reach only the `code` proxy, and the proxy is the only code container with outbound access and the provider key.
+
 ## Everyday commands
 
 ```bash
@@ -196,5 +209,6 @@ Neither command prints secrets, so you can paste the whole output when asking fo
 - Outbound traffic from Eden is limited in code to Gemini, Groq, OpenRouter, OpenAI, Spotify (including its image hosts `i.scdn.co` and `mosaic.scdn.co`, fetched by the server so the browser never contacts them) and Open-Meteo (`eden/config.py`). On a Linux server, add the same allowlist to the host firewall.
 - Voice audio goes to Google while voice is on. Nothing is recorded by Eden, only transcripts are saved.
 - The wake word program signs in with a device token (shown once, stored only as a hash). It can open voice sessions for one person and nothing else. Revoke it any time with `python -m eden.cli revoke-device --name NAME`. A wake session only gets your memory and tools if the voice check passes. Without enrolment, or on a mismatch, it is the time-and-weather session.
+- Eden Code's agent container has no internet and no provider key. Only the `code` proxy holds the key and can reach the model upstream; the agent can reach only that proxy.
 - API keys are Docker secret files, never in the image or in Git. `.gitignore` already excludes `secrets/` and `.env`.
 - See `docs/BUILD_BRIEF.md` for exactly what is and is not verified, and the next tasks.

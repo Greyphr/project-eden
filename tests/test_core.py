@@ -1,19 +1,20 @@
+import asyncio
 import json
 import time
 
 import pytest
 
 from eden.audit import AuditLog
-from eden.egress import EgressBlocked, check_url
+from eden.egress import EgressBlocked, EgressClient, check_url
 from eden.security import RateLimiter, Vault, hash_passphrase, verify_passphrase
 from eden.users import AuthError
 from tests.conftest import PASS
 
 
-def test_passphrase_hash_and_min_length():
+async def test_passphrase_hash_and_min_length():
     h = hash_passphrase(PASS)
-    assert verify_passphrase(h, PASS) and not verify_passphrase(h, "wrong passphrase!!")
-    assert not verify_passphrase(None, PASS)  # unknown user can never succeed
+    assert await verify_passphrase(h, PASS) and not await verify_passphrase(h, "wrong passphrase!!")
+    assert not await verify_passphrase(None, PASS)  # unknown user can never succeed
     with pytest.raises(ValueError):
         hash_passphrase("short")
 
@@ -50,14 +51,14 @@ def test_audit_chain_detects_deleted_entry(services):
     assert services.audit.verify()[0] is False
 
 
-def test_login_lockout_and_generic_errors(services, owner):
+async def test_login_lockout_and_generic_errors(services, owner):
     with pytest.raises(AuthError):
-        services.users.authenticate("nobody", PASS)
+        await services.users.authenticate("nobody", PASS)
     for _ in range(3):
         with pytest.raises(AuthError):
-            services.users.authenticate("ada", "wrong wrong wrong")
+            await services.users.authenticate("ada", "wrong wrong wrong")
     with pytest.raises(AuthError):  # now locked: even the right passphrase fails
-        services.users.authenticate("ada", PASS)
+        await services.users.authenticate("ada", PASS)
 
 
 def test_only_one_owner(services, owner):
@@ -107,3 +108,12 @@ def test_egress_allowlist():
     for bad in ("https://evil.example.com/x", "https://api.openai.com.evil.com/x", "file:///etc/passwd", "ftp://api.openai.com"):
         with pytest.raises(EgressBlocked):
             check_url(bad, allowed)
+
+
+def test_egress_direct_for_internal_bridge_when_proxy_configured():
+    client = EgressClient(frozenset({"anime-bridge", "api.openai.com"}), proxy="http://proxy:8888")
+    try:
+        assert client._client_for("http://anime-bridge:8787/health") is client._direct
+        assert client._client_for("https://api.openai.com/v1/responses") is client._client
+    finally:
+        asyncio.run(client.aclose())

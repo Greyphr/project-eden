@@ -157,46 +157,46 @@ def test_real_commands_still_work(sentence, tool):
 PASS = "correct horse battery"
 
 
-def test_login_check_does_not_hold_the_database_write_lock(tmp_path, monkeypatch):
+async def test_login_check_does_not_hold_the_database_write_lock(tmp_path, monkeypatch):
     """The slow password hash must run outside the write transaction. If it does not, the write below blocks for the
     10 s database timeout and raises 'database is locked' instead of the expected AuthError."""
     db = Database(tmp_path / "u.sqlite3")
     users = UserStore(db, max_failed=3)
     users.create_user("ada", "Ada", "owner", PASS)
 
-    def hash_check_that_also_writes(stored, passphrase):
+    async def hash_check_that_also_writes(stored, passphrase):
         with db.tx() as c:
             c.execute("UPDATE users SET display_name=display_name")
         return False
 
-    monkeypatch.setattr("eden.users.verify_passphrase", hash_check_that_also_writes)
+    monkeypatch.setattr("eden.security.verify_passphrase", hash_check_that_also_writes)
     with pytest.raises(AuthError):
-        users.authenticate("ada", "wrong wrong wrong")
+        await users.authenticate("ada", "wrong wrong wrong")
 
 
-def test_lockout_still_works_and_a_correct_passphrase_is_refused_while_locked(tmp_path):
+async def test_lockout_still_works_and_a_correct_passphrase_is_refused_while_locked(tmp_path):
     users = UserStore(Database(tmp_path / "u.sqlite3"), max_failed=3)
     users.create_user("ada", "Ada", "owner", PASS)
     for _ in range(3):
         with pytest.raises(AuthError):
-            users.authenticate("ada", "wrong wrong wrong")
+            await users.authenticate("ada", "wrong wrong wrong")
     with pytest.raises(AuthError):
-        users.authenticate("ada", PASS)                             # locked
+        await users.authenticate("ada", PASS)                             # locked
     assert users.set_passphrase("ada", "a brand new passphrase")    # the CLI reset clears the lock
-    assert users.authenticate("ada", "a brand new passphrase").name == "ada"
+    assert (await users.authenticate("ada", "a brand new passphrase")).name == "ada"
 
 
-def test_failed_logins_below_the_limit_are_counted_and_reset_by_success(tmp_path):
+async def test_failed_logins_below_the_limit_are_counted_and_reset_by_success(tmp_path):
     users = UserStore(Database(tmp_path / "u.sqlite3"), max_failed=3)
     users.create_user("ada", "Ada", "owner", PASS)
     for _ in range(2):
         with pytest.raises(AuthError):
-            users.authenticate("ada", "wrong wrong wrong")
-    assert users.authenticate("ada", PASS).name == "ada"
+            await users.authenticate("ada", "wrong wrong wrong")
+    assert (await users.authenticate("ada", PASS)).name == "ada"
     for _ in range(2):                                               # the counter was reset, so two more still do not lock
         with pytest.raises(AuthError):
-            users.authenticate("ada", "wrong wrong wrong")
-    assert users.authenticate("ada", PASS).name == "ada"
+            await users.authenticate("ada", "wrong wrong wrong")
+    assert (await users.authenticate("ada", PASS)).name == "ada"
 
 
 def test_set_passphrase_for_an_unknown_name_reports_failure(tmp_path):

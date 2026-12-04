@@ -350,7 +350,7 @@ def test_top_tracks_follow_the_chosen_range_and_reject_anything_else(panel):
 
 
 def test_playlists_and_top_are_for_the_household_only(panel):
-    c, _, _ = panel(); h = login(c, "gue")
+    c, _, _ = panel(); login(c, "gue")
     assert c.get("/api/spotify/playlists").status_code == 403 and c.get("/api/spotify/top").status_code == 403
 
 

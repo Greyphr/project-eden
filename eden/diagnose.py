@@ -25,7 +25,7 @@ from websockets.exceptions import ConnectionClosed
 from .audit import AuditLog
 from .config import Settings
 from .db import Database
-from .egress import EgressClient, EgressBlocked, check_url
+from .egress import EgressClient, check_url
 from .gateway import PolicyGateway
 from .llm.gemini import BASE, GeminiProvider
 from .llm.openai_compat import make_groq, make_openrouter

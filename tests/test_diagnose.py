@@ -8,7 +8,7 @@ from websockets.asyncio.server import serve
 
 from eden.cli import main
 from eden.config import Settings
-from eden.diagnose import (diagnostic_registry, render, render_tool_selftest, run_checks, run_tool_selftest)
+from eden.diagnose import (render, render_tool_selftest, run_checks, run_tool_selftest)
 from eden.tools import builtin, spotify
 from eden.tools.base import ToolRegistry
 from tests.helpers import FakeGemini, FakeSpeaker

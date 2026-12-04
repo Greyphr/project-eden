@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import html
 import logging
 import math
 import re
+import time
 from html.parser import HTMLParser
 from urllib.parse import quote, urlparse, urlunparse
 
@@ -276,10 +278,15 @@ class _Players(HTMLParser):
 
 
 class AnimeLibrary:
+    DETAILS_CACHE_SECONDS = 1800   # 30 min: anime details rarely change
+    EPISODES_CACHE_SECONDS = 300   # 5 min: new episodes added occasionally
+
     def __init__(self, base_url: str, http: EgressClient, enabled: bool = True, bridge_url: str = ""):
         self.base = (base_url or "https://kaa.lt").rstrip("/")
         self.http, self.enabled = http, enabled
         self.bridge = bridge_url.rstrip("/")
+        self._details_cache: dict[str, tuple[float, dict]] = {}
+        self._episodes_cache: dict[str, tuple[float, dict]] = {}
 
     def _bases(self) -> list[str]:
         bases = [self.base]
@@ -482,13 +489,22 @@ class AnimeLibrary:
             params["paged"] = page
         return self._titles(self._card_rows(await self._html("/", params)))
 
-    async def airing(self, page: int = 1) -> list[dict]:
+    AIRING_CACHE_SECONDS = 180   # the airing list barely changes, so reuse it: opening the tab is then instant
+
+    async def airing(self, page: int = 1, refresh: bool = False) -> list[dict]:
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
+        cache = self.__dict__.setdefault("_airing_cache", {})
+        hit = cache.get(page)
+        if hit and not refresh and time.monotonic() - hit[0] < self.AIRING_CACHE_SECONDS:
+            return copy.deepcopy(hit[1])
         if self.bridge:
-            return self._titles(await self._bridge_json("/airing", {"page": page}))
-        params = {"status": "", "type": "", "order": "update", "page": page}
-        return self._titles(self._card_rows(await self._html("/series/", params)))
+            rows = self._titles(await self._bridge_json("/airing", {"page": page}))
+        else:
+            params = {"status": "", "type": "", "order": "update", "page": page}
+            rows = self._titles(self._card_rows(await self._html("/series/", params)))
+        cache[page] = (time.monotonic(), copy.deepcopy(rows))
+        return rows
 
     async def details(self, session: str) -> dict:
         ident = _slug(session)
@@ -496,11 +512,18 @@ class AnimeLibrary:
             raise AnimeError("That anime link is not valid.")
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
+        # Check cache
+        hit = self._details_cache.get(ident)
+        if hit and time.monotonic() - hit[0] < self.DETAILS_CACHE_SECONDS:
+            return copy.deepcopy(hit[1])
         if self.bridge:
-            return self._details_view(await self._bridge_json("/details", {"session": ident}), ident)
-        parser = _Details()
-        parser.feed(await self._html(f"/series/{ident}/"))
-        return self._details_view(parser.data, ident)
+            data = self._details_view(await self._bridge_json("/details", {"session": ident}), ident)
+        else:
+            parser = _Details()
+            parser.feed(await self._html(f"/series/{ident}/"))
+            data = self._details_view(parser.data, ident)
+        self._details_cache[ident] = (time.monotonic(), copy.deepcopy(data))
+        return data
 
     async def episodes(self, session: str, page: int = 1, full: bool = False) -> dict:
         ident = _slug(session)
@@ -508,6 +531,11 @@ class AnimeLibrary:
             raise AnimeError("That anime link is not valid.")
         if not self.enabled:
             raise AnimeError("Anime is turned off.")
+        # Cache full episode list (what the panel requests with all=1)
+        if full:
+            hit = self._episodes_cache.get(ident)
+            if hit and time.monotonic() - hit[0] < self.EPISODES_CACHE_SECONDS:
+                return copy.deepcopy(hit[1])
         if self.bridge:
             params = {"session": ident, "page": page}
             if full:
@@ -515,7 +543,9 @@ class AnimeLibrary:
             data = await self._bridge_json("/episodes", params)
             rows = self._episode_rows(data)
             if full:
-                return {"episodes": rows, "page": 1, "last_page": 1}
+                result = {"episodes": rows, "page": 1, "last_page": 1}
+                self._episodes_cache[ident] = (time.monotonic(), copy.deepcopy(result))
+                return result
             last = data.get("last_page") if isinstance(data, dict) else None
             if isinstance(last, int) and last >= 1:   # the bridge already paginated with its own page size
                 return {"episodes": rows, "page": page, "last_page": last}
@@ -524,7 +554,9 @@ class AnimeLibrary:
         parser.feed(await self._html(f"/series/{ident}/"))
         rows = self._episode_rows(parser.rows)
         if full:
-            return {"episodes": sorted(rows, key=lambda r: r["number"]), "page": 1, "last_page": 1}
+            result = {"episodes": sorted(rows, key=lambda r: r["number"]), "page": 1, "last_page": 1}
+            self._episodes_cache[ident] = (time.monotonic(), copy.deepcopy(result))
+            return result
         return self._page(rows, page)
 
     async def episode_list(self, session: str) -> list[dict]:

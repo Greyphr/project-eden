@@ -101,13 +101,13 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "notifications", "code", "owner", "settings"]
+    assert tabs == ["home", "chat", "media", "notifications", "code", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
-    # Media tabs are now at top level (media-tabs-top)
+    # Media has a sidebar button; its Music/Anime/YouTube/Manga sub-tabs sit in the top bar (media-tabs-top)
     for media in ("spotify", "youtube", "anime", "manga"):
         assert f'data-media="{media}"' in html
-    for settings in ("general", "voice", "history", "ai", "privacy", "integrations"):
+    for settings in ("general", "voice", "history", "ai", "memory", "privacy", "integrations"):
         assert f'data-settings="{settings}"' in html
     for widget in ("home-approvals", "home-chat", "home-form", "dial", "cmd-input", "toasts", "sp-list", "sp-search", "sp-sections", "sp-playlists-row", "sp-popular", "sp-overview-recent", "sp-top", "sp-recent", "sp-range", "sp-playlist-detail", "sp-playlist-tracks"):
         assert f'id="{widget}"' in html
@@ -546,7 +546,8 @@ def test_motion_shares_curves_animates_exits_and_respects_reduced_motion():
 
 def test_chat_box_has_plus_attach_menu_inside_it_next_to_send():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    box = html.split('<div class="chat-box">', 1)[1].split("</form>", 1)[0]
+    # Chat box now has id="chat-box" for drag-drop, plus attach-menu inside
+    box = html.split('<div class="chat-box" id="chat-box">', 1)[1].split("</form>", 1)[0]
     assert box.index('id="chat-input"') < box.index('id="attach-btn"') < box.index('type="submit"')
     for kind in ("document", "image", "file"):
         assert f'data-attach="{kind}"' in box and f'id="attach-{kind}"' in box
@@ -608,3 +609,30 @@ def test_escape_is_a_back_button_that_leaves_popups_and_fields_alone():
     assert "navStack.pop()" in back and "switchTab('home')" in back
     switch = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
     assert "navPush($('app').dataset.view)" in switch
+
+
+def test_every_element_id_the_panel_js_looks_up_exists_in_the_html():
+    # A missing id makes $('x') return null; a null at startup (e.g. $('x').addEventListener) aborts the
+    # rest of app.js, so the whole panel dies. Ids that JS builds itself are listed as dynamic.
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    in_html = set(re.findall(r'\bid="([^"]+)"', html))
+    used = set(re.findall(r"""(?:\$|getElementById)\(\s*['"]([A-Za-z0-9_\-]+)['"]\s*\)""", js))
+    assert used - in_html == set()
+
+
+def test_media_views_are_routed_from_the_top_bar_without_a_sidebar_button():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert "spotify: 'media', youtube: 'media', anime: 'media', manga: 'media'" in js
+    body = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
+    assert "#media-tabs-top button[data-media=" in body
+    for needle in ("showMedia(wanted)", "refreshSpotify(); spOpen();", "loadYouTube(); else closeYouTube();",
+                   "loadAnime(); else closeAnimePlayer();", "loadManga(); else mangaAutoStop();"):
+        assert needle in body
+    # Every data-go target that is a media view must be reachable through a top-bar button.
+    for go in re.findall(r'data-go="(spotify|youtube|anime|manga)"', html):
+        assert f'data-media="{go}"' in html
+    # The video offset / skip-point controls that app.js binds at startup are present.
+    for control in ("npf-sync", "npf-offset", "npf-cues-toggle", "npf-cue-editor", "cue-at", "cue-to", "cue-add", "cue-list"):
+        assert f'id="{control}"' in html

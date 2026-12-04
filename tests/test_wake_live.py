@@ -16,7 +16,7 @@ from websockets.asyncio.server import serve
 from eden.api import create_app
 from eden.config import Settings
 from tests.conftest import PASS, FakeProvider
-from tests.helpers import FakeGemini, make_pcm
+from tests.helpers import FakeGemini
 
 ORIGIN = "http://127.0.0.1:8080"
 WAKE_TOKEN = "internal-shared-secret"

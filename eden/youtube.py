@@ -9,6 +9,8 @@ import re
 import httpx
 
 from .egress import EgressClient
+from .llm.router import LLMRouter
+from .llm.types import Message
 
 SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -25,23 +27,54 @@ def _clean(text: object, limit: int) -> str:
 
 
 class YouTubeVideos:
-    def __init__(self, api_key: str, http: EgressClient):
+    def __init__(self, api_key: str, http: EgressClient, router: LLMRouter | None = None):
         self._key, self._http = api_key, http
+        self._router = router
         self._cache: dict[tuple[str, str], str | None] = {}
         self._search_cache: dict[tuple[str, str], list[dict]] = {}
+        self._ai_query_cache: dict[str, str] = {}
 
     @property
     def configured(self) -> bool:
         return bool(self._key)
 
+    async def _enhance_query_with_ai(self, title: str, artist: str) -> str:
+        """Use LLM to generate an optimized YouTube search query for a music video."""
+        if not self._router:
+            return f"{artist} {title} official video".strip()
+        cache_key = f"{artist}|{title}".casefold()
+        if cache_key in self._ai_query_cache:
+            return self._ai_query_cache[cache_key]
+        prompt = (
+            f"Generate a concise YouTube search query (max 100 chars) to find the OFFICIAL music video "
+            f"for this song. Prioritize: official artist channel, Vevo, official audio, high quality. "
+            f"Exclude: covers, remixes, lyrics videos, live versions, karaoke, reactions.\n\n"
+            f"Song: {title}\nArtist: {artist}\n\nQuery:"
+        )
+        try:
+            resp = await self._router.complete(
+                "You are a music video search expert. Return only the search query, nothing else.",
+                [Message(role="user", text=prompt)],
+                []
+            )
+            query = _clean(resp.text, 100)
+            if query:
+                self._ai_query_cache[cache_key] = query
+                return query
+        except Exception:
+            pass
+        return f"{artist} {title} official video".strip()
+
     async def find(self, title: str, artist: str) -> str | None:
         slot = (title.casefold(), artist.casefold())
         if slot in self._cache:
             return self._cache[slot]
+        # Use AI-enhanced query if router available
+        query = await self._enhance_query_with_ai(title, artist)
         try:
             r = await self._http.get(SEARCH_URL, headers={"X-Goog-Api-Key": self._key}, params={
                 "part": "snippet", "type": "video", "videoEmbeddable": "true", "videoSyndicated": "true",
-                "safeSearch": "moderate", "maxResults": 1, "q": f"{artist} {title} official video".strip()})
+                "safeSearch": "moderate", "maxResults": 1, "q": query})
             if r.status_code != 200:
                 raise YouTubeError("YouTube refused the search. Check YOUTUBE_API_KEY and today's quota.")
             data = r.json()

@@ -6,7 +6,6 @@ import os
 import ssl
 from urllib.parse import urlparse
 
-import certifi
 import httpx
 
 

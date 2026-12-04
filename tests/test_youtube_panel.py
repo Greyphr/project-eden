@@ -157,12 +157,12 @@ def test_media_tab_has_search_inline_player_and_household_gate():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
-    assert 'data-media="youtube" id="youtube-tab"' in html
+    assert 'data-media="youtube" id="youtube-tab-top"' in html
     assert 'id="tab-youtube"' in html and 'id="yt-form"' in html and 'id="yt-player"' in html
     assert "const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];" in js
     assert "TAB_PARENT = { spotify: 'media', youtube: 'media'" in js
     assert "function searchYouTube(query)" in js and "function playYouTube(item)" in js
     assert "https://www.youtube-nocookie.com/embed/" in js
-    assert "$('youtube-tab').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);" in js
+    assert "$('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);" in js
     assert "'/youtube/search?q='" in js or "api('/youtube/search?q='" in js
     assert ".yt-results {" in css and ".yt-player {" in css and ".yt-frame-wrap iframe {" in css

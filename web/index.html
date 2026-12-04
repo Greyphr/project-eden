@@ -41,7 +41,7 @@
       <nav id="tabs" aria-label="Main">
         <button data-tab="home" data-tip="Home"><i class="ico" data-icon="home"></i><span class="lbl">Home</span></button>
         <button data-tab="chat" data-tip="Chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
-        <button data-tab="memory" data-tip="Memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
+        <button data-tab="media" data-tip="Media"><i class="ico" data-icon="media"></i><span class="lbl">Media</span></button>
         <button data-tab="notifications" data-tip="Notifications"><i class="ico" data-icon="bell"></i><span class="lbl">Notifications</span> <span id="badge" class="badge" hidden>0</span></button>
         <button data-tab="code" id="code-tab" hidden data-tip="Code"><i class="ico" data-icon="code"></i><span class="lbl">Code</span></button>
         <button data-tab="owner" id="owner-tab" hidden data-tip="System"><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
@@ -85,7 +85,7 @@
           <button type="button" data-media="spotify" class="active"><i class="ico" data-icon="music"></i><span>Music</span></button>
           <button type="button" data-media="anime" id="anime-tab-top"><i class="ico" data-icon="play"></i><span>Anime</span></button>
           <button type="button" data-media="youtube" id="youtube-tab-top" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
-          <button type="button" data-media="manga" id="manga-tab-top"><i class="ico" data-icon="book"></i><span>Manga</span></button>
+          <button type="button" data-media="manga" id="manga-tab-top"><i class="ico" data-icon="book"></i><span>Manga</span><span id="manga-tab-badge" class="manga-new-badge" hidden></span></button>
         </nav>
         <button id="dial-open" type="button" class="icon-btn glass-btn" data-tip="Quick launch" aria-label="Open quick launch" aria-haspopup="dialog"><i class="ico" data-icon="dial"></i></button>
         <button id="bell" type="button" class="icon-btn glass-btn" data-tip="No new notifications" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
@@ -97,10 +97,9 @@
         <section id="tab-home" class="tab home">
           <article class="hero glass">
             <div class="face-clock"><time id="face-time"></time><span id="face-date" class="muted"></span></div>
-            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"></span>
+            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden"></span>
             <div class="hero-text">
               <h1 id="hello">Hello</h1>
-              <p class="muted" data-orb-text>Listening for Eden</p>
             </div>
           </article>
 
@@ -214,11 +213,18 @@
 
         <!-- ============================ Chat -->
         <section id="tab-chat" class="tab card chat-tab" hidden>
-          <div class="chat-main">
+          <div class="chat-main" id="chat-main">
             <div id="log" class="log" aria-live="polite"></div>
+            <div id="drop-zone" class="drop-zone" hidden>
+              <div class="drop-zone-content">
+                <i class="ico drop-zone-icon" data-icon="cloud-upload"></i>
+                <p>Drop files here to attach</p>
+                <span class="muted small">Images, documents, PDFs, text files...</span>
+              </div>
+            </div>
             <form id="chat-form">
-              <div id="attach-tray" class="attach-tray" hidden></div>
-              <div class="chat-box">
+              <div id="chat-preview" class="chat-preview" hidden></div>
+              <div class="chat-box" id="chat-box">
                 <input id="chat-input" placeholder="Message Eden" maxlength="2000" autocomplete="off" aria-label="Message Eden">
                 <div class="attach-wrap">
                   <button type="button" id="attach-btn" class="icon-btn sm ghost" aria-label="Attach files" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu"><i class="ico" data-icon="plus"></i></button>
@@ -226,6 +232,7 @@
                     <button type="button" role="menuitem" class="ghost" data-attach="document"><i class="ico" data-icon="doc"></i><span>Documents</span></button>
                     <button type="button" role="menuitem" class="ghost" data-attach="image"><i class="ico" data-icon="image"></i><span>Images</span></button>
                     <button type="button" role="menuitem" class="ghost" data-attach="file"><i class="ico" data-icon="paperclip"></i><span>Files</span></button>
+                    <button type="button" role="menuitem" class="ghost" id="attach-voice"><i class="ico" data-icon="mic"></i><span>Audio</span></button>
                   </div>
                 </div>
                 <button type="submit" class="icon-btn sm" aria-label="Send"><i class="ico" data-icon="send"></i></button>
@@ -236,21 +243,9 @@
             </form>
           </div>
           <aside class="voice-dock">
-            <span class="orb lg" data-orb data-state="idle" role="img" aria-label="Eden is listening"></span>
-            <p class="orb-caption" data-orb-text>Listening for Eden</p>
-            <p class="muted small">Just say Eden. Microphone audio stays on this PC until Eden is heard, and goes to Google (Gemini Live) only while a session is live. Use headphones to avoid echo.</p>
+            <span class="orb md" data-orb data-state="idle" role="img" aria-label="Eden"></span>
+            <p class="orb-caption" data-orb-text>Hey Eden!</p>
           </aside>
-        </section>
-
-        <!-- ============================ Memory -->
-        <section id="tab-memory" class="tab card" hidden>
-          <header class="t-head">
-            <div><h2>What Eden remembers about you</h2><p class="muted small">Eden picks up lasting facts as you talk. Everything here can be forgotten. Grey items are untrusted (saved after outside content was read) and are never given to the AI.</p></div>
-            <input id="mem-filter" type="search" class="filter" placeholder="Filter memories" autocomplete="off" aria-label="Filter memories">
-          </header>
-          <ul id="facts" class="list facts"></ul>
-          <h3>Notes from earlier conversations</h3>
-          <ul id="summaries" class="list"></ul>
         </section>
 
         <!-- ============================ Notifications (renamed from Approvals) -->
@@ -596,6 +591,7 @@
             <button type="button" data-settings="voice"><i class="ico" data-icon="user-check"></i><span>Voice &amp; Identity</span></button>
             <button type="button" data-settings="history"><i class="ico" data-icon="activity"></i><span>Voice History</span></button>
             <button type="button" data-settings="ai"><i class="ico" data-icon="sparkles"></i><span>AI &amp; Intelligence</span></button>
+            <button type="button" data-settings="memory"><i class="ico" data-icon="memory"></i><span>Memory</span></button>
             <button type="button" data-settings="privacy"><i class="ico" data-icon="shield"></i><span>Privacy &amp; Security</span></button>
             <button type="button" data-settings="integrations"><i class="ico" data-icon="plug"></i><span>Integrations</span></button>
           </nav>
@@ -646,6 +642,7 @@
                 <div class="set-text">
                   <strong>Eden update</strong>
                   <p class="muted small">Check for updates and view release notes. Updates are applied on the server.</p>
+                  <p id="update-note" class="muted small"></p>
                 </div>
                 <button id="update-check" class="ghost">Check now</button>
               </div>
@@ -722,6 +719,16 @@
               </div>
             </section>
 
+            <section class="settings-pane" data-settings-pane="memory" hidden>
+              <header class="t-head">
+                <div><h2>What Eden remembers about you</h2><p class="muted small">Eden picks up lasting facts as you talk. Everything here can be forgotten. Grey items are untrusted (saved after outside content was read) and are never given to the AI.</p></div>
+                <input id="mem-filter" type="search" class="filter" placeholder="Filter memories" autocomplete="off" aria-label="Filter memories">
+              </header>
+              <ul id="facts" class="list facts"></ul>
+              <h3>Notes from earlier conversations</h3>
+              <ul id="summaries" class="list"></ul>
+            </section>
+
             <section class="settings-pane" data-settings-pane="privacy" hidden>
               <div class="set-row">
                 <div class="set-text">
@@ -766,6 +773,29 @@
                 </div>
                 <button id="spotify-settings-connect" class="ghost" hidden>Connect Spotify</button>
                 <button id="spotify-disconnect" class="ghost" hidden>Disconnect</button>
+              </div>
+              <div class="set-row anime-settings">
+                <div class="set-text">
+                  <strong>Anime</strong>
+                  <p class="muted small">Streaming quality and audio preferences for the anime player.</p>
+                  <div class="anime-prefs-grid">
+                    <label>Preferred quality
+                      <select id="anime-pref-quality" aria-label="Preferred streaming quality">
+                        <option value="-1">Auto (adaptive)</option>
+                        <option value="1080">1080p</option>
+                        <option value="720">720p</option>
+                        <option value="480">480p</option>
+                        <option value="360">360p</option>
+                      </select>
+                    </label>
+                    <label class="switch">
+                      <input type="checkbox" id="anime-pref-dub" aria-label="Prefer English dub when available">
+                      <span class="track"></span>
+                      <span class="sr">Prefer English dub</span>
+                    </label>
+                    <span class="muted small">Prefer English dub when available</span>
+                  </div>
+                </div>
               </div>
             </section>
           </div>
@@ -814,15 +844,23 @@
       <button type="button" id="npf-back" class="ghost npf-back"><i class="ico" data-icon="chevron-left"></i><span>Back</span></button>
     </header>
     <footer class="npf-foot">
-      <div class="npf-song">
-        <div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div>
-        <div class="npf-meta">
-          <h2 data-f="title">Nothing playing</h2>
-          <p data-f="artist"></p>
-          <p id="npf-note" class="muted small" role="status"></p>
-        </div>
-      </div>
       <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
+      <div id="npf-sync" class="npf-sync" hidden>
+        <button type="button" class="ghost sm" data-yt="back10" aria-label="Move video 10 seconds earlier">-10s</button>
+        <button type="button" class="ghost sm" data-yt="back1" aria-label="Move video 1 second earlier">-1s</button>
+        <span id="npf-offset" class="muted small" role="status"></span>
+        <button type="button" class="ghost sm" data-yt="fwd1" aria-label="Move video 1 second later">+1s</button>
+        <button type="button" class="ghost sm" data-yt="fwd10" aria-label="Move video 10 seconds later">+10s</button>
+        <button type="button" id="npf-cues-toggle" class="ghost sm" aria-expanded="false" aria-controls="npf-cue-editor">Skips</button>
+      </div>
+      <div id="npf-cue-editor" class="npf-cue" hidden>
+        <div class="npf-cue-row">
+          <label>At Spotify <input id="cue-at" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
+          <label>video at <input id="cue-to" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
+          <button type="button" id="cue-add" class="ghost sm">Add skip</button>
+        </div>
+        <div id="cue-list" class="npf-cue-list"></div>
+      </div>
       <div class="npf-ctrl">
         <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
         <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>

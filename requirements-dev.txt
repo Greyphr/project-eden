@@ -1,3 +1,5 @@
 -r requirements.txt
 pytest==9.2.0
 pytest-asyncio==1.5.0
+# tests/test_anime_bridge.py imports services/anime-bridge/main.py, which needs BeautifulSoup (same pin as that service).
+beautifulsoup4==4.12.3

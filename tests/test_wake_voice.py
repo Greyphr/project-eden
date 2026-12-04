@@ -7,7 +7,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from tests.helpers import make_pcm
-from tests.test_voice_speaker import ORIGIN, build, drain, enrol_owner, setup_msg
+from tests.test_voice_speaker import build, drain, enrol_owner, setup_msg
 
 FRAME = 640
 

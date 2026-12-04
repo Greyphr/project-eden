@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from typing import Awaitable, Callable
+from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
 from websockets.asyncio.client import connect

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from .db import Database
 from .profile import ProfileImage, is_kind
 from .security import hash_passphrase, new_token, token_hash, verify_passphrase
-import asyncio
 
 ROLES = ("owner", "family", "guest")
 

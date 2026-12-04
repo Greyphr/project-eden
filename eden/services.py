@@ -24,6 +24,7 @@ class Services:
     http: EgressClient
     limiter: RateLimiter = field(default_factory=RateLimiter)
     spotify: Any = None  # set in api.py
+    spotify_warmer: Any = None  # SpotifyWarmer, set in api.py
     web: Any = None      # WebService, set in api.py
     router: Any = None   # LLMRouter, set in api.py (used by deep research synthesis)
     speaker: Any = None  # set in api.py

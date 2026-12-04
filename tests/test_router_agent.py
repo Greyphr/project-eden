@@ -119,7 +119,7 @@ async def test_guest_is_not_offered_restricted_tools(services, registry, gateway
 async def test_prompt_injection_via_tool_cannot_escalate(services, registry, gateway, guest):
     # The model (tricked) asks for an owner-only tool as a guest. The gateway refuses regardless.
     g = FakeProvider("gemini", [call("gemini", "spotify_play", {"query": "x"}), text("gemini", "I can't do that.")])
-    out = await ChatAgent(services, registry, gateway, LLMRouter([g])).handle(guest, "play x")
+    await ChatAgent(services, registry, gateway, LLMRouter([g])).handle(guest, "play x")
     tool_msg = g.calls[1]["messages"][-1]
     assert tool_msg.data["status"] == "denied"
 

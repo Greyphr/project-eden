@@ -553,12 +553,10 @@ class MangaLibrary:
             raise MangaError("That picture link is not valid.")
         if not (IMAGE_EXT.search(parts.path) or "/media/manga_covers/" in parts.path or "/avatar/" in parts.path):
             raise MangaError("That picture link is not valid.")
-        last_error: BaseException | None = None
         for attempt in range(2):
             try:
                 r = await self.http.get(raw, headers={"Referer": self.base + "/", "User-Agent": UA})
             except (httpx.HTTPError, EgressBlocked) as e:
-                last_error = e
                 if attempt == 0:
                     await asyncio.sleep(RETRY_DELAY)
                     continue

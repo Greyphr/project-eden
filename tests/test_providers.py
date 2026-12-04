@@ -3,12 +3,10 @@ import json
 import httpx
 import pytest
 
-from eden.config import Settings
 from eden.egress import EgressClient
 from eden.llm.gemini import GeminiProvider, to_contents
 from eden.llm.openai_provider import OpenAIProvider, to_input
 from eden.llm.types import Message, ProviderError, ToolCall
-from eden.tools.base import ToolRegistry
 
 
 def client(handler, settings):
@@ -96,7 +94,6 @@ def test_tool_declarations_are_clean_and_role_filtered(registry):
 
 
 async def test_spotify_pkce_login_and_play(services, owner, monkeypatch):
-    from dataclasses import replace
     from eden.tools import spotify as sp
     s = services
     object.__setattr__(s.settings, "spotify_client_id", "cid")  # frozen dataclass: tests only

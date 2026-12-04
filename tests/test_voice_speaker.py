@@ -5,7 +5,6 @@ import time
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from eden import voice
 from eden.api import create_app

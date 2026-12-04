@@ -9,7 +9,6 @@ import pytest
 from fastapi import HTTPException
 
 from eden.code_harness import CodeHarness
-from eden.config import Settings
 from eden.egress import EgressClient
 from eden.services import Services
 from eden.tools import code as code_tools

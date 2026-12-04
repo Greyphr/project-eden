@@ -7,14 +7,17 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
+import httpx
 from pydantic import Field
 
 from .. import music
+from ..egress import EgressClient
 from ..services import Services
 from .base import Risk, ToolArgs, ToolContext, ToolRegistry, ToolSpec
 
@@ -24,6 +27,12 @@ API = "https://api.spotify.com/v1"
 SCOPES = music.SCOPES   # playback + taste (top items, history, library) + private playlists
 TASTE_TTL_S = 1800
 HOUSEHOLD = frozenset({"owner", "family"})
+
+# Connection warming: pre-establish connections to reduce latency on first user request
+WARMUP_INTERVAL_S = 300  # 5 minutes
+WARMUP_ENDPOINTS = ("/me/player", "/me/player/recently-played", "/me/playlists")
+
+log = logging.getLogger("eden.spotify")
 
 
 class SpotifyService:
@@ -113,6 +122,8 @@ class SpotifyService:
                 raise PermissionError("Spotify login expired. Reconnect it in the admin panel.")
             self._store(user_id, r.json(), old_refresh=blob["refresh_token"], old_scope=blob.get("scope", ""))
             blob = self._load(user_id)
+            if not blob:
+                raise PermissionError("Spotify login expired. Reconnect it in the admin panel.")
         return blob["access_token"]
 
     async def access_token(self, user_id: int) -> str:
@@ -141,13 +152,26 @@ class SpotifyService:
         return await self.call(user_id, method, path, **kw)
 
     async def call(self, user_id: int, method: str, path: str, **kw):
-        """One Spotify request. Refreshes an expired token once (401) and waits briefly once if rate limited (429)."""
+        """One Spotify request. Refreshes an expired token once (401), waits briefly once if rate limited (429),
+        and retries on connection errors (RemoteProtocolError, etc.) with exponential backoff."""
         refresh, waited = False, False
-        # Use longer timeout for Spotify since requests go through tinyproxy
+        connection_errors = 0
+        last_response: httpx.Response | None = None
+        # Use longer timeout for Spotify since requests may go through a proxy
         kw.setdefault("timeout", 60.0)
-        for _ in range(3):
+        for _ in range(5):
             token = await self._access_token(user_id, force_refresh=refresh)
-            r = await self.s.http.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+            r: httpx.Response | None = None
+            try:
+                r = await self.s.http.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+            except httpx.RequestError as e:
+                connection_errors += 1
+                log.warning("Spotify connection error (attempt %d/5): %s", connection_errors, type(e).__name__)
+                if connection_errors >= 3:
+                    raise
+                await asyncio.sleep(min(0.5 * (2 ** (connection_errors - 1)), 4.0))
+                continue
+            last_response = r
             if r.status_code == 401 and not refresh:
                 refresh = True
                 continue
@@ -160,7 +184,94 @@ class SpotifyService:
                 await asyncio.sleep(min(max(delay, 0.5), 3.0))
                 continue
             return r
-        return r
+        # Should not reach here, but return last response if we do
+        if last_response is not None:
+            return last_response
+        # Fallback: make one final attempt without retry logic
+        token = await self._access_token(user_id, force_refresh=True)
+        return await self.s.http.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)
+
+
+class SpotifyWarmer:
+    """Background task that periodically warms up connections to Spotify API.
+
+    This reduces latency on first user requests by pre-establishing TLS connections
+    and keeping them alive in the connection pool. Runs every WARMUP_INTERVAL_S seconds.
+    """
+
+    def __init__(self, spotify_service: SpotifyService, http: EgressClient):
+        self.spotify = spotify_service
+        self.http = http
+        self._task: asyncio.Task | None = None
+        self._stop_event = asyncio.Event()
+
+    async def start(self) -> None:
+        if self._task is not None:
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run())
+        log.info("Spotify connection warmer started")
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        self._stop_event.set()
+        try:
+            await asyncio.wait_for(self._task, timeout=10.0)
+        except asyncio.TimeoutError:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self._task = None
+        log.info("Spotify connection warmer stopped")
+
+    async def _run(self) -> None:
+        # Initial warmup after a short delay
+        await asyncio.sleep(10)
+        await self._warmup()
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=WARMUP_INTERVAL_S)
+            except asyncio.TimeoutError:
+                pass
+            if not self._stop_event.is_set():
+                await self._warmup()
+
+    async def _warmup(self) -> None:
+        """Make lightweight requests to Spotify to keep connections warm."""
+        if not self.spotify.configured:
+            return
+        # Find a connected user to use for warmup
+        user_id = self._find_connected_user()
+        if user_id is None:
+            return
+        try:
+            token = await self.spotify._access_token(user_id)
+        except PermissionError:
+            return
+        headers = {"Authorization": f"Bearer {token}"}
+        for path in WARMUP_ENDPOINTS:
+            if self._stop_event.is_set():
+                break
+            try:
+                await self.http.request("GET", API + path, headers=headers, timeout=10.0)
+            except httpx.RequestError as e:
+                log.debug("Spotify warmup failed for %s: %s", path, type(e).__name__)
+            except Exception as e:
+                log.debug("Spotify warmup unexpected error for %s: %s", path, type(e).__name__)
+
+    def _find_connected_user(self) -> int | None:
+        """Find any user with a valid Spotify connection."""
+        # Check users who have recent taste cache entries (they're active)
+        for uid, (fetched_at, _) in self.spotify._taste.items():
+            if time.time() - fetched_at < TASTE_TTL_S:
+                return uid
+        # Fallback: check if any user has a device registered
+        if self.spotify._devices:
+            return next(iter(self.spotify._devices))
+        return None
 
 
 def _spotify_error(r) -> str:

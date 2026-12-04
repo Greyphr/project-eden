@@ -1,6 +1,5 @@
 """Memory upgrade: categories, dedupe, supersede, relevance, summaries, and the background learner.
 These tests need only the standard library plus the router types (no network, no FastAPI)."""
-import asyncio
 import json
 import sqlite3
 from types import SimpleNamespace

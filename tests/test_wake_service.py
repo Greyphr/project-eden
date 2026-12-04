@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from eden.config import Settings
 from wake import fetch_models as wake_fetch
 from wake import service as wake_service
-from wake.wake_core import FRAME_BYTES, FRAME_SAMPLES
+from wake.wake_core import FRAME_SAMPLES
 
 TOKEN = "internal-shared-secret"
 ROOT = Path(__file__).resolve().parents[1]

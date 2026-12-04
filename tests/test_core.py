@@ -4,7 +4,6 @@ import time
 
 import pytest
 
-from eden.audit import AuditLog
 from eden.egress import EgressBlocked, EgressClient, check_url
 from eden.security import RateLimiter, Vault, hash_passphrase, verify_passphrase
 from eden.users import AuthError

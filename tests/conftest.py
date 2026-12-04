@@ -6,7 +6,7 @@ from eden.config import Settings
 from eden.db import Database
 from eden.egress import EgressClient
 from eden.gateway import PolicyGateway
-from eden.llm.types import Completion, ProviderError, ToolCall
+from eden.llm.types import Completion, ToolCall
 from eden.memory import MemoryStore
 from eden.security import Vault
 from eden.services import Services

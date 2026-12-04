@@ -1,7 +1,5 @@
 """Regression tests for the code-review fixes. Each one fails on the code as it was before the fix.
 Sections that need only the standard library run anywhere; the web and agent ones need the full app dependencies."""
-import json
-import sqlite3
 from types import SimpleNamespace
 
 import pytest

@@ -79,7 +79,7 @@ def test_panel_fake_voice_session_is_visible_through_the_api(tmp_path):
     by_kind = {}
     for e in rows:
         by_kind.setdefault(e["kind"], []).append(e)
-    session_id = by_kind["session.start"][0]["session_id"]
+    assert by_kind["session.start"][0]["session_id"]
     assert len({e["session_id"] for e in rows}) == 1
     assert all(e["user_id"] == 1 for e in rows)
 

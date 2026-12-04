@@ -120,7 +120,7 @@
     stopApprovalPolling();
     approvalTimer = setInterval(() => { refreshApprovals(); refreshNotifications(); }, 5000);
     alertTimer = setInterval(() => { if (!document.hidden) refreshAlerts(); }, 30000);
-    loadHistory(); refreshAlerts(); refreshApprovals(); refreshNotifications(); refreshSpotify(); startPlayer(); paintHome(); paintProfile(true); switchTab('home');
+    loadHistory(); refreshAlerts(); refreshApprovals(); refreshNotifications(); refreshSpotify(); startPlayer(); paintHome(); paintProfile(true); switchTab('home'); warmMedia();
     if (me.user.role === 'owner') loadUpdates();
     if (me.wake_available && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
     const q = new URLSearchParams(location.search).get('spotify');
@@ -134,6 +134,38 @@
     const m = el('div', { className: 'msg ' + kind + (still ? ' still' : '') });   // .still: restored from history, no entrance
     if (kind === 'eden') { m.dataset.raw = text; renderMd(m, text); } else m.textContent = text;
     $('log').append(m); $('log').scrollTop = $('log').scrollHeight; mirrorChat(); return m;
+  }
+
+  // Build file preview elements for inline message display
+  function buildFilePreviews(files) {
+    if (!files || !files.length) return null;
+    const wrap = el('div', { className: 'msg-attachments' });
+    files.forEach((f) => {
+      const item = el('div', { className: 'msg-attachment' });
+      if (f.data) {
+        // Image preview
+        const img = el('img', { src: 'data:' + f.mime + ';base64,' + f.data, alt: f.name, loading: 'lazy' });
+        item.append(img);
+      } else if (f.kind === 'image') {
+        item.append(el('div', { className: 'msg-attach-icon' }, icon('image')));
+      } else if (f.kind === 'document' && f.text) {
+        // Text file - show preview of content
+        const preview = el('div', { className: 'msg-attach-text-preview' });
+        preview.textContent = f.text.slice(0, 500) + (f.text.length > 500 ? '…' : '');
+        item.append(el('div', { className: 'msg-attach-icon' }, icon('doc')), preview);
+      } else {
+        // Other files
+        const info = el('div', { className: 'msg-attach-info' });
+        info.append(
+          el('div', { className: 'msg-attach-icon' }, icon('paperclip')),
+          el('div', { className: 'msg-attach-name', textContent: f.name, title: f.name }),
+          el('div', { className: 'msg-attach-meta', textContent: fmtBytes(f.size) })
+        );
+        item.append(info);
+      }
+      wrap.append(item);
+    });
+    return wrap;
   }
 
   // Pictures arrive as same-origin /api/img/<id> links (Eden's server fetched them). The source link must be plain http(s).
@@ -190,20 +222,7 @@
     });
   }
   function paintAttachments() {
-    const tray = $('attach-tray');
-    tray.hidden = !attached.length;
-    tray.replaceChildren(...attached.map((a) => {
-      const thumb = el('span', { className: 'thumb' });
-      if (a.thumb) thumb.append(el('img', { src: a.thumb, alt: '' }));
-      else thumb.append(icon(a.kind === 'image' ? 'image' : a.kind === 'document' ? 'doc' : 'paperclip'));
-      const x = el('i', { className: 'ico' }); x.append(icon('x'));
-      const rm = el('button', { type: 'button', className: 'ghost' }, x);
-      rm.setAttribute('aria-label', 'Remove ' + a.name);
-      rm.addEventListener('click', () => { const i = attached.findIndex((f) => f.id === a.id); if (i >= 0) attached.splice(i, 1); paintAttachments(); $('chat-input').focus(); });
-      const note = a.text != null || a.data ? fmtBytes(a.size) : fmtBytes(a.size) + ' · name only';
-      return el('span', { className: 'attach-chip' }, thumb,
-        el('span', { className: 'meta' }, el('span', { className: 'nm', textContent: a.name, title: a.name }), el('span', { className: 'sub', textContent: note })), rm);
-    }));
+    paintPreview();
   }
   async function addAttachments(kind, fileList) {
     const files = Array.from(fileList || []);
@@ -242,6 +261,69 @@
     $('attach-' + kind).addEventListener('change', (e) => { const picked = e.target.files; addAttachments(kind, picked).then(() => { e.target.value = ''; }); });
   });
 
+  // ---------- voice transcription (chat microphone)
+  let voiceRec = null;
+  $('attach-voice').addEventListener('click', async () => {
+    closeAttachMenu();
+    if (voiceRec) {
+      // Stop recording and transcribe
+      try {
+        const bytes = await voiceRec.stop();
+        voiceRec = null;
+        $('attach-voice').classList.remove('rec');
+        const d = await apiBin('/voice/transcribe', bytes);
+        if (d.text) {
+          // Add transcribed text to chat input
+          const input = $('chat-input');
+          input.value = (input.value + (input.value ? ' ' : '') + d.text).trim();
+          input.focus();
+        }
+      } catch (err) {
+        addMsg('note', 'Transcription failed: ' + err.message);
+      }
+      return;
+    }
+    // Start recording
+    try {
+      voiceRec = await startRecorder();
+      $('attach-voice').classList.add('rec');
+    } catch (err) {
+      addMsg('note', 'Microphone error: ' + err.message);
+    }
+  });
+
+  // ---------- chat preview (for large texts, documents, images)
+  function paintPreview() {
+    const box = $('chat-preview');
+    if (!attached.length) { box.hidden = true; box.replaceChildren(); return; }
+    box.hidden = false;
+    box.replaceChildren(...attached.map((a, idx) => {
+      const wrap = el('div', { className: 'preview-item' });
+      // Thumbnail/preview
+      const preview = el('div', { className: 'preview-media' });
+      if (a.thumb) {
+        preview.append(el('img', { src: a.thumb, alt: a.name }));
+      } else if (a.kind === 'image') {
+        preview.append(el('span', { className: 'ico-lg' }, icon('image')));
+      } else if (a.kind === 'document' && a.text) {
+        preview.append(el('span', { className: 'ico-lg' }, icon('doc')));
+      } else {
+        preview.append(el('span', { className: 'ico-lg' }, icon('paperclip')));
+      }
+      // Info
+      const info = el('div', { className: 'preview-info' },
+        el('div', { className: 'preview-name', textContent: a.name, title: a.name }),
+        el('div', { className: 'preview-meta', textContent: fmtBytes(a.size) + (a.text ? ' · text' : (a.data ? ' · image' : ' · file')) }));
+      // Remove button
+      const rm = el('button', { type: 'button', className: 'preview-remove', 'aria-label': 'Remove ' + a.name });
+      rm.append(icon('x'));
+      rm.addEventListener('click', () => { attached.splice(idx, 1); paintAttachments(); paintPreview(); $('chat-input').focus(); });
+      wrap.append(preview, info, rm);
+      return wrap;
+    }));
+  }
+
+  // Call paintPreview from paintAttachments
   $('chat-form').addEventListener('submit', (e) => {
     e.preventDefault();
     let text = $('chat-input').value.trim();
@@ -255,6 +337,36 @@
     if (!text) text = files.length === 1 ? 'Please take a look at the attached file.' : 'Please take a look at the attached files.';
     $('chat-input').value = ''; paintAttachments(); sendChat(text, files);
   });
+
+  // ---------- drag & drop for chat (entire chat area shows drop zone)
+  (() => {
+    const main = $('chat-main');
+    const dropZone = $('drop-zone');
+    const box = $('chat-box');
+    const input = $('chat-input');
+    let dragCounter = 0;
+
+    function showDropZone() { dropZone.hidden = false; main.classList.add('drag-over'); }
+    function hideDropZone() { dropZone.hidden = true; main.classList.remove('drag-over'); }
+
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach((evt) => {
+      main.addEventListener(evt, (e) => { e.preventDefault(); e.stopPropagation(); }, false);
+    });
+    main.addEventListener('dragenter', (e) => {
+      dragCounter += 1;
+      showDropZone();
+    }, false);
+    main.addEventListener('dragover', () => { showDropZone(); }, false);
+    main.addEventListener('dragleave', (e) => {
+      dragCounter -= 1;
+      if (dragCounter === 0) hideDropZone();
+    }, false);
+    main.addEventListener('drop', (e) => {
+      dragCounter = 0; hideDropZone();
+      const files = e.dataTransfer.files;
+      if (files.length) addAttachments('file', files);
+    }, false);
+  })();
 
   // ---------- memory
   async function loadFacts() {
@@ -571,6 +683,18 @@
     await refreshSpotify();
   });
 
+  // Anime settings
+  const animeQualityEl = $('anime-pref-quality');
+  const animeDubEl = $('anime-pref-dub');
+  if (animeQualityEl) {
+    animeQualityEl.value = pref.get('anime.quality') || '-1';
+    animeQualityEl.addEventListener('change', () => pref.set('anime.quality', animeQualityEl.value));
+  }
+  if (animeDubEl) {
+    animeDubEl.checked = pref.get('anime.dub') === 'true';
+    animeDubEl.addEventListener('change', () => pref.set('anime.dub', String(animeDubEl.checked)));
+  }
+
   // ---------- owner / system
   const row = (cells, head) => el('tr', {}, cells.map((c) => el(head ? 'th' : 'td', { textContent: String(c) })));
   async function loadOwner() {
@@ -782,6 +906,7 @@
       wake.ws = null;
     }
     releaseWakeAudio(); if (!keepAudio) stopPlayback();
+    sleepMode = false; // Exit sleep mode when always listening is turned off
     $('wake-toggle').checked = false; wakeState('Off');
     wakeLive = false; settleOrb();
   }
@@ -831,10 +956,24 @@
 
   function onWakeLiveJson(m) {
     if (m.type === 'listening') { wakeState('Listening for the wake word.'); wake.backoff = 1000; wakeLive = false; settleOrb(); }
-    else if (m.type === 'wake') { wakeState('Wake word heard (score ' + Number(m.score || 0).toFixed(2) + ')'); wakeLive = true; setOrb('listening'); }
+    else if (m.type === 'wake') {
+      wakeState('Wake word heard (score ' + Number(m.score || 0).toFixed(2) + ')');
+      wakeLive = true;
+      // Morning wake: if we were in sleep mode, exit it
+      if (sleepMode) { sleepMode = false; }
+      setOrb('listening');
+    }
     else if (m.type === 'speaker') { speakerNote(m); }
     else if (m.type === 'ready') { wakeState(m.verified === false ? 'Session active (limited).' : 'Session active.'); wakeLive = true; setOrb('listening'); }
-    else if (m.type === 'transcript') { showTranscript(m.who, m.text); }
+    else if (m.type === 'transcript') {
+      showTranscript(m.who, m.text);
+      // Check for "goodnight" command to enter sleep mode
+      if (m.who === 'you' && /\bgoodnight\b/i.test(m.text)) {
+        sleepMode = true;
+        settleOrb();
+        addMsg('eden', 'Goodnight! I\'ll be here when you wake up.');
+      }
+    }
     else if (m.type === 'interrupted') { stopPlayback(); }
     else if (m.type === 'turn_complete') { wakeState('Answer complete.'); settleOrb(); }
     else if (m.type === 'session_end') { wakeState('Listening for the wake word.'); wakeLive = false; settleOrb(); }
@@ -1058,13 +1197,14 @@
   }
 
   // ---------- the orb: one state shared by every orb on screen
-  let orbState = 'idle', speakTimer = null, chatBusy = 0, wakeLive = false;
+  let orbState = 'idle', speakTimer = null, chatBusy = 0, wakeLive = false, sleepMode = false;
   function orbText(state) {
     if (state === 'alert') return 'Eden needs attention';
     if (state === 'update_available') return 'An Eden update is available';
+    if (state === 'sleep') return 'Hey Eden!';
     if (!me || !me.wake_available) return 'The wake word service is not set up';
-    if (state === 'idle') return wake.enabled ? 'Getting ready to listen' : 'Always listening is off. Turn it on in Settings.';
-    return { armed: 'Listening for Eden', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
+    if (state === 'idle') return 'Hey Eden!';
+    return { armed: 'Hey Eden!', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
   }
   function setOrb(state) {
     orbState = state;
@@ -1072,6 +1212,7 @@
     document.querySelectorAll('[data-orb-text]').forEach((n) => { n.textContent = orbText(state); });
   }
   function baselineOrb() {
+    if (sleepMode) return 'sleep';
     if (chatBusy > 0) return 'thinking';
     if (wake.enabled && wake.ws && wakeLive) return 'listening';
     if (alertLevel === 'alert') return 'alert';
@@ -1094,8 +1235,8 @@
   // `animate` is kept so existing callers do not change; it no longer does anything.
   // Every switch also pushes the page it left onto navStack, which is what Esc walks back through.
   const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];
-  const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'privacy', 'integrations'];
-  const TAB_PARENT = { voiceid: 'settings', voicelog: 'settings' };
+  const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'memory', 'privacy', 'integrations'];
+  const TAB_PARENT = { spotify: 'media', youtube: 'media', anime: 'media', manga: 'media', voiceid: 'settings', voicelog: 'settings' };
   let mediaView = 'spotify', settingsView = 'general';
   const navStack = [];
   let navGoingBack = false;
@@ -1135,21 +1276,31 @@
 
   function switchTab(name, animate = false) {
     const parent = TAB_PARENT[name] || (SETTINGS_VIEWS.includes(name) ? 'settings' : name);
-    const t = document.querySelector('#tabs button[data-tab="' + parent + '"]');
+    // Media: the sidebar button opens the last media view; the sub-tabs live in the top-bar #media-tabs-top.
+    const t = parent === 'media'
+      ? document.querySelector('#media-tabs-top button[data-media="' + (MEDIA_VIEWS.includes(name) ? name : mediaView) + '"]')
+      : document.querySelector('#tabs button[data-tab="' + parent + '"]');
     if (!t || t.hidden) return;
-    const wanted = parent === 'settings' ? (name === 'voiceid' ? 'voice' : name === 'voicelog' ? 'history'
+    const wanted = parent === 'media' ? (MEDIA_VIEWS.includes(name) ? name : mediaView)
+      : parent === 'settings' ? (name === 'voiceid' ? 'voice' : name === 'voicelog' ? 'history'
         : SETTINGS_VIEWS.includes(name) ? name : settingsView)
       : parent;
     const apply = () => {
-      document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === t));
+      document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === parent));
+      $('media-tabs-top').hidden = parent !== 'media';
       $('app').dataset.tab = parent;
       $('app').dataset.view = wanted;
       document.querySelectorAll('.stage > .tab').forEach((s) => { s.hidden = s.id !== 'tab-' + parent; });
+      const media = parent === 'media' ? showMedia(wanted) : mediaView;
       const setting = parent === 'settings' ? showSettings(wanted) : settingsView;
       if (parent === 'settings' && setting === 'history') openVoiceLog(); else closeVoiceLog();
-      if (parent === 'memory') loadFacts();
+      if (parent === 'memory' || (parent === 'settings' && setting === 'memory')) loadFacts();
       if (parent === 'owner') { loadOwner(); refreshAlerts(); }
       if (parent === 'notifications') refreshAlerts();
+      if (parent === 'media' && media === 'spotify') { refreshSpotify(); spOpen(); }
+      if (parent === 'media' && media === 'youtube') loadYouTube(); else closeYouTube();
+      if (parent === 'media' && media === 'anime') loadAnime(); else closeAnimePlayer();
+      if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();
       if (parent === 'code') loadCode(); else stopCodePoll();
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
@@ -2179,8 +2330,12 @@
   // ---------- sending a message (chat tab, Home quick box, command search, suggestion chips)
   async function sendChat(text, files = []) {
     text = String(text || '').trim(); if (!text) return;
-    addMsg('you', files.length ? text + '\n[Attached: ' + files.map((f) => f.name).join(', ') + ']' : text);
-    if (files.some((f) => f.text == null && !f.data)) addMsg('note', 'Eden reads text files and looks at pictures. Other formats are sent by name only.');
+    const userMsg = addMsg('you', text);
+    if (files.length) {
+      const previews = buildFilePreviews(files);
+      if (previews) userMsg.append(previews);
+      if (files.some((f) => f.text == null && !f.data)) addMsg('note', 'Eden reads text files and looks at pictures. Other formats are sent by name only.');
+    }
     const wait = addMsg('note', 'Eden is thinking...'); wait.classList.add('thinking');
     chatBusy += 1; setOrb('thinking');
     try {
@@ -2651,7 +2806,7 @@
   const YT_FALLBACK_DRIFT_MS = 1500; // before the embed starts reporting its time
   const YT_CUE_MAX_S = 2 * 60 * 60; // a skip point is always inside a two-hour video
   const full = { key: '', frame: null, playing: null, pos: 0, at: 0, videoMs: null, videoAt: 0, listen: null,
-    cues: [], cueShift: 0 };
+    cues: [], cueShift: 0, nextKey: '', nextVideoId: '', nextFrame: null };
 
   function videoOffset(key) {
     const n = Number(pref.get('yt.sync.' + encodeURIComponent(key)) || 0);
@@ -2740,6 +2895,7 @@
   function dropVideo() {
     if (full.listen) { clearInterval(full.listen); full.listen = null; }
     full.frame = null; full.videoMs = null; full.cues = []; full.cueShift = 0;
+    full.nextFrame = null; full.nextVideoId = ''; full.nextKey = '';
     $('npf-video').replaceChildren(); $('npf-sync').hidden = true;
     $('npf-cue-editor').hidden = true; $('npf-cues-toggle').setAttribute('aria-expanded', 'false');
   }
@@ -2775,8 +2931,19 @@
     if ($('npfull').hidden) return;
     const t = sp.playing, key = t ? t.uri || `${t.title}|${t.artist}` : '';
     if (key !== full.key) {
+      // Song changed - swap to preloaded video if available, otherwise load new
       dropVideo(); full.key = key; full.cues = cuePoints(key); full.cueShift = 0;
-      $('npf-note').textContent = ''; if (t) loadVideo(t, key); return;
+      if (t) {
+        // Check if we have a preloaded video for this song
+        if (full.nextKey === key && full.nextVideoId) {
+          attachPreloadedVideo(t, key);
+        } else {
+          loadVideo(t, key);
+        }
+        // Pre-load next song in background
+        preloadNextVideo(t);
+      }
+      return;
     }
     if (!full.frame) return;
     if (full.playing !== sp.isPlaying) { ytCommand(sp.isPlaying ? 'playVideo' : 'pauseVideo'); markVideo(); }
@@ -2796,26 +2963,69 @@
     catch (err) { d = { error: err.message }; }
     if (full.key !== key || $('npfull').hidden) return;   // the song changed or the view closed while we waited
     if (typeof d.video !== 'string' || !YT_ID.test(d.video)) {
-      $('npf-note').textContent = d.error || (d.configured === false ? 'Add YOUTUBE_API_KEY to .env to see music videos here.' : 'No video found for this song.');
+      toast(d.error || (d.configured === false ? 'Add YOUTUBE_API_KEY to .env to see music videos here.' : 'No video found for this song.'), 'bad');
       return;
     }
+    attachVideoIframe(d.video, t, key);
+  }
+  function attachVideoIframe(videoId, t, key) {
     const q = new URLSearchParams({ autoplay: '1', mute: '1', controls: '0', disablekb: '1', playsinline: '1', rel: '0',
-      loop: '1', playlist: d.video, enablejsapi: '1', origin: location.origin, start: String(targetVideoSeconds()) });
+      loop: '1', playlist: videoId, enablejsapi: '1', origin: location.origin, start: String(targetVideoSeconds()) });
     const f = el('iframe', { title: 'Music video', tabIndex: -1 });
     f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
     f.setAttribute('allow', 'autoplay; encrypted-media');
-    f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');   // YouTube refuses to play without a referrer (error 153)
+    f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
     f.addEventListener('load', () => {
       listenForVideo(f);
+      // Reduced from 800ms to 200ms for faster sync
       setTimeout(() => {
         if (full.frame !== f) return;
-        ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();   // apply the offset even if the embed was still starting
+        ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();
         if (!sp.isPlaying) ytCommand('pauseVideo');
-      }, 800);
+      }, 200);
     });
-    f.src = `${YT_ORIGIN}/embed/${d.video}?${q}`;
+    f.src = `${YT_ORIGIN}/embed/${videoId}?${q}`;
     full.frame = f; markVideo(); $('npf-video').replaceChildren(f);
     paintSync(); paintCues(); $('npf-sync').hidden = false;
+  }
+  function attachPreloadedVideo(t, key) {
+    if (!full.nextFrame) { loadVideo(t, key); return; }
+    // Use the preloaded iframe
+    full.frame = full.nextFrame;
+    full.nextFrame = null;
+    full.nextVideoId = '';
+    full.nextKey = '';
+    markVideo(); $('npf-video').replaceChildren(full.frame);
+    paintSync(); paintCues(); $('npf-sync').hidden = false;
+    // Apply offset immediately since iframe is already loaded
+    ytCommand('seekTo', [targetVideoSeconds(), true]); markVideo();
+    if (!sp.isPlaying) ytCommand('pauseVideo');
+  }
+  async function preloadNextVideo(currentTrack) {
+    // Get the next track from Spotify queue
+    try {
+      const d = await api('/spotify/queue');
+      if (!d.queue || !d.queue.length) return;
+      const next = d.queue[0];
+      const nextKey = next.uri || `${next.title}|${next.artist}`;
+      if (nextKey === full.key || full.nextKey === nextKey) return; // already loaded or same as current
+
+      // Search for next song's video
+      const res = await api('/youtube/video?' + new URLSearchParams({ title: next.title, artist: next.artist || '' }));
+      if (typeof res.video === 'string' && YT_ID.test(res.video)) {
+        full.nextKey = nextKey;
+        full.nextVideoId = res.video;
+        // Create iframe but don't attach yet
+        const q = new URLSearchParams({ autoplay: '0', mute: '1', controls: '0', disablekb: '1', playsinline: '1', rel: '0',
+          loop: '1', playlist: res.video, enablejsapi: '1', origin: location.origin });
+        const f = el('iframe', { title: 'Music video (preload)', tabIndex: -1 });
+        f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+        f.setAttribute('allow', 'autoplay; encrypted-media');
+        f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+        f.src = `${YT_ORIGIN}/embed/${res.video}?${q}`;
+        full.nextFrame = f;
+      }
+    } catch (_) { /* ignore preload errors */ }
   }
   const npExpand = $('np-expand'); if (npExpand) npExpand.addEventListener('click', openFull);
   $('npf-back').addEventListener('click', closeFull);
@@ -3215,6 +3425,7 @@
   let animeFeatured = null, animeCurrent = null, animeEpisode = null;
   let animeSlides = [], animeQuery = '', animeDubWanted = false, animeHls = null;
   const animeInfo = new Map();     // title details already fetched for the banner
+  const animeEpisodesCache = new Map();  // full episode list per session
   const ANIME_SLIDES = 5, ANIME_HISTORY = 12, ANIME_ROTATE_MS = 6000, ANIME_SLIDE_MS = 700, ANIME_STALE_MS = 10 * 60 * 1000;
   let animeLoadedAt = 0;
   let animeIndex = 0, animeTimer = null, animeHover = false, animeMovedAt = 0, animeTouchX = null;
@@ -3558,7 +3769,7 @@
     $('anime-refresh').classList.add('spin');
     $('anime-status').textContent = query ? 'Searching…' : 'Loading anime…';
     try {
-      const d = await api(query ? '/anime/search?q=' + encodeURIComponent(query) : '/anime/airing');
+      const d = await api(query ? '/anime/search?q=' + encodeURIComponent(query) : '/anime/airing' + (refresh ? '?refresh=1' : ''));
       animeQuery = query;
       let rows = d.results;
       if (query) {
@@ -3614,11 +3825,23 @@
     $('anime-status').textContent = 'Loading anime…';
     try {
       const session = encodeURIComponent(a.session);
-      const [details, eps] = await Promise.all([
-        api('/anime/details?session=' + session),
-        api('/anime/episodes?session=' + session + '&all=1')
-      ]);
-      const current = Object.assign({}, a, details, { episodes: eps.episodes });
+      // Check client-side episode cache first
+      const cachedEpisodes = animeEpisodesCache.get(a.session);
+      let details, episodes;
+      if (cachedEpisodes) {
+        // Only fetch details if we have cached episodes
+        details = await api('/anime/details?session=' + session);
+        episodes = cachedEpisodes;
+      } else {
+        // Fetch both in parallel
+        [details, episodes] = await Promise.all([
+          api('/anime/details?session=' + session),
+          api('/anime/episodes?session=' + session + '&all=1')
+        ]);
+        // Cache the full episode list
+        animeEpisodesCache.set(a.session, episodes.episodes);
+      }
+      const current = Object.assign({}, a, details, { episodes: episodes.episodes });
       animeCurrent = current;
       animeDubWanted = false;
       closeAnimePlayer();
@@ -3643,20 +3866,40 @@
         count ? count + (count === 1 ? ' episode' : ' episodes') : ''].filter(Boolean).map(
         (t) => el('span', { className: 'anime-badge', textContent: t })));
       const art = current.art || a.art;
-      $('anime-episodes').replaceChildren(...[...current.episodes].sort((x, y) => x.number - y.number).map((ep, i) => {
-        const img = el('img', { alt: '', decoding: 'async', loading: 'lazy' });
-        animeSetImage(img, art, ep.snapshot || thumb);
-        const name = ep.title && ep.title !== 'Episode ' + ep.number ? ': ' + ep.title : '';
-        const b = el('button', { type: 'button', className: 'anime-ep crop-' + (i % 4) },
-          el('span', { className: 'anime-ep-thumb' }, img,
-            el('span', { className: 'anime-ep-num', textContent: 'EP ' + ep.number }),
-            el('span', { className: 'anime-ep-play' }, icon('play'))),
-          el('span', { className: 'anime-ep-bar' }),
-          el('span', { className: 'anime-ep-title', textContent: 'Episode ' + ep.number + name }));
-        b.dataset.number = String(ep.number);
-        b.addEventListener('click', () => animePlay(current, ep));
-        return b;
-      }));
+      // Lazy-render episodes: first 50 immediately, rest in background
+      const sortedEpisodes = [...current.episodes].sort((x, y) => x.number - y.number);
+      const EPISODE_BATCH = 50;
+      const episodesContainer = $('anime-episodes');
+      episodesContainer.replaceChildren();
+      function renderBatch(start) {
+        const end = Math.min(start + EPISODE_BATCH, sortedEpisodes.length);
+        const frag = document.createDocumentFragment();
+        for (let i = start; i < end; i++) {
+          const ep = sortedEpisodes[i];
+          const img = el('img', { alt: '', decoding: 'async', loading: 'lazy' });
+          animeSetImage(img, art, ep.snapshot || thumb);
+          const name = ep.title && ep.title !== 'Episode ' + ep.number ? ': ' + ep.title : '';
+          const b = el('button', { type: 'button', className: 'anime-ep crop-' + (i % 4) },
+            el('span', { className: 'anime-ep-thumb' }, img,
+              el('span', { className: 'anime-ep-num', textContent: 'EP ' + ep.number }),
+              el('span', { className: 'anime-ep-play' }, icon('play'))),
+            el('span', { className: 'anime-ep-bar' }),
+            el('span', { className: 'anime-ep-title', textContent: 'Episode ' + ep.number + name }));
+          b.dataset.number = String(ep.number);
+          b.addEventListener('click', () => animePlay(current, ep, pref.get('anime.dub') === 'true' ? 'Dub' : ''));
+          frag.append(b);
+        }
+        episodesContainer.append(frag);
+        if (end < sortedEpisodes.length) {
+          // Schedule next batch in idle time
+          if (window.requestIdleCallback) {
+            requestIdleCallback(() => renderBatch(end));
+          } else {
+            setTimeout(() => renderBatch(end), 0);
+          }
+        }
+      }
+      renderBatch(0);
       $('anime-episodes').scrollLeft = 0;
       animePaintProgress();
       [...$('anime-results').children].forEach((card) => {
@@ -3672,10 +3915,11 @@
       $('anime-status').textContent = count
         ? count + ' episodes ready. Pick one to watch.' : 'No episodes yet.';
       $('anime-detail').scrollIntoView({ block: 'start', behavior: 'smooth' });
+      const savedDub = pref.get('anime.dub') === 'true' ? 'Dub' : '';
       if (resume) {
-        await animePlay(current, current.episodes.find((ep) => ep.session === resume.session) || resume);
+        await animePlay(current, current.episodes.find((ep) => ep.session === resume.session) || resume, savedDub);
       } else if (autoplay && count) {
-        await animePlay(current, animeStartEpisode(current));
+        await animePlay(current, animeStartEpisode(current), savedDub);
       }
     } catch (err) { animeFail(err); }
     finally { animeOpening = false; }
@@ -3692,7 +3936,9 @@
         return;
       }
       animeEpisode = ep;
-      if (preferredAudio) animeDubWanted = preferredAudio === 'Dub';
+      // Use passed preferredAudio, or fall back to saved preference
+      const useDub = preferredAudio ? preferredAudio === 'Dub' : pref.get('anime.dub') === 'true';
+      if (preferredAudio || pref.get('anime.dub') !== null) animeDubWanted = useDub;
       const pick = () => {
         if (animeDubWanted) {
           const dub = sources.find((s) => s.audio === 'Dub');
@@ -3736,7 +3982,12 @@
             quality.replaceChildren(el('option', { value: '-1', textContent: 'Auto' }),
               ...levels.map((level, i) => el('option', { value: String(i), textContent: animeQualityLabel(level) })));
             quality.disabled = levels.length < 2;
-            quality.value = '-1';
+            // Apply saved quality preference
+            const savedQuality = pref.get('anime.quality') || '-1';
+            // Only use saved quality if it exists in the available levels
+            const useQuality = levels.some((_, i) => String(i) === savedQuality) ? savedQuality : '-1';
+            quality.value = useQuality;
+            if (useQuality !== '-1') hls.currentLevel = Number(useQuality);
             quality.onchange = () => { hls.currentLevel = Number(quality.value); };
             syncSubtitles();
             video.play().catch(() => { /* browsers may wait for a second tap */ });
@@ -4180,7 +4431,7 @@
   async function mangaAutoRefresh() {
     await mangaHomeNotice(false);
     if (!mangaReady || mangaBusy || mangaQuery || mangaView !== 'recent') return;
-    if (!$('manga-detail').hidden || !$('manga-reader').hidden || $('manga-tab').hidden) return;
+    if (!$('manga-detail').hidden || !$('manga-reader').hidden || $('manga-tab-top').hidden) return;
     try {
       const d = await api('/manga/recent');
       const rows = Array.isArray(d.results) ? d.results : [];
@@ -4479,7 +4730,8 @@
     $('anime-back').addEventListener('click', animeCatalogue);
     $('anime-detail-play').addEventListener('click', () => {
       const ep = animeCurrent && animeStartEpisode(animeCurrent);
-      if (ep) animePlay(animeCurrent, ep); else $('anime-status').textContent = 'No episodes yet.';
+      const savedDub = pref.get('anime.dub') === 'true' ? 'Dub' : '';
+      if (ep) animePlay(animeCurrent, ep, savedDub); else $('anime-status').textContent = 'No episodes yet.';
     });
     $('anime-detail-info').addEventListener('click', () => {
       const open = !$('anime-synopsis').classList.contains('open');
@@ -4519,6 +4771,31 @@
     });
     animeContinue();
     animeResults('');
+  }
+
+  // Warm the Manga and Anime tabs in the background, so they are already filled in when opened. Their lists are fetched
+  // and painted into the (hidden) panes a few seconds after sign-in, and the first covers are pulled into the browser
+  // cache, because pictures in a hidden pane never start loading on their own.
+  function warmMedia() {
+    const conn = navigator.connection || {};
+    if (conn.saveData || /2g/.test(conn.effectiveType || '')) return;   // do not spend a slow or metered connection
+    const household = ['owner', 'family'].includes(me.user.role);
+    const later = (fn, ms) => setTimeout(() => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 4000 }) : fn()), ms);
+    const covers = (sel, max) => {
+      const seen = new Set();
+      document.querySelectorAll(sel).forEach((img) => {
+        const src = img.getAttribute('src');
+        if (src && src.startsWith('/api/') && seen.size < max && !seen.has(src)) { seen.add(src); new Image().src = src; }
+      });
+    };
+    if (household && me.manga_enabled) {
+      later(() => { try { loadManga(); } catch (_) { /* warming is best effort */ } }, 2500);
+      [6000, 12000].forEach((ms) => later(() => covers('#manga-results img, #manga-continue img', 12), ms));
+    }
+    if (household && me.anime_enabled) {
+      later(() => { try { loadAnime(); } catch (_) { /* warming is best effort */ } }, 5000);
+      [9000, 16000].forEach((ms) => later(() => covers('#anime-feature img, #anime-recent-row img, #anime-results img', 12), ms));
+    }
   }
 
   let codeReady = false, codeActive = '', codeTimer = null;

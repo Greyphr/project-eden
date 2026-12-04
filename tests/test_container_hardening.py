@@ -2,7 +2,6 @@
 import re
 from pathlib import Path
 
-from eden import config
 
 ROOT = Path(__file__).parents[1]
 
@@ -46,11 +45,11 @@ def test_tinyproxy_is_pinned_readonly_and_filtered():
     assert "./services/tinyproxy/tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro" in service
     assert "./services/tinyproxy/filter:/etc/tinyproxy/filter:ro" in service
 
-    config = read("services/tinyproxy/tinyproxy.conf")
-    assert 'Filter "/etc/tinyproxy/filter"' in config
-    assert "FilterDefaultDeny Yes" in config
-    assert "User 10001" in config and "Group 10001" in config
-    assert "User nobody" not in config and "Group nobody" not in config
+    proxy_conf = read("services/tinyproxy/tinyproxy.conf")
+    assert 'Filter "/etc/tinyproxy/filter"' in proxy_conf
+    assert "FilterDefaultDeny Yes" in proxy_conf
+    assert "User 10001" in proxy_conf and "Group 10001" in proxy_conf
+    assert "User nobody" not in proxy_conf and "Group nobody" not in proxy_conf
 
     allowlist = read("services/tinyproxy/filter")
     for needle in ("spotify", "generativelanguage", "aniwatchtv", "st[0-9]+",

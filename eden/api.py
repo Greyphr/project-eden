@@ -50,7 +50,7 @@ from .memory import MemoryStore
 from .profile import clean_name, parse_image
 from .repairs import RepairQueue
 from .security import RateLimiter, Vault, constant_time_equals
-from .speaker import SpeakerClient, SpeakerError, SpeakerService
+from .speaker import SpeakerClient, SpeakerError, SpeakerService, SpeakerUnavailable
 from .services import Services
 from .tools import anime as anime_tools, builtin, code as code_tools, diagnostics, manga as manga_tools, spotify, web as webtools
 from .tools.base import ToolRegistry
@@ -297,8 +297,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.alerts = SystemMonitor(settings, db, services.errors, services.updates)
     services.repairs = RepairQueue(settings, services.alerts, services.errors, services.logs)
     services.spotify = spotify.SpotifyService(services)
+    services.spotify_warmer = spotify.SpotifyWarmer(services.spotify, http)
     services.web = webtools.WebService(services)
-    videos = YouTubeVideos(settings.youtube_api_key, http)
+    # videos will be created after router is initialized (line ~331)
     anime = anime_lib.AnimeLibrary(settings.anime_base, http, enabled=settings.anime_enabled, bridge_url=settings.anime_bridge_url)
     manga = manga_lib.MangaLibrary(settings.manga_base, http, enabled=settings.manga_enabled)
     services.anime, services.anime_watch, services.panel, services.manga = anime, AnimeWatch(db), PanelBus(), manga
@@ -329,6 +330,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         providers = [by_name[n] for n in settings.provider_order if n in by_name]
     router = LLMRouter(providers, rate_limits=settings.llm_rate_limits())
     services.router = router
+    videos = YouTubeVideos(settings.youtube_api_key, http, router)
     learner = Learner(services, router, enabled=settings.auto_learn, summary_every=settings.summary_every)
     agent = ChatAgent(services, registry, gateway, router, learner=learner)
     limiter: RateLimiter = services.limiter
@@ -339,9 +341,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         events.start()
         services.alerts.start()
         services.updates.start()
+        await services.spotify_warmer.start()
         try:
             yield
         finally:
+            await services.spotify_warmer.stop()
             services.alerts.stop()
             services.updates.stop()
             events.stop()
@@ -891,46 +895,45 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         view_limit(user, "art", 120)
         MAX_ART_SIZE = 1_000_000
         ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+        headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+                   "Content-Security-Policy": "default-src 'none'; sandbox"}
         try:
             r = await services.http.stream("GET", url)
-            # httpx.Response supports async context manager, but starlette's TestClient
-            # wraps it and loses that interface. Use try/finally for compatibility.
-            ctype = None
-            try:
-                ctype = (r.headers.get("content-type", "") or "").split(";")[0].strip().lower()
-                if r.status_code != 200 or ctype not in ALLOWED_TYPES:
-                    raise HTTPException(404, "Picture unavailable.")
-
-                # Check content-length header first if present
-                cl = r.headers.get("content-length")
-                if cl and cl.isdigit() and int(cl) > MAX_ART_SIZE:
-                    raise HTTPException(404, "Picture too large.")
-
-                # Check if stream is already consumed (e.g. by TestClient)
-                if r.is_stream_consumed:
-                    content = await r.aread()
-                    if len(content) > MAX_ART_SIZE:
-                        raise HTTPException(404, "Picture too large.")
-                    return Response(content, media_type=ctype or "image/jpeg", headers={
-                        "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
-                        "Content-Security-Policy": "default-src 'none'; sandbox"})
-
-                # Stream normally
-                async def stream_body():
-                    total = 0
-                    async for chunk in r.aiter_raw():
-                        total += len(chunk)
-                        if total > MAX_ART_SIZE:
-                            raise HTTPException(404, "Picture too large.")
-                        yield chunk
-
-                return StreamingResponse(stream_body(), media_type=ctype or "image/jpeg", headers={
-                    "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
-                    "Content-Security-Policy": "default-src 'none'; sandbox"})
-            finally:
-                await r.aclose()
         except httpx.RequestError:
             raise HTTPException(404, "Picture unavailable.")
+        # The response body is read AFTER this function returns, so it must stay open until the generator
+        # below has finished. Closing it here (a `finally` around the return) is what raised StreamClosed.
+        try:
+            ctype = (r.headers.get("content-type", "") or "").split(";")[0].strip().lower()
+            if r.status_code != 200 or ctype not in ALLOWED_TYPES:
+                raise HTTPException(404, "Picture unavailable.")
+            cl = r.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > MAX_ART_SIZE:
+                raise HTTPException(404, "Picture too large.")
+            if r.is_stream_consumed:  # e.g. a test transport that already read the body
+                content = await r.aread()
+                if len(content) > MAX_ART_SIZE:
+                    raise HTTPException(404, "Picture too large.")
+                await r.aclose()
+                return Response(content, media_type=ctype or "image/jpeg", headers=headers)
+        except BaseException:
+            await r.aclose()
+            raise
+
+        async def stream_body():
+            total = 0
+            try:
+                async for chunk in r.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_ART_SIZE:  # headers are already sent, so just stop; the browser sees a broken image
+                        break
+                    yield chunk
+            except httpx.HTTPError:
+                return
+            finally:
+                await r.aclose()
+
+        return StreamingResponse(stream_body(), media_type=ctype or "image/jpeg", headers=headers)
 
     @app.get("/api/youtube/video")
     async def youtube_video(user: Authed, title: str = "", artist: str = ""):
@@ -986,11 +989,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(502, str(e)) from None
 
     @app.get("/api/anime/airing")
-    async def anime_airing(user: Authed, page: int = Query(1, ge=1, le=10)):
+    async def anime_airing(user: Authed, page: int = Query(1, ge=1, le=10), refresh: bool = False):
         anime_household(user)
         anime_limit(user, "airing")
         try:
-            return {"results": await anime.airing(page)}
+            return {"results": await anime.airing(page, refresh=refresh)}
         except anime_lib.AnimeError as e:
             raise HTTPException(502, str(e)) from None
 
@@ -1665,6 +1668,30 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if not await services.speaker.delete(user, body.passphrase):
             raise HTTPException(400, "Passphrase incorrect.")
         return {"ok": True}
+
+    # ------------------------------------------------------------ voice transcription (chat microphone)
+    @app.post("/api/voice/transcribe")
+    async def voice_transcribe(request: Request, user: Mutating):
+        """Transcribe raw 16kHz mono PCM16 audio from the chat microphone button."""
+        if not services.speaker.enabled:
+            raise HTTPException(503, "Voice service not available.")
+        if not limiter.allow(f"voice-transcribe:{user.id}", 20, 60):
+            raise HTTPException(429, "Too many transcription requests. Wait a minute.")
+        # Read raw PCM from body (same format as speaker endpoints)
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > 30 * 16000 * 2:  # 30 seconds max
+                raise HTTPException(413, "Audio too long (max 30s).")
+        if not body:
+            raise HTTPException(400, "No audio data.")
+        if len(body) % 2:
+            raise HTTPException(400, "Audio must be 16-bit PCM.")
+        try:
+            text = await services.speaker.client.transcribe(bytes(body))
+        except SpeakerUnavailable as e:
+            raise HTTPException(503, f"Voice service error: {e}") from None
+        return {"text": text}
 
     # ------------------------------------------------------------ voice events (admin panel feed)
     def visible_event(event: dict, viewer: User) -> bool:

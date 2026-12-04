@@ -887,6 +887,8 @@
   $('home-anime-schedule-refresh').addEventListener('click', () => loadAnimeNews(true));
   $('home-anime-livechart-refresh').addEventListener('click', () => loadAnimeNews(true));
   $('home-anime-tracker-refresh').addEventListener('click', () => loadAnimeTracker(true));
+  $('home-alerts-refresh').addEventListener('click', refreshAlerts);
+  $('approval-alerts-refresh').addEventListener('click', refreshAlerts);
 
   function speakerNote(m) {
     const t = { match: 'Voice verified.', mismatch: 'That voice did not match. Limited to time and weather.',

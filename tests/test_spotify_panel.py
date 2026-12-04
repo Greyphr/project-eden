@@ -40,7 +40,8 @@ class FakeSpotify:
         self.log.append((req.method, req.url.host, req.url.path, dict(req.url.params), body))
         if req.url.host == "accounts.spotify.com" and req.url.path == "/api/token":
             return httpx.Response(200, json={"access_token": "A", "refresh_token": "R", "expires_in": 3600, "scope": music.SCOPES})
-        if req.url.host in {"i.scdn.co", "mosaic.scdn.co"}:
+        if req.url.host in {"i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com"}:
+            # Use content instead of stream to avoid AsyncByteStream issues with TestClient
             return httpx.Response(200, content=b"\xff\xd8jpeg", headers={"content-type": self.art_type})
         if req.url.path == "/v1/me/player" and req.method == "GET":
             if self.idle:

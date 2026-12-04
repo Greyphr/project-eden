@@ -4,6 +4,7 @@ Browsers only ever talk to the Caddy container, which proxies /api and /ws to th
 published to the host."""
 import asyncio
 import base64
+import httpx
 import json
 import logging
 import os
@@ -891,7 +892,10 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         MAX_ART_SIZE = 1_000_000
         ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
         try:
-            async with services.http.stream("GET", url) as r:
+            r = await services.http.stream("GET", url)
+            # httpx.Response supports async context manager, but starlette's TestClient
+            # wraps it and loses that interface. Use try/finally for compatibility.
+            try:
                 ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
                 if r.status_code != 200 or ctype not in ALLOWED_TYPES:
                     raise HTTPException(404, "Picture unavailable.")
@@ -901,6 +905,16 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 if cl and cl.isdigit() and int(cl) > MAX_ART_SIZE:
                     raise HTTPException(404, "Picture too large.")
 
+                # Check if stream is already consumed (e.g. by TestClient)
+                if r.is_stream_consumed:
+                    content = await r.aread()
+                    if len(content) > MAX_ART_SIZE:
+                        raise HTTPException(404, "Picture too large.")
+                    return Response(content, media_type=ctype, headers={
+                        "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+                # Stream normally
                 async def stream_body():
                     total = 0
                     async for chunk in r.aiter_raw():
@@ -912,6 +926,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 return StreamingResponse(stream_body(), media_type=ctype, headers={
                     "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
                     "Content-Security-Policy": "default-src 'none'; sandbox"})
+            finally:
+                await r.aclose()
         except httpx.RequestError:
             raise HTTPException(404, "Picture unavailable.")
 

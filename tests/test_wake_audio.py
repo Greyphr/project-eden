@@ -47,4 +47,4 @@ def test_readme_lists_all_three_options_and_the_panel_log():
 def test_secret_setup_creates_a_private_device_token_placeholder():
     sh = read("scripts/init_secrets.sh")
     assert "secrets/wake_device_token" in sh
-    assert "chmod 600 secrets/wake_device_token" in sh
+    assert "chmod 600 secrets/*" in sh

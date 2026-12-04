@@ -167,7 +167,7 @@
             </article>
 
             <article class="widget glass alerts-widget" data-widget="alerts" hidden>
-              <header class="w-head"><h2>Eden alerts</h2><span id="home-alerts-count" class="muted small">All clear</span></header>
+              <header class="w-head"><h2>Eden alerts</h2><span id="home-alerts-count" class="muted small">All clear</span><button type="button" id="home-alerts-refresh" class="icon-btn ghost sm" aria-label="Refresh alerts"><i class="ico" data-icon="refresh"></i></button></header>
               <div id="home-alerts" class="alert-list"></div>
             </article>
 
@@ -251,11 +251,11 @@
         <!-- ============================ Approvals -->
         <section id="tab-approvals" class="tab card" hidden>
           <header class="t-head"><div><h2>Pending approvals</h2><p class="muted small">Risky actions wait here. Approving needs your passphrase again. Voice can never approve.</p></div></header>
+          <div id="approvals"></div>
           <section id="approval-alerts-wrap" class="approval-alerts" hidden>
-            <header class="w-head"><h3>Eden alerts</h3><span id="approval-alerts-count" class="muted small"></span></header>
+            <header class="w-head"><h3>Eden alerts</h3><span id="approval-alerts-count" class="muted small"></span><button type="button" id="approval-alerts-refresh" class="icon-btn ghost sm" aria-label="Refresh alerts"><i class="ico" data-icon="refresh"></i></button></header>
             <div id="approval-alerts" class="alert-list"></div>
           </section>
-          <div id="approvals"></div>
         </section>
 
         <!-- ============================ Media -->

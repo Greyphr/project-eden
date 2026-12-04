@@ -683,18 +683,6 @@
     await refreshSpotify();
   });
 
-  // Anime settings
-  const animeQualityEl = $('anime-pref-quality');
-  const animeDubEl = $('anime-pref-dub');
-  if (animeQualityEl) {
-    animeQualityEl.value = pref.get('anime.quality') || '-1';
-    animeQualityEl.addEventListener('change', () => pref.set('anime.quality', animeQualityEl.value));
-  }
-  if (animeDubEl) {
-    animeDubEl.checked = pref.get('anime.dub') === 'true';
-    animeDubEl.addEventListener('change', () => pref.set('anime.dub', String(animeDubEl.checked)));
-  }
-
   // ---------- owner / system
   const row = (cells, head) => el('tr', {}, cells.map((c) => el(head ? 'th' : 'td', { textContent: String(c) })));
   async function loadOwner() {
@@ -1143,6 +1131,18 @@
     get(k) { try { return localStorage.getItem('eden.' + k); } catch (_) { return null; } },
     set(k, v) { try { localStorage.setItem('eden.' + k, v); } catch (_) { /* private mode */ } },
   };
+
+  // Anime settings (initialized after pref is available)
+  const animeQualityEl = $('anime-pref-quality');
+  const animeDubEl = $('anime-pref-dub');
+  if (animeQualityEl) {
+    animeQualityEl.value = pref.get('anime.quality') || '-1';
+    animeQualityEl.addEventListener('change', () => pref.set('anime.quality', animeQualityEl.value));
+  }
+  if (animeDubEl) {
+    animeDubEl.checked = pref.get('anime.dub') === 'true';
+    animeDubEl.addEventListener('change', () => pref.set('anime.dub', String(animeDubEl.checked)));
+  }
 
   // Always listening is on by default. A browser keeps audio paused until the page has had a click or key press.
   let leaving = false;

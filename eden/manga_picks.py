@@ -18,7 +18,8 @@ from .memory import MemoryStore, tokens
 
 log = logging.getLogger("eden.manga_picks")
 
-MAX_PICKS = 8
+MAX_PICKS = 20   # how many picks the Recommended tab shows
+ASK_PICKS = 28   # ask for extra: some titles are not on the catalogue or are already followed
 MAX_TITLES = 12
 FACT_QUERY = "manga manhwa manhua comics reading genres favourite enjoy like"
 
@@ -67,7 +68,7 @@ def parse_picks(raw: str) -> list[dict]:
         title = _text(row.get("title"), 120)
         if title:
             out.append({"title": title, "reason": _text(row.get("reason"), 140) or ""})
-    return out[:MAX_PICKS + 2]
+    return out[:ASK_PICKS + 4]
 
 
 def _matches(wanted: str, found: str) -> bool:
@@ -102,7 +103,7 @@ async def recommend(memory: MemoryStore, router: LLMRouter, library: MangaLibrar
         "", "FOLLOWING (data):", *lines(followed, "- (nothing yet)"),
         "", "RECENTLY READ (data):", *lines(recent, "- (nothing yet)"),
         "", "ALREADY SHOWN (data):", *lines(list(avoid or []), "- (nothing)"),
-        "", f"Pick {MAX_PICKS} manga."])
+        "", f"Pick {ASK_PICKS} manga."])
     try:
         comp = await router.complete(PICK_SYSTEM, [Message(role="user", text=prompt)], [])
     except AllProvidersFailed:
@@ -112,7 +113,7 @@ async def recommend(memory: MemoryStore, router: LLMRouter, library: MangaLibrar
     if not picks:
         return None
 
-    gate = asyncio.Semaphore(4)
+    gate = asyncio.Semaphore(6)
 
     async def find(pick: dict) -> dict | None:
         async with gate:

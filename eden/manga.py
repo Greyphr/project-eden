@@ -22,8 +22,10 @@ CHAPTER_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,220}\Z")
 IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp|gif)(?:\?.*)?\Z", re.I)
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 RETRY_DELAY = 0.35
+PAGE_CACHE_SECONDS = 75   # listing / chapter-list pages are reused for this long, so switching tabs is instant
+PAGE_CACHE_MAX = 150
 PAGE_DIRS = ("/comic/", "/cdn_mangaraw/", "/fastcdn/")
-IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
+IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"})
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_ITEMS = 60
 RELATIVE_IMAGE_BASE = "https://www.mgeko.cc"
@@ -399,10 +401,27 @@ class MangaLibrary:
     def __init__(self, base_url: str, http: EgressClient, enabled: bool = True):
         self.base = (base_url or "https://www.mgeko.cc").rstrip("/")
         self.http, self.enabled = http, enabled
+        self._page_cache: dict[tuple, tuple[float, str]] = {}
+
+    def clear_cache(self) -> None:
+        """Forget saved pages, so the next request asks the manga site again (used by the Refresh button)."""
+        self._page_cache.clear()
 
     async def _html(self, path: str, params: dict | None = None) -> str:
         if not self.enabled:
             raise MangaError("Manga is turned off.")
+        key = (path, tuple(sorted((params or {}).items())))
+        hit = self._page_cache.get(key)
+        if hit and time.monotonic() - hit[0] < PAGE_CACHE_SECONDS and not path.startswith("/reader/"):
+            return hit[1]
+        text = await self._fetch_html(path, params)
+        if not path.startswith("/reader/"):   # chapter pictures are not worth keeping
+            if len(self._page_cache) >= PAGE_CACHE_MAX:
+                self._page_cache.pop(next(iter(self._page_cache)))
+            self._page_cache[key] = (time.monotonic(), text)
+        return text
+
+    async def _fetch_html(self, path: str, params: dict | None = None) -> str:
         headers = {"Accept": "text/html,application/xhtml+xml", "Referer": self.base + "/", "User-Agent": UA}
         for attempt in range(2):
             try:

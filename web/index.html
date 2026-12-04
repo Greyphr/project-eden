@@ -39,14 +39,14 @@
       </div>
 
       <nav id="tabs" aria-label="Main">
-        <button data-tab="home"><i class="ico" data-icon="home"></i><span class="lbl">Home</span></button>
-        <button data-tab="chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
-        <button data-tab="memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
-        <button data-tab="approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
-        <button data-tab="media"><i class="ico" data-icon="music"></i><span class="lbl">Media</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
-        <button data-tab="code" id="code-tab" hidden><i class="ico" data-icon="code"></i><span class="lbl">Code</span></button>
-        <button data-tab="owner" id="owner-tab" hidden><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
-        <button data-tab="settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
+        <button data-tab="home" data-tip="Home"><i class="ico" data-icon="home"></i><span class="lbl">Home</span></button>
+        <button data-tab="chat" data-tip="Chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
+        <button data-tab="memory" data-tip="Memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
+        <button data-tab="approvals" data-tip="Approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
+        <button data-tab="media" data-tip="Media"><i class="ico" data-icon="media"></i><span class="lbl">Media</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
+        <button data-tab="code" id="code-tab" hidden data-tip="Code"><i class="ico" data-icon="code"></i><span class="lbl">Code</span></button>
+        <button data-tab="owner" id="owner-tab" hidden data-tip="System"><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
+        <button data-tab="settings" data-tip="Settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
       </nav>
 
       <div id="mini" class="mini" data-player data-state="off" hidden>
@@ -64,6 +64,7 @@
           <button type="button" class="icon-btn ghost sm" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
           <button type="button" class="icon-btn sm" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
           <button type="button" class="icon-btn ghost sm" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+          <button type="button" class="icon-btn ghost sm" data-sp="repeat" data-repeat="off" aria-pressed="false" aria-label="Repeat: off"><i class="ico" data-icon="repeat"></i></button>
         </div>
       </div>
 
@@ -81,8 +82,8 @@
           <kbd class="hint" aria-hidden="true">/</kbd>
           <div id="cmd-list" class="cmd-list glass" role="listbox" hidden></div>
         </div>
-        <button id="dial-open" type="button" class="icon-btn glass-btn" aria-label="Open quick launch" aria-haspopup="dialog"><i class="ico" data-icon="dial"></i></button>
-        <button id="bell" type="button" class="icon-btn glass-btn" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
+        <button id="dial-open" type="button" class="icon-btn glass-btn" data-tip="Quick launch" aria-label="Open quick launch" aria-haspopup="dialog"><i class="ico" data-icon="dial"></i></button>
+        <button id="bell" type="button" class="icon-btn glass-btn" data-tip="No new notifications" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
         <div class="chip-user"><span id="chip-avatar" class="avatar sm" aria-hidden="true">E</span><span id="chip-name"></span></div>
       </header>
 
@@ -125,9 +126,9 @@
           </div>
 
           <div id="home-widgets" class="home-widgets">
-            <article class="widget glass nowplaying" data-widget="nowplaying">
+            <article class="widget glass nowplaying" data-widget="nowplaying" data-player data-backdrop data-state="off">
               <header class="w-head"><h2>Now playing</h2><button type="button" class="ghost sm" data-go="spotify">Open</button></header>
-              <div class="np" data-player data-state="off">
+              <div class="np">
                 <div class="np-top">
                   <div class="p-stage"><div class="cover"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></div></div>
                   <div class="p-meta">
@@ -140,6 +141,7 @@
                   <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
                   <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
                   <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+                  <button type="button" class="icon-btn ghost" data-sp="repeat" data-repeat="off" aria-pressed="false" aria-label="Repeat: off"><i class="ico" data-icon="repeat"></i></button>
                 </div>
                 <p class="muted small p-msg" data-f="msg"></p>
               </div>
@@ -260,8 +262,8 @@
         <section id="tab-media" class="tab media" hidden>
           <nav id="media-tabs" class="subnav" aria-label="Media">
             <button type="button" data-media="spotify" class="active"><i class="ico" data-icon="music"></i><span>Music</span></button>
-            <button type="button" data-media="youtube" id="youtube-tab" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
             <button type="button" data-media="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span>Anime</span></button>
+            <button type="button" data-media="youtube" id="youtube-tab" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
             <button type="button" data-media="manga" id="manga-tab"><i class="ico" data-icon="book"></i><span>Manga</span></button>
           </nav>
           <div class="media-workspace">
@@ -305,6 +307,7 @@
                         <button type="button" class="listen" data-sp="toggle" data-f="toggle" data-show="active" aria-label="Play"><i class="ico" data-icon="play"></i><span data-f="toggle-text">Listen now</span></button>
                         <button type="button" class="listen" data-act="play-top" data-show="idle"><i class="ico" data-icon="play"></i><span>Play my top tracks</span></button>
                         <button type="button" class="ghost" data-sp="next" data-show="active" aria-label="Next"><i class="ico" data-icon="next"></i><span>Next</span></button>
+                        <button type="button" class="ghost" data-sp="repeat" data-repeat="off" data-show="active" aria-pressed="false" aria-label="Repeat: off"><i class="ico" data-icon="repeat"></i><span>Repeat</span></button>
                       </div>
                       <p class="muted small p-msg"><span data-f="device"></span> <span data-f="msg"></span></p>
                     </div>
@@ -371,6 +374,7 @@
                   <button type="button" class="icon-btn ghost sm" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
                   <button type="button" class="icon-btn" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
                   <button type="button" class="icon-btn ghost sm" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+                  <button type="button" class="icon-btn ghost sm" data-sp="repeat" data-repeat="off" aria-pressed="false" aria-label="Repeat: off"><i class="ico" data-icon="repeat"></i></button>
                 </div>
                 <div class="bar-now">
                   <span class="bar-art"><img data-f="art" alt="" hidden><i class="ico" data-icon="music"></i></span>
@@ -486,8 +490,8 @@
               <i class="ico" data-icon="search"></i>
               <input id="anime-search" type="search" maxlength="120" placeholder="Search for anime titles" autocomplete="off" aria-label="Search anime" aria-controls="anime-suggest" aria-autocomplete="list">
               <button type="submit" class="sr">Search</button>
-              <button id="anime-refresh" type="button" class="ghost anime-refresh" aria-label="Refresh anime" title="Refresh"><i class="ico" data-icon="refresh"></i></button>
-              <button id="anime-top-back" type="button" class="ghost anime-back-top" aria-label="Back to catalogue" title="Back to catalogue" hidden><i class="ico" data-icon="chevron-left"></i></button>
+              <button id="anime-refresh" type="button" class="ghost anime-refresh" aria-label="Refresh anime"><i class="ico" data-icon="refresh"></i></button>
+              <button id="anime-top-back" type="button" class="ghost anime-back-top" aria-label="Back to catalogue" hidden><i class="ico" data-icon="chevron-left"></i></button>
               <div id="anime-suggest" class="anime-suggest" role="listbox" aria-label="Anime suggestions" hidden></div>
             </form>
             <p id="anime-status" class="muted small" role="status"></p>
@@ -500,7 +504,7 @@
                 <p id="anime-feature-meta" class="anime-feature-text"></p>
                 <div class="anime-feature-actions">
                   <button id="anime-feature-play" type="button" class="anime-watch"><i class="ico" data-icon="play"></i><span>Watch Now</span></button>
-                  <button id="anime-feature-info" type="button" class="anime-more" aria-label="More info" title="More info">&#8943;</button>
+                  <button id="anime-feature-info" type="button" class="anime-more" aria-label="More info">&#8943;</button>
                 </div>
               </div>
               <button id="anime-prev" type="button" class="anime-arrow prev" aria-label="Previous title"><i class="ico" data-icon="chevron-left"></i></button>
@@ -567,7 +571,7 @@
               <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <strong>Eden Code</strong>
               <span class="code-model">Model: Eden</span>
-              <button id="code-refresh" type="button" class="ghost sm" aria-label="Refresh jobs" title="Refresh"><i class="ico" data-icon="refresh"></i></button>
+              <button id="code-refresh" type="button" class="ghost sm" aria-label="Refresh jobs"><i class="ico" data-icon="refresh"></i></button>
             </header>
             <p id="code-status" class="muted small code-status" role="status">Checking the coding harness…</p>
             <div id="code-output" class="code-output" role="log" aria-live="polite"></div>
@@ -597,6 +601,19 @@
           </nav>
           <div class="settings-workspace">
             <section class="settings-pane" data-settings-pane="general">
+              <div class="set-row theme-row">
+                <div class="set-text">
+                  <strong>Colour theme</strong>
+                  <p class="muted small">Changes the accent colour across the whole dashboard. Saved on this device.</p>
+                  <div id="theme-grid" class="theme-grid" role="group" aria-label="Colour theme">
+                    <button type="button" class="theme-chip" data-theme-pick="violet" aria-pressed="true"><span class="theme-swatch" data-swatch="violet"></span>Violet</button>
+                    <button type="button" class="theme-chip" data-theme-pick="blue" aria-pressed="false"><span class="theme-swatch" data-swatch="blue"></span>Neon blue</button>
+                    <button type="button" class="theme-chip" data-theme-pick="green" aria-pressed="false"><span class="theme-swatch" data-swatch="green"></span>Neon green</button>
+                    <button type="button" class="theme-chip" data-theme-pick="red" aria-pressed="false"><span class="theme-swatch" data-swatch="red"></span>Red</button>
+                    <button type="button" class="theme-chip" data-theme-pick="orange" aria-pressed="false"><span class="theme-swatch" data-swatch="orange"></span>Orange</button>
+                  </div>
+                </div>
+              </div>
               <div class="set-row profile-edit">
                 <div class="set-text">
                   <strong>Your profile</strong>
@@ -824,6 +841,7 @@
         <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
         <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>
         <button type="button" class="icon-btn ghost" data-sp="next" aria-label="Next"><i class="ico" data-icon="next"></i></button>
+        <button type="button" class="icon-btn ghost" data-sp="repeat" data-repeat="off" aria-pressed="false" aria-label="Repeat: off"><i class="ico" data-icon="repeat"></i></button>
       </div>
     </footer>
   </div>

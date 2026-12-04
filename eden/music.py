@@ -247,7 +247,8 @@ def shape_player(raw) -> dict:
     return {"playing": shape_track_view(raw.get("item")), "is_playing": raw.get("is_playing") is True,
             "progress_ms": _whole(raw.get("progress_ms")),
             "volume": _whole(vol, top=100) if isinstance(vol, int) and not isinstance(vol, bool) else None,
-            "device": clean(dev.get("name"), 40) or None, "shuffle": raw.get("shuffle_state") is True}
+            "device": clean(dev.get("name"), 40) or None, "shuffle": raw.get("shuffle_state") is True,
+            "repeat": raw.get("repeat_state") if raw.get("repeat_state") in ("off", "context", "track") else "off"}
 
 
 def shape_recent(raw, limit: int = 12) -> list[dict]:

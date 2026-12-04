@@ -13,7 +13,7 @@
 	# connect-src names whatever host the browser used (127.0.0.1:8080, or your Tailscale name), so the voice
 	# WebSockets work from every device. Eden accepts the PUBLIC_ORIGIN and the host it was actually opened at.
 	header {
-		Content-Security-Policy "default-src 'none'; script-src 'self' https://sdk.scdn.co; style-src 'self'; img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com; font-src 'self'; media-src 'self' blob: https://*.scdn.co https://*.spotifycdn.com; worker-src 'self' blob:; connect-src 'self' ws://{http.request.hostport} wss://{http.request.hostport} https://api.spotify.com https://*.spotify.com https://*.scdn.co https://*.spotifycdn.com wss://*.spotify.com; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'none'; script-src 'self' https://sdk.scdn.co; style-src 'self'; img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com; font-src 'self'; media-src 'self' blob: https://*.scdn.co https://*.spotifycdn.com; worker-src 'self' blob:; connect-src 'self' ws://{http.request.hostport} wss://{http.request.hostport} https://api.spotify.com https://*.spotify.com https://*.scdn.co https://*.spotifycdn.com wss://*.spotify.com; frame-src https://www.youtube-nocookie.com https://sdk.scdn.co; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 		Permissions-Policy "microphone=(self), camera=(), geolocation=(), payment=()"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"

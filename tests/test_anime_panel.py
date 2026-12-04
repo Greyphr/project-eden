@@ -339,7 +339,7 @@ def test_anime_page_loads_on_demand_and_is_hidden_when_turned_off():
 
 def test_csp_allows_youtube_spotify_and_local_media():
     caddy = (ROOT / "admin" / "Caddyfile").read_text(encoding="utf-8")
-    assert "frame-src https://www.youtube-nocookie.com;" in caddy
+    assert "frame-src https://www.youtube-nocookie.com https://sdk.scdn.co;" in caddy
     assert "media-src 'self' blob: https://*.scdn.co https://*.spotifycdn.com; worker-src 'self' blob:;" in caddy
     assert "img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com;" in caddy
     assert "script-src 'self' https://sdk.scdn.co;" in caddy and "connect-src 'self'" in caddy

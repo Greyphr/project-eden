@@ -230,7 +230,7 @@ def test_spotify_tab_has_no_premium_banner_and_connection_card_hides_once_connec
     settings = html[html.index('id="tab-settings"'):html.index('id="tab-owner"')]
     assert 'id="spotify-disconnect"' in settings                             # Disconnect moved here, so it is not lost
     assert 'id="spotify-settings-connect"' in settings                       # ...and Connect comes back right after it
-    assert "$('spotify-settings-connect').hidden = !canConnect;" in js
+    assert "$('spotify-settings-connect').hidden = !canReconnect;" in js
     assert "$('spotify-settings-connect').addEventListener('click'" in js
 
 
@@ -301,7 +301,7 @@ def test_left_panel_hover_is_violet_with_no_white_wash():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert "color: var(--text); background: var(--grad);" in css               # primary buttons are not white-faced
     assert "#tabs button:hover { color: var(--text); background: var(--v-wash);" in css
-    assert "#sp-sections button:hover { color: var(--text); background: var(--v-wash);" in css or ".sp-view-switch button.active { background: rgba(168,85,247,.16);" in css
+    assert "#sp-sections button:hover { color: var(--text); background: var(--v-wash);" in css or ".sp-view-switch button.active { background: rgb(var(--c1) / .16);" in css
     assert ".manga-chapter.anime-ep:hover { background: var(--v-wash);" in css
 
 
@@ -396,7 +396,7 @@ def test_code_harness_tab_is_neutral_and_cli_shaped():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert '<button data-tab="code" id="code-tab" hidden>' in html
+    assert '<button data-tab="code" id="code-tab" hidden data-tip="Code">' in html
     tab = html[html.index('id="tab-code"'):html.index('id="tab-settings"')]
     for control in ("code-status", "code-output", "code-jobs", "code-form", "code-prompt", "code-send", "code-cancel"):
         assert f'id="{control}"' in tab
@@ -439,13 +439,13 @@ def test_manga_recents_continue_button_and_settings_account_are_wired():
 
 def test_no_white_line_artifacts_across_panels_and_search_fields():
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert "--line: rgba(168,85,247,.10);" in css
-    assert "--line-strong: rgba(168,85,247,.18);" in css
+    assert "--line: rgb(var(--c1) / .10);" in css
+    assert "--line-strong: rgb(var(--c1) / .18);" in css
     assert "inset 0 1px 0 rgba(255,255,255," not in css
     assert ":focus-visible { outline: 2px solid var(--v1); outline-offset: 2px; }" in css
     button = next(line for line in css.splitlines() if line.startswith("button {"))
     assert "border: 1px solid var(--line-strong);" in button
-    assert "box-shadow: 0 6px 22px rgba(124,58,237,.35); }" in button
+    assert "box-shadow: 0 6px 22px rgb(var(--c2) / .35); }" in button
     assert "button.glass-btn { background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border-color: var(--line); box-shadow: none; }" in css
     assert "button.icon-btn:not(.ghost):not(.glass-btn) { border-color: var(--line-strong); box-shadow: none; }" in css
     for selector in ("#tabs button.active .ico", "#tabs button:hover .ico"):
@@ -524,17 +524,16 @@ def test_motion_shares_curves_animates_exits_and_respects_reduced_motion():
     for exit_rule in (".cmd-list.is-leaving", ".dial-wrap.is-leaving", ".npf.is-leaving", ".toast.out { animation: toast-out"):
         assert exit_rule in css
     assert ".msg.still { animation: none; }" in css
-    assert "::view-transition-old(root) { animation: none;" in css and "::view-transition-new(root)" in css
-    # Reduced motion: the blanket rule is still the last thing in the file, and the script skips exits and view transitions.
+    assert "::view-transition" not in css          # tabs fade in; no page-wide transition re-rendering every blurred card
+    # Reduced motion: the blanket rule is still the last thing in the file, and the script skips exits.
     assert css.rstrip().endswith("}") and "animation-duration: .001ms !important" in css[-600:]
     assert "function hideAnimated(" in js and "function showAnimated(" in js
     assert "if (reducedMotion()) { node.hidden = true;" in js
     for call in ("hideAnimated($('cmd-list'))", "hideAnimated(wrap, () => wrap.replaceChildren())", "hideAnimated(box); dropVideo()",
                  "showAnimated(wrap); dialFocus(0)", "showAnimated(box); paintPlayer()"):
         assert call in js
-    # Tabs cross-fade only for plain navigation; code that switches tab and carries on keeps the instant version.
-    assert "function switchTab(name, animate = false)" in js and "document.startViewTransition(apply)" in js
-    assert "if (!animate || !document.startViewTransition || reducedMotion()" in js
+    # Tabs switch instantly (a short CSS fade-in only); there is no view transition any more.
+    assert "function switchTab(name, animate = false)" in js and "startViewTransition" not in js
     assert "switchTab('anime');" in js and "switchTab('chat'); sendChat(q);" in js
     # Chat: history and messages already on Home do not replay; Home is updated in place rather than rebuilt.
     assert "function addMsg(kind, text, still = false)" in js and "m.content, true));" in js
@@ -564,3 +563,47 @@ def test_alerts_can_be_ignored_snoozed_or_sent_to_the_host_repairer():
                  "api(`/alerts/${encodeURIComponent(id)}/state`", "api('/repair'", "Remind 1h", "Remind 4h"):
         assert call in js
     assert ".alert-actions" in css and ".approval-alerts" in css
+
+
+def test_colour_themes_are_css_variables_with_a_picker_in_settings():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    orb = (WEB / "orb.js").read_text(encoding="utf-8")
+    # Every accent in the stylesheet comes from variables, so a theme only redefines them (violet stays the default).
+    assert "rgba(168,85,247" not in css and "rgba(124,58,237" not in css
+    for theme in ("blue", "green", "red", "orange"):
+        assert f'html[data-theme="{theme}"]' in css
+        assert f'data-theme-pick="{theme}"' in html
+    assert 'data-theme-pick="violet"' in html and 'id="theme-grid"' in html
+    general = html[html.index('data-settings-pane="general"'):html.index('data-settings-pane="voice"')]
+    assert 'id="theme-grid"' in general
+    # Saved in this browser, applied before the rest of the script runs, announced to the orb.
+    assert "localStorage.setItem('eden.theme', t)" in js and "applyTheme(savedTheme(), false);" in js
+    assert "window.dispatchEvent(new Event('eden-theme'))" in js
+    assert "addEventListener('eden-theme'" in orb and "--orb-main" in orb
+
+
+def test_icon_buttons_use_themed_tooltips_not_the_white_browser_ones():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert " title=" not in html.replace("<title>", "").replace("</title>", "")   # a title attribute is the white system box
+    assert "$('bell').title" not in js and "$('bell').dataset.tip" in js
+    assert "card.title =" not in js and "b.title = ep.title" not in js
+    assert "[data-tip]::after" in css and 'data-tip="No new notifications"' in html
+
+
+def test_escape_is_a_back_button_that_leaves_popups_and_fields_alone():
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "window.addEventListener('keydown'" in js and "}, true);" in js          # capture phase: sees the page before popups close
+    handler = js[js.index("// Capture phase: this looks at the page"):js.index("// ---------- Media: YouTube search")]
+    for popup in ("attach-menu", "crop-modal", "notif-panel", "npfull", "dial"):
+        assert popup in js[js.index("const POPUPS"):js.index("function stepBackInPage")]
+    assert "a.blur(); return;" in handler and "goBack();" in handler
+    back = js[js.index("function stepBackInPage()"):js.index("// Capture phase: this looks at the page")]
+    for button in ("yt-close", "anime-close", "anime-back", "manga-top-back", "sp-playlist-back"):
+        assert f"'{button}'" in back
+    assert "navStack.pop()" in back and "switchTab('home')" in back
+    switch = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
+    assert "navPush($('app').dataset.view)" in switch

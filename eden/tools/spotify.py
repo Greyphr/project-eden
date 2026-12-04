@@ -214,6 +214,11 @@ class PlaylistArgs(ToolArgs):
         description="Songs to add, each written exactly as 'Song title by Artist name'. They are looked up on Spotify; ones that do not exist are skipped.")
 
 
+class RepeatArgs(ToolArgs):
+    state: Literal["off", "context", "track"] = Field(
+        description="'off' = no repeat, 'context' = repeat the playlist or album, 'track' = repeat the current song.")
+
+
 class VolumeArgs(ToolArgs):
     percent: int = Field(ge=0, le=100, description="Volume from 0 to 100.")
 
@@ -247,6 +252,12 @@ async def spotify_volume(ctx: ToolContext, a: VolumeArgs) -> dict:
     r = await ctx.services.spotify.call_with_device(ctx.user.id, "PUT", "/me/player/volume",
                                                     params={"volume_percent": a.percent})
     return _friendly(r) or {"ok": f"Volume set to {a.percent}%."}
+
+
+async def spotify_repeat(ctx: ToolContext, a: RepeatArgs) -> dict:
+    r = await ctx.services.spotify.call_with_device(ctx.user.id, "PUT", "/me/player/repeat", params={"state": a.state})
+    said = {"off": "Repeat is off.", "context": "Repeating the playlist.", "track": "Repeating this song."}[a.state]
+    return _friendly(r) or {"ok": said}
 
 
 async def spotify_previous(ctx: ToolContext, a: NoArgs) -> dict:
@@ -405,6 +416,8 @@ def register(reg: ToolRegistry) -> None:
     reg.register(ToolSpec("spotify_next", "Skip to the next track.", NoArgs, low, HOUSEHOLD, _simple("POST", "/me/player/next", "Skipped.")))
     reg.register(ToolSpec("spotify_previous", "Go back to the previous track.", NoArgs, low, HOUSEHOLD, spotify_previous))
     reg.register(ToolSpec("spotify_volume", "Set Spotify volume from 0 to 100.", VolumeArgs, low, HOUSEHOLD, spotify_volume))
+    reg.register(ToolSpec("spotify_repeat", "Set Spotify repeat: off, repeat the playlist/album, or repeat the current song.",
+                          RepeatArgs, low, HOUSEHOLD, spotify_repeat))
     reg.register(ToolSpec("spotify_now_playing", "Say what is playing on Spotify right now.", NoArgs, low, HOUSEHOLD,
                           spotify_now_playing, returns_untrusted=True))
     reg.register(ToolSpec("spotify_taste", "Get a snapshot of the person's music taste from their Spotify: top artists and tracks (lately and "

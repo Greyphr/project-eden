@@ -3,6 +3,24 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
+
+  // ---------- colour theme
+  // The accent colour is a set of CSS variables (style.css); a theme is just <html data-theme="...">. Violet is the
+  // default and has no attribute. Saved in this browser, and applied before anything else so the page never flashes violet.
+  const THEMES = ['violet', 'blue', 'green', 'red', 'orange'];
+  function savedTheme() { try { return localStorage.getItem('eden.theme'); } catch (_) { return null; } }
+  function applyTheme(name, save) {
+    const t = THEMES.includes(name) ? name : 'violet';
+    if (t === 'violet') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+    document.querySelectorAll('[data-theme-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themePick === t)));
+    if (save) { try { localStorage.setItem('eden.theme', t); } catch (_) { /* private mode */ } }
+    window.dispatchEvent(new Event('eden-theme'));   // the orb redraws in the new colours
+  }
+  applyTheme(savedTheme(), false);
+  $('theme-grid').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-theme-pick]'); if (b) applyTheme(b.dataset.themePick, true);
+  });
+
   let csrf = '', me = null, outCtx = null, nextPlay = 0, playing = new Set();
   let approvalTimer = null, alertTimer = null;
   let notifData = { items: [], count: 0 };
@@ -240,7 +258,7 @@
 
   // ---------- memory
   async function loadFacts() {
-    const d = await api('/facts');
+    const [d, s] = await Promise.all([api('/facts'), api('/summaries')]);   // independent: ask for both at once
     const ul = $('facts'); ul.replaceChildren();
     if (!d.facts.length) ul.append(el('li', { textContent: 'Nothing saved yet. Just talk to Eden, or try: "Remember that my favourite food is jollof rice."' }));
     d.facts.forEach((f) => {
@@ -249,7 +267,6 @@
       const tag = f.category && f.category !== 'general' ? el('em', { className: 'muted small', textContent: f.category + ' ' }) : '';
       ul.append(el('li', { className: f.trusted ? '' : 'untrusted' }, el('span', { textContent: f.text }), tag, del));
     });
-    const s = await api('/summaries');
     const sl = $('summaries'); sl.replaceChildren();
     if (!s.summaries.length) sl.append(el('li', { textContent: s.auto_learn ? 'No conversation notes yet. Eden writes one after about a dozen of your messages.' : 'Automatic learning is off (AUTO_LEARN=false).' }));
     s.summaries.forEach((n) => {
@@ -530,7 +547,9 @@
     const canConnect = s.configured && mayUse && (!s.connected || s.needs_reconnect);
     $('spotify-connect').hidden = !canConnect;
     $('spotify-connect').textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
-    $('spotify-settings-connect').hidden = !canConnect;
+    // Reconnect stays available whenever Spotify is set up, so a stuck panel player can always be re-authorised.
+    const canReconnect = s.configured && mayUse;
+    $('spotify-settings-connect').hidden = !canReconnect;
     $('spotify-settings-connect').textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
     $('sp-connect').hidden = s.connected && !s.needs_reconnect;   // once connected the top panel has nothing left to say
     $('spotify-set-status').textContent = !s.configured ? 'Not set up: add SPOTIFY_CLIENT_ID to .env (see README).' : s.connected ? 'Connected.' : 'Not connected.';
@@ -555,12 +574,11 @@
   // ---------- owner / system
   const row = (cells, head) => el('tr', {}, cells.map((c) => el(head ? 'th' : 'td', { textContent: String(c) })));
   async function loadOwner() {
-    const st = await api('/status');
+    const [st, a] = await Promise.all([api('/status'), api('/audit?limit=30')]);
     paintOwnerStats(st);
     $('providers').replaceChildren(row(['Provider', 'Configured', 'OK', 'Failed', 'Limited', 'Limit/min', 'Cooldown s', 'Tokens in/out', 'Last error'], true),
       ...st.providers.map((p) => row([p.name, p.configured, p.ok, p.fail, p.rate_limited, p.rate_limit_per_min || 'none', p.cooldown_s, `${p.in_tokens}/${p.out_tokens}`, p.last_error || ''])));
     $('tools').replaceChildren(row(['Tool', 'Risk', 'Roles'], true), ...st.tools.map((t) => row([t.name, t.risk, t.roles.join(', ')])));
-    const a = await api('/audit?limit=30');
     $('audit').replaceChildren(row(['#', 'Time', 'Actor', 'Action', 'Detail'], true),
       ...a.entries.map((e) => row([e.seq, new Date(e.ts * 1000).toLocaleString(), e.actor, e.action, JSON.stringify(e.detail)])));
     loadUpdates();
@@ -923,6 +941,7 @@
     shield: 'M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6l8-3zM8.5 12l2.5 2.5 4.5-5',
     'user-check': 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM16.5 11l2 2 3.5-4',
     activity: 'M3 12h4l3-8 4 16 3-8h4',
+    media: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 17v4M8 21h8M10 7.5v5l4.5-2.5-4.5-2.5z',
     music: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
     sliders: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4',
     sparkles: 'M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3zM19 14l.9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14z',
@@ -937,6 +956,7 @@
     youtube: 'M21.6 7.2a2.5 2.5 0 0 0-1.8-1.8C18.2 5 12 5 12 5s-6.2 0-7.8.4a2.5 2.5 0 0 0-1.8 1.8C2 8.8 2 12 2 12s0 3.2.4 4.8a2.5 2.5 0 0 0 1.8 1.8C5.8 19 12 19 12 19s6.2 0 7.8-.4a2.5 2.5 0 0 0 1.8-1.8c.4-1.6.4-4.8.4-4.8s0-3.2-.4-4.8zM10 15V9l5.5 3-5.5 3z',
     pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
     next: 'M5 5l10 7-10 7V5zM19 5v14',
+    repeat: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3',
     prev: 'M19 5L9 12l10 7V5zM5 5v14',
     volume: 'M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13',
     plus: 'M12 5v14M5 12h14',
@@ -1067,14 +1087,21 @@
     speakTimer = setTimeout(settleOrb, Math.max(250, (endAt - ctx.currentTime) * 1000 + 250));
   }
   // ---------- tabs and shared navigation
-  // Where the browser supports view transitions the page cross-fades between tabs (style.css has the look); every tab
-  // also rises in. Only plain navigation asks for the cross-fade (animate = true): the tab then switches a frame later,
-  // so code that switches tabs and carries straight on keeps the instant version. Never used for the first tab shown,
-  // a repeat click on the same tab, or when the person prefers reduced motion.
+  // Tabs switch instantly and fade in with a short CSS animation (style.css). There is deliberately no page-wide view
+  // transition: it re-renders every blurred card on screen for the whole fade, which is what made tabs feel slow.
+  // `animate` is kept so existing callers do not change; it no longer does anything.
+  // Every switch also pushes the page it left onto navStack, which is what Esc walks back through.
   const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];
   const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'privacy', 'integrations'];
   const TAB_PARENT = { spotify: 'media', youtube: 'media', anime: 'media', manga: 'media', voiceid: 'settings', voicelog: 'settings' };
   let mediaView = 'spotify', settingsView = 'general';
+  const navStack = [];
+  let navGoingBack = false;
+  function navPush(view) {
+    if (!view || navStack[navStack.length - 1] === view) return;
+    navStack.push(view);
+    if (navStack.length > 40) navStack.shift();
+  }
 
   function showMedia(name) {
     const wanted = MEDIA_VIEWS.includes(name) ? name : mediaView;
@@ -1136,9 +1163,8 @@
     };
     const first = !$('app').dataset.tab;
     const same = $('app').dataset.tab === parent && $('app').dataset.view === wanted;
-    if (!animate || !document.startViewTransition || reducedMotion() || first || same || document.hidden) { apply(); return; }
-    const run = document.startViewTransition(apply);
-    run.ready.catch(() => {}); run.updateCallbackDone.catch(() => {}); run.finished.catch(() => {});   // a skipped one is not an error
+    if (!first && !same && !navGoingBack) navPush($('app').dataset.view);
+    apply();
   }
   $('tabs').addEventListener('click', (e) => {
     const t = e.target.closest('button[data-tab]'); if (t) switchTab(t.dataset.tab, true);
@@ -1149,6 +1175,50 @@
   $('settings-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-settings]'); if (b) switchTab(b.dataset.settings, true);
   });
+
+  // ---------- Esc is the back button
+  // One press steps back one level, in this order: an open popup closes (each popup has its own Esc handler, so this
+  // only has to stay out of its way); typing in a field just leaves the field; then the deepest thing on the page
+  // steps back (a player to its page, a detail view to its list); then the tab you came from; and finally Home.
+  const shown = (id) => { const n = $(id); return !!n && !n.hidden && n.getClientRects().length > 0; };   // works for fixed-position popups too
+  const pressIfShown = (id) => { if (!shown(id)) return false; $(id).click(); return true; };
+  const POPUPS = ['attach-menu', 'crop-modal', 'notif-panel', 'npfull', 'dial'];
+  function stepBackInPage() {
+    const view = $('app').dataset.view;
+    if (view === 'youtube') return pressIfShown('yt-close');
+    if (view === 'anime') return pressIfShown('anime-close') || pressIfShown('anime-back');
+    if (view === 'manga') return pressIfShown('manga-top-back');
+    if (view === 'spotify') {
+      if (pressIfShown('sp-playlist-back')) return true;
+      if (spView.sec !== 'discover') { spSection('discover'); return true; }
+    }
+    if (view === 'home' && !$('home-customize-panel').hidden) { homeCustomize(false); return true; }
+    return false;
+  }
+  function goBack() {
+    if (stepBackInPage()) return;
+    navGoingBack = true;
+    try {
+      while (navStack.length) {
+        const view = navStack.pop();
+        switchTab(view);
+        if ($('app').dataset.view === view) return;   // a tab that is gone (hidden) is skipped
+      }
+      if ($('app').dataset.view !== 'home') switchTab('home');
+    } finally { navGoingBack = false; }
+  }
+  // Capture phase: this looks at the page as it was *before* the key press, so a popup that closes itself on this same
+  // Esc is not followed by a second "back".
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if ($('app').hidden) return;
+    if (POPUPS.some(shown)) return;
+    if (shown('cmd-list')) return;
+    const a = document.activeElement;
+    if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) { a.blur(); return; }
+    e.preventDefault();
+    goBack();
+  }, true);
 
   // ---------- Media: YouTube search and inline playback
   const yt = { query: '', busy: false };
@@ -2260,7 +2330,7 @@
     const count = notifData.count;
     $('bell-dot').hidden = !count;
     $('bell').setAttribute('aria-label', count ? `Notifications (${count})` : 'Notifications');
-    $('bell').title = count ? `${count} notification${count === 1 ? '' : 's'}` : 'No new notifications';
+    $('bell').dataset.tip = count ? `${count} notification${count === 1 ? '' : 's'}` : 'No new notifications';
     $('notif-status').textContent = count
       ? `${count} notification${count === 1 ? '' : 's'} waiting for you.`
       : 'You are all caught up.';
@@ -2335,7 +2405,7 @@
   const HOUSEHOLD = ['owner', 'family'];
   const ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/;
   const sp = { allowed: false, connected: false, sdkAllowed: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0,
-    volume: null, device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false,
+    volume: null, repeat: 'off', repeatHold: 0, device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false,
     searchTimer: null, pending: null };
   // Playlist covers from Spotify's other image servers: "c:<host>:<path>". The server checks the host against its list.
   const CDN_ART_RE = /^c:[a-z0-9-]+\.(?:spotifycdn\.com|scdn\.co):[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -2381,6 +2451,7 @@
       if (!state) return;
       sp.connected = true; sp.error = ''; sp.isPlaying = !state.paused;
       sp.progress = state.position || 0; sp.at = Date.now(); sp.device = 'Eden';
+      if (Date.now() > sp.repeatHold && typeof state.repeat_mode === 'number') sp.repeat = ['off', 'context', 'track'][state.repeat_mode] || 'off';
       paintPlayer(); queuePoll(1200);
     });
     player.addListener('account_error', () => {
@@ -2452,6 +2523,7 @@
           sp.pending = null;
         }
         if (typeof d.volume === 'number') sp.volume = d.volume;
+        if (Date.now() > sp.repeatHold && ['off', 'context', 'track'].includes(d.repeat)) sp.repeat = d.repeat;
         sp.device = d.device || null;
       } else { sp.playing = null; sp.isPlaying = false; }
     } catch (err) {
@@ -2500,6 +2572,10 @@
       });
       each('toggle', (b) => { setIcon(b, sp.isPlaying ? 'pause' : 'play', sp.isPlaying ? 'Pause' : 'Play'); b.disabled = state === 'off'; });
       root.querySelectorAll('[data-sp="prev"], [data-sp="next"]').forEach((b) => { b.disabled = state === 'off'; });
+      root.querySelectorAll('[data-sp="repeat"]').forEach((b) => {
+        const label = { off: 'Repeat: off', context: 'Repeat: playlist', track: 'Repeat: this song' }[sp.repeat] || 'Repeat: off';
+        b.dataset.repeat = sp.repeat; b.disabled = state === 'off'; b.setAttribute('aria-pressed', String(sp.repeat !== 'off')); b.setAttribute('aria-label', label); b.title = label;
+      });
       each('vol', (v) => {
         v.disabled = state === 'off';
         if (sp.volume != null && document.activeElement !== v) { v.value = sp.volume; v.style.setProperty('--p', sp.volume + '%'); }
@@ -2523,10 +2599,11 @@
       });
     });
   }
-  async function spControl(action, percent) {
+  async function spControl(action, percent, state) {
     activatePanelPlayer();
     try {
-      const d = await api('/spotify/control', { method: 'POST', body: percent == null ? { action } : { action, percent } });
+      const body = state ? { action, state } : percent == null ? { action } : { action, percent };
+      const d = await api('/spotify/control', { method: 'POST', body });
       if (d.error) toast(d.error, 'bad');
     } catch (err) { toast(err.message, 'bad'); }
     queuePoll(700);
@@ -2537,9 +2614,16 @@
     sp.progress = nowMs(); sp.at = Date.now(); sp.isPlaying = !sp.isPlaying; paintPlayer();   // optimistic; the next poll corrects it
     spControl(sp.isPlaying ? 'resume' : 'pause');
   }
+  function spRepeat() {
+    if (playerState() === 'off') { toast('Connect Spotify first.', 'bad'); return; }
+    const next = { off: 'context', context: 'track', track: 'off' }[sp.repeat] || 'context';
+    sp.repeat = next; sp.repeatHold = Date.now() + 2500; paintPlayer();   // optimistic; held so a stale poll cannot flip it back
+    spControl('repeat', null, next);
+  }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-sp]'); if (!b) return;
     if (b.dataset.sp === 'toggle') spToggle();
+    else if (b.dataset.sp === 'repeat') spRepeat();
     else spControl(b.dataset.sp === 'prev' ? 'previous' : b.dataset.sp);   // the server calls it "previous"
   });
   document.addEventListener('input', (e) => {
@@ -2788,7 +2872,7 @@
     else if (name === 'playlists') {
       paintPlaylistDetail();
       if (spView.playlist) loadPlaylistTracks(spView.playlist, false);
-      else loadPlaylists('sp-playlists', 30);
+      else loadPlaylists('sp-playlists', 500);
     }
     else if (name === 'top') loadTop('sp-top', spView.range, 20);
     else if (name === 'recent') loadRecent('sp-recent', 30);
@@ -2850,12 +2934,16 @@
       img.addEventListener('error', () => img.replaceWith(letter()));
       cover.append(img);
     } else cover.append(letter());
-    const card = el('button', { type: 'button', className: 'pl-card' }, cover,
-      el('span', { className: 'pl-play' }, el('i', { className: 'ico' }, icon('list'))),
+    // The card is a div (a button cannot hold another button): the face opens the playlist, the round play icon plays it.
+    const open = el('button', { type: 'button', className: 'pl-open' }, cover,
       el('strong', { textContent: p.name }),
       el('span', { className: 'muted small', textContent: p.tracks == null ? p.owner : `${p.tracks} track${p.tracks === 1 ? '' : 's'}` }));
-    card.setAttribute('aria-label', `Open playlist ${p.name}`);
-    card.addEventListener('click', () => openPlaylist(p));
+    open.setAttribute('aria-label', `Open playlist ${p.name}`);
+    const play = el('button', { type: 'button', className: 'pl-play' }, el('i', { className: 'ico' }, icon('play')));
+    play.setAttribute('aria-label', `Play ${p.name}`);
+    play.addEventListener('click', (e) => { e.stopPropagation(); playTarget({ context: p.uri }, p.name, null); });
+    const card = el('div', { className: 'pl-card' }, open, play);
+    card.addEventListener('click', (e) => { if (!e.target.closest('.pl-play')) openPlaylist(p); });   // anywhere on the card opens it
     return card;
   }
 
@@ -2894,7 +2982,7 @@
   async function refreshPlaylistArt() {
     if (!sp.allowed || !sp.connected) return;   // nothing to refresh while Spotify is off
     spArtStamp = Date.now();   // a new query string forces the browser past its cached covers
-    await Promise.all([loadPlaylists('sp-playlists-row', 6, true), loadPlaylists('sp-playlists', 30, true)]);
+    await Promise.all([loadPlaylists('sp-playlists-row', 6, true), loadPlaylists('sp-playlists', 500, true)]);
   }
   async function loadTop(boxId, range, limit) {
     const box = $(boxId);
@@ -3385,7 +3473,6 @@
     if (a.type) card.append(el('span', { className: 'anime-type', textContent: String(a.type).slice(0, 20) }));
     if (a.year) card.append(el('span', { className: 'muted small', textContent: String(a.year) }));
     if (a.reason) {
-      card.title = a.reason;
       card.append(el('span', { className: 'anime-reason', textContent: a.reason }));
     }
     card.addEventListener('click', () => animeOpen(a));
@@ -3571,7 +3658,6 @@
           el('span', { className: 'anime-ep-bar' }),
           el('span', { className: 'anime-ep-title', textContent: 'Episode ' + ep.number + name }));
         b.dataset.number = String(ep.number);
-        b.title = ep.title || ('Episode ' + ep.number);
         b.addEventListener('click', () => animePlay(current, ep));
         return b;
       }));
@@ -3752,7 +3838,7 @@
     card.dataset.slug = m.slug || '';
     const cover = el('div', { className: 'manga-item-cover' });
     if (typeof m.cover === 'string' && m.cover.startsWith('/api/manga/image?u=')) {
-      const img = el('img', { src: m.cover, alt: '', loading: 'lazy' });
+      const img = el('img', { src: m.cover, alt: '', loading: 'lazy', decoding: 'async' });
       img.addEventListener('error', () => { img.remove(); if (!cover.firstChild) cover.append(ico('book')); });
       cover.append(img);
     } else cover.append(ico('book'));
@@ -3976,7 +4062,7 @@
 
   async function mangaLoadBookmarks(refresh) {
     mangaBusy = true;
-    $('manga-status').textContent = 'Checking your bookmarks?';
+    if (!mangaBookmarks.length) $('manga-status').textContent = 'Checking your bookmarks...';
     try {
       const d = await api('/manga/releases' + (refresh ? '?refresh=1' : ''));
       mangaBookmarks = Array.isArray(d.bookmarks) ? d.bookmarks : [];
@@ -4000,10 +4086,12 @@
 
   async function mangaLoadRecommended(refresh) {
     mangaBusy = true;
-    $('manga-status').textContent = 'Thinking about what you might like?';
+    if (!mangaViewCache.recommended) $('manga-status').textContent = 'Thinking about what you might like...';
     try {
       const d = await api('/manga/recommend', { method: 'POST', body: { refresh: !!refresh } });
       const rows = Array.isArray(d.results) ? d.results : [];
+      mangaViewCache.recommended = { rows, personal: !!d.personal };
+      if (rows.length) mangaPicksAt = Date.now();
       if (mangaView === 'recommended') {
         $('manga-results').replaceChildren(...rows.map(mangaCard));
         $('manga-list-head').querySelector('h3').textContent = 'Recommended';
@@ -4015,11 +4103,42 @@
     finally { mangaBusy = false; }
   }
 
+  // The last list shown for each view. Switching tabs paints this straight away, then refreshes it in the background,
+  // so the old tab's list never sits there while the new one loads.
+  const mangaViewCache = { recent: null, recommended: null };
+  const MANGA_PICKS_FRESH_MS = 10 * 60 * 1000;   // recommendations are kept for 10 minutes, then Eden thinks again
+  let mangaPicksAt = 0;
+  const MANGA_HEADS = { recent: ['Recently Updated', 'Catalogue'], bookmarks: ['Bookmarks', 'Following'] };
+  function mangaPaintView(view) {
+    let rows = null, head = MANGA_HEADS[view];
+    if (view === 'bookmarks') rows = mangaBookmarks.length ? mangaBookmarks : null;
+    else if (view === 'recommended' && mangaViewCache.recommended) {
+      rows = mangaViewCache.recommended.rows; head = ['Recommended', mangaViewCache.recommended.personal ? 'For you' : 'Popular'];
+    } else if (view === 'recent') rows = mangaViewCache.recent;
+    if (rows && rows.length) {
+      $('manga-results').replaceChildren(...rows.map((r) => mangaCard(r, view === 'bookmarks' ? (r.new || 0) : 0)));
+      $('manga-list-head').querySelector('h3').textContent = head[0];
+      $('manga-list-head').querySelector('.manga-kicker').textContent = head[1];
+      return true;
+    }
+    $('manga-results').replaceChildren();   // nothing saved yet: clear the other tab's list instead of leaving it up
+    return false;
+  }
+
   function mangaSetView(view) {
     mangaView = view;
+    mangaQuery = '';
+    const box = $('manga-search'); if (box) box.value = '';
     mangaPaintViewButtons();
-    if (view === 'bookmarks') { mangaShowList(); mangaLoadBookmarks(false); }
-    else if (view === 'recommended') { mangaShowList(); mangaLoadRecommended(false); }
+    mangaPaintView(view);
+    mangaShowList();
+    if (view === 'bookmarks') mangaLoadBookmarks(false);
+    else if (view === 'recommended') {
+      const fresh = mangaViewCache.recommended && mangaViewCache.recommended.rows.length
+        && Date.now() - mangaPicksAt < MANGA_PICKS_FRESH_MS;
+      if (fresh) $('manga-status').textContent = '';   // still fresh: no need to ask again
+      else mangaLoadRecommended(false);
+    }
     else mangaResults('');
   }
 
@@ -4101,11 +4220,13 @@
     mangaView = 'recent';
     mangaQuery = (query || '').trim();
     mangaPaintViewButtons();
-    $('manga-status').textContent = query ? 'Searching?' : 'Loading manga?';
+    if (query || !mangaViewCache.recent) $('manga-status').textContent = query ? 'Searching...' : 'Loading manga...';
     try {
       const path = query ? '/manga/search?q=' + encodeURIComponent(query) : '/manga/recent';
       const d = await api(path);
       const rows = Array.isArray(d.results) ? d.results : [];
+      if (!query) { mangaViewCache.recent = rows; mangaRecentCount = rows.length; mangaPaintCounts(); }
+      if (mangaView !== 'recent' || mangaQuery !== (query || '').trim()) { if (mangaView === 'recent') $('manga-status').textContent = ''; return; }   // they moved to another tab meanwhile
       $('manga-results').replaceChildren(...rows.map(mangaCard));
       $('manga-list-head').querySelector('h3').textContent = query ? 'Search results' : 'Recently Updated';
       $('manga-list-head').querySelector('.manga-kicker').textContent = query ? 'Search' : 'Catalogue';

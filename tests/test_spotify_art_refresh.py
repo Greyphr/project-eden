@@ -38,6 +38,6 @@ def test_refresh_bypasses_the_panel_fetch_cache_and_browser_art_cache():
     fn = js.split("async function refreshPlaylistArt() {", 1)[1].split("\n  }", 1)[0]
     assert "if (!sp.allowed || !sp.connected) return;" in fn
     assert "spArtStamp = Date.now();" in fn
-    assert "Promise.all([loadPlaylists('sp-playlists-row', 6, true), loadPlaylists('sp-playlists', 30, true)])" in fn
+    assert "Promise.all([loadPlaylists('sp-playlists-row', 6, true), loadPlaylists('sp-playlists', 500, true)])" in fn
     assert "toast(" not in fn
     assert "disabled" not in fn

@@ -165,8 +165,9 @@ class ApproveBody(Strict):
 
 
 class SpotifyControlBody(Strict):
-    action: Literal["pause", "resume", "next", "previous", "volume"]
+    action: Literal["pause", "resume", "next", "previous", "volume", "repeat"]
     percent: int | None = Field(default=None, ge=0, le=100)
+    state: Literal["off", "context", "track"] | None = None
 
 
 class SpotifyPlayBody(Strict):
@@ -751,7 +752,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     # Controls go through the Policy Gateway (same tools, roles, limits and audit as chat). Reads, seeking and
     # "play this exact song" are user clicks on the song list, so they are role-checked, rate-limited and CSRF-guarded here.
     CONTROL_TOOLS = {"pause": "spotify_pause", "resume": "spotify_resume", "next": "spotify_next",
-                     "previous": "spotify_previous", "volume": "spotify_volume"}
+                     "previous": "spotify_previous", "volume": "spotify_volume", "repeat": "spotify_repeat"}
 
     def household(user: User) -> None:
         if user.role not in spotify.HOUSEHOLD:
@@ -773,7 +774,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             return {"connected": False, "error": str(e)}
         if r.status_code == 204:
             return {"connected": True, "playing": None, "is_playing": False, "progress_ms": 0, "volume": None,
-                    "device": None, "shuffle": False}
+                    "device": None, "shuffle": False, "repeat": "off"}
         if (err := spotify._data_error(r)):
             return {"connected": True, **err}
         return {"connected": True, **music.shape_player(r.json())}
@@ -810,13 +811,24 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def spotify_playlists(user: Authed):
         household(user)
         view_limit(user, "playlists", 20)
-        try:
-            r = await services.spotify.call(user.id, "GET", "/me/playlists", params={"limit": 30})
-        except PermissionError as e:
-            return {"playlists": [], "error": str(e)}
-        if (err := spotify._data_error(r)):
-            return {"playlists": [], **err}
-        items = r.json().get("items", []) if isinstance(r.json().get("items"), list) else []
+        items: list = []
+        for page in range(10):   # Spotify gives at most 50 per request, so ask again until the list ends (up to 500)
+            try:
+                r = await services.spotify.call(user.id, "GET", "/me/playlists",
+                                                params={"limit": 50, "offset": page * 50})
+            except PermissionError as e:
+                if items:
+                    break
+                return {"playlists": [], "error": str(e)}
+            if (err := spotify._data_error(r)):
+                if items:
+                    break   # keep what we already have rather than lose the whole list
+                return {"playlists": [], **err}
+            body = r.json() if isinstance(r.json(), dict) else {}
+            chunk = body.get("items") if isinstance(body.get("items"), list) else []
+            items.extend(chunk)
+            if not chunk or not body.get("next"):
+                break
         return {"playlists": [v for i in items if (v := music.shape_playlist(i))]}
 
     @app.get("/api/spotify/playlist/{playlist_id}/tracks")
@@ -1111,6 +1123,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(502, str(e)) from None
 
     manga_picks_cache: dict[int, tuple[float, tuple, dict]] = {}   # per person: when, taste key, last picks
+    manga_picks_ttl = 600   # keep the same recommendations for 10 minutes before Eden thinks again
 
     @app.post("/api/manga/recommend")
     async def manga_recommend(body: MangaPicksBody, user: Mutating):
@@ -1122,15 +1135,18 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         read = [r["title"] for r in watch.recent_reads(user.id, 12)]
         key = tuple(manga_picks.clean_titles(following + read))
         cached = manga_picks_cache.get(user.id)
-        if cached and not body.refresh and cached[1] == key and time.monotonic() - cached[0] < 1800:
-            return cached[2]
+        if cached and not body.refresh and time.monotonic() - cached[0] < manga_picks_ttl:
+            # Same picks for 10 minutes, even if the person read or bookmarked something meanwhile; just drop any
+            # pick they have since started following so it does not show up twice.
+            followed = {r["slug"] for r in watch.list(user.id, 100)}
+            return {**cached[2], "results": manga_picks.without_seen(cached[2]["results"], followed, following + read)}
         shown = [r["title"] for r in cached[2]["results"]] if cached and body.refresh else []
         try:
             out = await manga_picks.recommend(services.memory, router, manga, user.id, following, read, shown)
             if out is None:   # no model, or nothing it chose is in the catalogue: suggest recent releases instead
                 followed = {r["slug"] for r in watch.list(user.id, 100)}
                 rows = manga_picks.without_seen(await manga.recent(), followed, following + read)
-                return {"results": rows[:12], "personal": False}
+                return {"results": rows[:manga_picks.MAX_PICKS], "personal": False}
         except manga_lib.MangaError as e:
             raise HTTPException(502, str(e)) from None
         manga_picks_cache[user.id] = (time.monotonic(), key, out)
@@ -1267,6 +1283,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def manga_releases(user: Authed, refresh: bool = False):
         manga_household(user)
         manga_limit(user, "releases", 30)
+        if refresh:
+            manga.clear_cache()
         watch = services.manga_watch
         rows = watch.list(user.id, 40)
         gate, now = asyncio.Semaphore(4), time.time()
@@ -1482,7 +1500,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         household(user)
         if body.action == "volume" and body.percent is None:
             raise HTTPException(422, "Volume needs a percent from 0 to 100.")
-        args = {"percent": body.percent} if body.action == "volume" else {}
+        if body.action == "repeat" and body.state is None:
+            raise HTTPException(422, "Repeat needs a state: off, context or track.")
+        args = {"percent": body.percent} if body.action == "volume" else {"state": body.state} if body.action == "repeat" else {}
         res = await gateway.invoke(user, CONTROL_TOOLS[body.action], args, channel="text")
         if res.status != "ok":
             raise HTTPException(403, res.message or "Not allowed.")

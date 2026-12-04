@@ -226,6 +226,22 @@ def test_volume_needs_a_percent_in_range(panel):
     assert fake.calls("PUT", "/v1/me/player/volume")[0][3] == {"volume_percent": "30"}
 
 
+def test_repeat_needs_a_valid_state_and_reaches_spotify(panel):
+    c, _, fake = panel(); h = login(c)
+    assert c.post("/api/spotify/control", json={"action": "repeat"}, headers=h).status_code == 422
+    assert c.post("/api/spotify/control", json={"action": "repeat", "state": "forever"}, headers=h).status_code == 422
+    for state in ("context", "track", "off"):
+        assert c.post("/api/spotify/control", json={"action": "repeat", "state": state}, headers=h).json() == {"ok": True}
+    assert [call[3]["state"] for call in fake.calls("PUT", "/v1/me/player/repeat")] == ["context", "track", "off"]
+
+
+def test_player_reports_the_repeat_mode(panel):
+    from eden import music
+    assert music.shape_player({"repeat_state": "track"})["repeat"] == "track"
+    assert music.shape_player({"repeat_state": "bogus"})["repeat"] == "off"
+    assert music.shape_player({})["repeat"] == "off"
+
+
 def test_play_and_queue_an_exact_song_only_accept_a_real_track_uri(panel):
     c, s, fake = panel(); h = login(c)
     for bad in ("spotify:album:" + "A" * 22, "spotify:track:short", "https://evil.example", URI + "x"):

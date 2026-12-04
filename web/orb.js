@@ -93,6 +93,27 @@
   // With reduced motion on, the orb still moves (it is the status light) but slower and calmer.
   const pace = () => (reduceMotion && reduceMotion.matches ? 0.4 : 1);
 
+  // ---- colour theme: the violet states (idle, wake, listening's second colour, onboarding) follow the panel's theme.
+  // The colours are CSS variables on <html> (style.css), re-read whenever app.js announces a theme change.
+  let themeOrb = null;
+  function readTheme() {
+    const cs = getComputedStyle(document.documentElement);
+    const g = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
+    themeOrb = {
+      dark: g('--orb-dark', '#1a0f2e'), main: g('--orb-main', '#b28aff'), alt: g('--orb-alt', '#45e6d8'),
+      bright: g('--orb-bright', '#e8d4ff'), halo: g('--orb-halo', '#7b5fb8'), star: g('--orb-star', '#8888cc'),
+      hue: parseFloat(g('--orb-hue', '0.75')),
+    };
+  }
+  const THEMED = {   // state -> [colorA, colorB, colorC], taking whatever the theme should not change from the preset p
+    idle: (t) => [t.dark, t.main, t.alt],
+    wake: (t, p) => [t.dark, t.bright, p[5]],
+    listening: (t, p) => [p[3], p[4], t.main],
+    onboarding_persona: (t, p) => [t.dark, t.main, p[5]],
+    onboarding_complete: (t, p) => [t.dark, t.bright, p[5]],
+  };
+  const stateColors = (name, p) => (themeOrb && THEMED[name] ? THEMED[name](themeOrb, p) : [p[3], p[4], p[5]]);
+
   function radialTexture(hex, size) {
     const c = document.createElement('canvas'); c.width = c.height = size;
     const x = c.getContext('2d');
@@ -157,7 +178,8 @@
     const name = resolve(o.host.dataset.state || 'idle');
     const p = PRESETS[name], cur = o.cur, e = 0.045;
     cur.glow = lerp(cur.glow, p[0], e); cur.distortion = lerp(cur.distortion, p[1], e); cur.rot = lerp(cur.rot, p[2], e);
-    cur.A.lerp(o.tA.set(p[3]), e); cur.B.lerp(o.tB.set(p[4]), e); cur.C.lerp(o.tC.set(p[5]), e);
+    const col = stateColors(name, p);
+    cur.A.lerp(o.tA.set(col[0]), e); cur.B.lerp(o.tB.set(col[1]), e); cur.C.lerp(o.tC.set(col[2]), e);
 
     // Speaking has no live audio feed here, so the level is a lively simulated envelope.
     const level = name === 'speaking' ? (0.5 + 0.5 * Math.sin(t * 9) * Math.sin(t * 3.1)) * 0.9 : 0;
@@ -234,12 +256,11 @@
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture('#7b5fb8', 128), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.6 }));
     halo.scale.set(2.8, 2.8, 1); scene.add(halo);
 
-    const N = 300, pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+    const N = 300, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), rnd = new Float32Array(N * 2);
     for (let i = 0; i < N; i++) {
       const r = 1.2 + Math.random() * 2.6, th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
       pos[i * 3] = r * Math.sin(ph) * Math.cos(th); pos[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th); pos[i * 3 + 2] = r * Math.cos(ph);
-      const c = new THREE.Color().setHSL(0.65 + Math.random() * 0.2, 0.7, 0.5 + Math.random() * 0.3);
-      col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      rnd[i * 2] = Math.random(); rnd[i * 2 + 1] = Math.random();   // hue and lightness spread; recolor() turns these into colours
     }
     const pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); pGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -247,11 +268,12 @@
     scene.add(particles);
 
     const o = {
-      host, renderer, scene, camera, shell, stars, particles, uniforms, icon, iconName: '', visible: false,
+      host, renderer, scene, camera, shell, stars, particles, halo, rnd, uniforms, icon, iconName: '', visible: false,
       cur: { glow: idle[0], distortion: idle[1], rot: idle[2], A: new THREE.Color(idle[3]), B: new THREE.Color(idle[4]), C: new THREE.Color(idle[5]) },
       tA: new THREE.Color(), tB: new THREE.Color(), tC: new THREE.Color(),
     };
     orbs.push(o);
+    recolor(o);
     resize(o); sync(o);
 
     // Only draw orbs that are on screen (hidden tabs and the login card cost nothing).
@@ -260,7 +282,24 @@
     new MutationObserver(() => sync(o)).observe(host, { attributes: true, attributeFilter: ['data-state'] });
   }
 
-  function start() { document.querySelectorAll('.orb').forEach(mount); }
+  const tint = new THREE.Color();
+  function recolor(o) {
+    if (!themeOrb) readTheme();
+    const arr = o.particles.geometry.attributes.color.array;
+    for (let i = 0; i < o.rnd.length / 2; i++) {
+      const hue = (((themeOrb.hue - 0.1 + o.rnd[i * 2] * 0.2) % 1) + 1) % 1;
+      tint.setHSL(hue, 0.7, 0.5 + o.rnd[i * 2 + 1] * 0.3);
+      arr[i * 3] = tint.r; arr[i * 3 + 1] = tint.g; arr[i * 3 + 2] = tint.b;
+    }
+    o.particles.geometry.attributes.color.needsUpdate = true;
+    o.stars.material.color.set(themeOrb.star);
+    const old = o.halo.material.map;
+    o.halo.material.map = radialTexture(themeOrb.halo, 128); o.halo.material.needsUpdate = true;
+    if (old) old.dispose();
+  }
+  window.addEventListener('eden-theme', () => { readTheme(); orbs.forEach(recolor); kick(); });
+
+  function start() { readTheme(); document.querySelectorAll('.orb').forEach(mount); }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 

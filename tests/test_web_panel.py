@@ -101,10 +101,10 @@ def test_app_js_passes_node_check():
 def test_remake_has_home_first_and_every_tab_button():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<button data-tab="(\w+)"', html)
-    assert tabs == ["home", "chat", "memory", "approvals", "media", "code", "owner", "settings"]
+    assert tabs == ["home", "chat", "memory", "notifications", "code", "owner", "settings"]
     for tab in tabs:
         assert f'id="tab-{tab}"' in html
-    assert '<button type="button" data-media="spotify" class="active">' in html
+    # Media tabs are now at top level (media-tabs-top)
     for media in ("spotify", "youtube", "anime", "manga"):
         assert f'data-media="{media}"' in html
     for settings in ("general", "voice", "history", "ai", "privacy", "integrations"):
@@ -310,7 +310,7 @@ def test_quick_launch_and_command_search_cover_every_panel():
     assert "function tabActions()" in js and "document.querySelectorAll('#tabs button[data-tab]')" in js
     assert "function commands() {\n    const list = tabActions();" in js
     assert "function dialActions() {\n    const list = tabActions();" in js       # the dial follows the sidebar too
-    assert "media: 'Music, YouTube, anime & manga'" in js and "settings: 'Preferences'" in js
+    assert "notifications: 'Waiting requests'" in js and "settings: 'Preferences'" in js
 
 
 def test_home_widgets_customize_and_profile_images_crop_to_fill():

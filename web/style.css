@@ -320,7 +320,14 @@ body:not(.in-app) { overflow-y: auto; }
 /* ------------------------------------------------------------------ top bar and command palette */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 14px; }
 .top { display: flex; align-items: center; gap: 10px; }
-.cmd { position: relative; flex: 1; max-width: 640px; display: flex; align-items: center; }
+.cmd { position: relative; flex: 1; max-width: 480px; display: flex; align-items: center; }
+.media-tabs-top { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border: 1px solid var(--line); }
+.media-tabs-top button { padding: 0 14px; height: 36px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; cursor: pointer; transition: background .2s, color .2s, border-color .2s; }
+.media-tabs-top button:hover { background: var(--v-wash); color: var(--text); border-color: rgb(var(--c1) / .4); }
+.media-tabs-top button.active { background: var(--grad); color: #fff; border-color: transparent; box-shadow: 0 4px 16px rgb(var(--c2) / .4); }
+.media-tabs-top .ico { width: 16px; height: 16px; flex: none; }
+.media-tabs-top button span { display: none; }
+@media (min-width: 900px) { .media-tabs-top button span { display: inline; } }
 .cmd > .ico { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; z-index: 1; }
 .cmd input:not([type=checkbox]):not([type=range]) { margin: 0; height: 44px; padding: 0 3rem 0 3rem; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
 .cmd .hint { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; }
@@ -334,7 +341,8 @@ body:not(.in-app) { overflow-y: auto; }
 .cmd-empty { padding: 12px; color: var(--muted); }
 .top .icon-btn { position: relative; }
 #dial-open { margin-left: auto; }
-.chip-user { display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 16px 0 7px; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border: 1px solid var(--line); font-weight: 500; }
+.chip-user, #user-profile-btn { display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 16px 0 7px; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border: 1px solid var(--line); font-weight: 500; cursor: pointer; transition: background .2s, border-color .2s, box-shadow .2s; }
+.chip-user:hover, #user-profile-btn:hover { background: var(--v-wash); border-color: rgb(var(--c1) / .6); box-shadow: 0 0 18px rgb(var(--c1) / .25); }
 
 .stage { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 2px 4px 6px 2px; scrollbar-width: thin; scrollbar-color: rgb(var(--c1) / .4) transparent; }
 .tab { animation: rise .35s cubic-bezier(.2,.8,.2,1) both; }
@@ -1011,6 +1019,9 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
   .stage, .sp-scroll, .log, .voice-log, .tracks, .mini-log, .cmd-list, .dial-wrap, body:not(.in-app) { scrollbar-width: none; }
   .stage::-webkit-scrollbar, .sp-scroll::-webkit-scrollbar, .log::-webkit-scrollbar, .voice-log::-webkit-scrollbar, .tracks::-webkit-scrollbar, .mini-log::-webkit-scrollbar, .cmd-list::-webkit-scrollbar, .dial-wrap::-webkit-scrollbar, body:not(.in-app)::-webkit-scrollbar { display: none; }
   .top { gap: 8px; } .chip-user span:last-child { display: none; } .chip-user { padding: 0 7px; } .cmd .hint { display: none; }
+  .media-tabs-top { display: none; }
+  .shell[data-tab="media"] .media-tabs-top { display: flex; }
+  .cmd { max-width: 400px; }
   .hero { flex-direction: column; text-align: center; padding: 24px 20px; gap: 14px; }
   /* Home on a phone or small wall terminal: the face fills the first screen, then a swipe reveals the widgets. */
   .shell[data-tab="home"] .top { display: none; }

@@ -288,7 +288,7 @@ def test_sidebar_has_no_floating_white_line_and_selected_anime_is_marked():
 
 def test_anime_is_a_separate_panel_page_with_catalogue_and_player():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert '<button type="button" data-media="anime" id="anime-tab">' in html
+    assert '<button type="button" data-media="anime" id="anime-tab-top">' in html
     assert '<section id="tab-anime" class="media-pane anime-tab" hidden>' in html
     for control in ("anime-form", "anime-search", "anime-status", "anime-feature",
                     "anime-feature-art", "anime-feature-info", "anime-feature-play", "anime-results",
@@ -331,9 +331,13 @@ def test_player_accepts_only_same_origin_hls_and_is_built_from_dom_nodes():
 
 def test_anime_page_loads_on_demand_and_is_hidden_when_turned_off():
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert "$('anime-tab').hidden = !me.anime_enabled;" in js
+    assert "$('anime-tab-top').hidden = !me.anime_enabled;" in js
+    # Media tabs are now at top level, check showMedia function
+    show_media = js[js.index("function showMedia("):js.index("function showSettings(")]
+    assert "mediaView = wanted;" in show_media
+    assert "pane.hidden = pane.id !== 'tab-' + wanted" in show_media
+    # switchTab no longer handles media (delegated to top-level tabs)
     switch = js[js.index("function switchTab("):js.index("$('tabs').addEventListener")]
-    assert "if (parent === 'media' && media === 'anime') loadAnime(); else closeAnimePlayer();" in switch
     assert "stopPlayback" not in switch and "stopWake" not in switch
 
 

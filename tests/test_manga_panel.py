@@ -171,12 +171,12 @@ def test_upstream_failure_never_leaks_its_message(panel):
 
 def test_manga_tab_is_its_own_page_without_inline_code():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'data-media="manga"' in html and '<section id="tab-manga" class="media-pane manga-tab" hidden>' in html
+    assert 'data-media="manga" id="manga-tab-top"' in html and '<section id="tab-manga" class="media-pane manga-tab" hidden>' in html
     for control in ("manga-form", "manga-search", "manga-status", "manga-results", "manga-detail",
                     "manga-back", "manga-cover", "manga-title", "manga-genres", "manga-synopsis",
                     "manga-chapters", "manga-reader", "manga-pages", "manga-prev-chapter", "manga-next-chapter",
                     "manga-top-back", "manga-view-recent", "manga-view-bookmarks", "manga-new-badge",
-                    "manga-tab-badge", "manga-recent-read", "manga-recent-read-row", "manga-continue-btn",
+                    "manga-recent-read", "manga-recent-read-row", "manga-continue-btn",
                     "manga-account", "manga-login-form", "manga-import-btn", "manga-bookmark-toggle"):
         assert f'id="{control}"' in html
     assert "<script>" not in html and "onclick=" not in html

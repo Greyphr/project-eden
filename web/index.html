@@ -42,8 +42,7 @@
         <button data-tab="home" data-tip="Home"><i class="ico" data-icon="home"></i><span class="lbl">Home</span></button>
         <button data-tab="chat" data-tip="Chat"><i class="ico" data-icon="chat"></i><span class="lbl">Chat</span></button>
         <button data-tab="memory" data-tip="Memory"><i class="ico" data-icon="memory"></i><span class="lbl">Memory</span></button>
-        <button data-tab="approvals" data-tip="Approvals"><i class="ico" data-icon="shield"></i><span class="lbl">Approvals</span> <span id="badge" class="badge" hidden>0</span></button>
-        <button data-tab="media" data-tip="Media"><i class="ico" data-icon="media"></i><span class="lbl">Media</span><span id="manga-tab-badge" class="manga-new-badge badge tab-badge" hidden></span></button>
+        <button data-tab="notifications" data-tip="Notifications"><i class="ico" data-icon="bell"></i><span class="lbl">Notifications</span> <span id="badge" class="badge" hidden>0</span></button>
         <button data-tab="code" id="code-tab" hidden data-tip="Code"><i class="ico" data-icon="code"></i><span class="lbl">Code</span></button>
         <button data-tab="owner" id="owner-tab" hidden data-tip="System"><i class="ico" data-icon="server"></i><span class="lbl">System</span></button>
         <button data-tab="settings" data-tip="Settings"><i class="ico" data-icon="sliders"></i><span class="lbl">Settings</span></button>
@@ -82,9 +81,15 @@
           <kbd class="hint" aria-hidden="true">/</kbd>
           <div id="cmd-list" class="cmd-list glass" role="listbox" hidden></div>
         </div>
+        <nav id="media-tabs-top" class="media-tabs-top" aria-label="Media" hidden>
+          <button type="button" data-media="spotify" class="active"><i class="ico" data-icon="music"></i><span>Music</span></button>
+          <button type="button" data-media="anime" id="anime-tab-top"><i class="ico" data-icon="play"></i><span>Anime</span></button>
+          <button type="button" data-media="youtube" id="youtube-tab-top" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
+          <button type="button" data-media="manga" id="manga-tab-top"><i class="ico" data-icon="book"></i><span>Manga</span></button>
+        </nav>
         <button id="dial-open" type="button" class="icon-btn glass-btn" data-tip="Quick launch" aria-label="Open quick launch" aria-haspopup="dialog"><i class="ico" data-icon="dial"></i></button>
         <button id="bell" type="button" class="icon-btn glass-btn" data-tip="No new notifications" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel"><i class="ico" data-icon="bell"></i><span id="bell-dot" class="dot" hidden></span></button>
-        <div class="chip-user"><span id="chip-avatar" class="avatar sm" aria-hidden="true">E</span><span id="chip-name"></span></div>
+        <button id="user-profile-btn" type="button" class="chip-user" aria-label="Your profile" data-tip="Your profile"><span id="chip-avatar" class="avatar sm" aria-hidden="true">E</span><span id="chip-name"></span></button>
       </header>
 
       <div class="stage">
@@ -248,9 +253,9 @@
           <ul id="summaries" class="list"></ul>
         </section>
 
-        <!-- ============================ Approvals -->
-        <section id="tab-approvals" class="tab card" hidden>
-          <header class="t-head"><div><h2>Pending approvals</h2><p class="muted small">Risky actions wait here. Approving needs your passphrase again. Voice can never approve.</p></div></header>
+        <!-- ============================ Notifications (renamed from Approvals) -->
+        <section id="tab-notifications" class="tab card" hidden>
+          <header class="t-head"><div><h2>Notifications</h2><p class="muted small">Pending approvals and system alerts. Approving needs your passphrase again. Voice can never approve.</p></div></header>
           <div id="approvals"></div>
           <section id="approval-alerts-wrap" class="approval-alerts" hidden>
             <header class="w-head"><h3>Eden alerts</h3><span id="approval-alerts-count" class="muted small"></span><button type="button" id="approval-alerts-refresh" class="icon-btn ghost sm" aria-label="Refresh alerts"><i class="ico" data-icon="refresh"></i></button></header>
@@ -260,12 +265,6 @@
 
         <!-- ============================ Media -->
         <section id="tab-media" class="tab media" hidden>
-          <nav id="media-tabs" class="subnav" aria-label="Media">
-            <button type="button" data-media="spotify" class="active"><i class="ico" data-icon="music"></i><span>Music</span></button>
-            <button type="button" data-media="anime" id="anime-tab"><i class="ico" data-icon="play"></i><span>Anime</span></button>
-            <button type="button" data-media="youtube" id="youtube-tab" hidden><i class="ico" data-icon="youtube"></i><span>YouTube</span></button>
-            <button type="button" data-media="manga" id="manga-tab"><i class="ico" data-icon="book"></i><span>Manga</span></button>
-          </nav>
           <div class="media-workspace">
             <!-- ============================ Spotify -->
             <section id="tab-spotify" class="media-pane spotify-tab" hidden>
@@ -645,6 +644,18 @@
               </div>
               <div class="set-row">
                 <div class="set-text">
+                  <strong>Eden update</strong>
+                  <p class="muted small">Check for updates and view release notes. Updates are applied on the server.</p>
+                </div>
+                <button id="update-check" class="ghost">Check now</button>
+              </div>
+              <div id="update-status" class="update-status"></div>
+              <div id="update-release" class="update-release" hidden>
+                <pre id="update-notes"></pre>
+                <button id="update-queue" class="ghost" hidden>Queue this update</button>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
                   <strong>Sign out</strong>
                   <p class="muted small">Sign out of Eden on this device. Your profile and settings stay saved.</p>
                 </div>
@@ -714,10 +725,10 @@
             <section class="settings-pane" data-settings-pane="privacy" hidden>
               <div class="set-row">
                 <div class="set-text">
-                  <strong>Pending approvals</strong>
+                  <strong>Pending notifications</strong>
                   <p class="muted small">Risky actions wait for your passphrase. Voice can never approve them.</p>
                 </div>
-                <button type="button" class="ghost" data-go="approvals">Review approvals</button>
+                <button type="button" class="ghost" data-go="notifications">Review notifications</button>
               </div>
               <div class="set-row">
                 <div class="set-text">
@@ -773,16 +784,6 @@
             <div class="scroll"><table id="tools"></table></div>
           </article>
           <article class="card">
-            <div class="t-head"><h2>Eden update</h2>
-              <p><button id="update-check" class="ghost">Check now</button> <span id="update-note" class="muted small"></span></p>
-            </div>
-            <div id="update-status" class="update-status"></div>
-            <div id="update-release" class="update-release" hidden>
-              <pre id="update-notes"></pre>
-              <button id="update-queue" class="ghost" hidden>Queue this update</button>
-            </div>
-          </article>
-          <article class="card">
             <div class="t-head"><h2>Internal logs</h2>
               <p class="row tight">
                 <select id="logs-level" aria-label="Minimum log level">
@@ -822,22 +823,6 @@
         </div>
       </div>
       <div class="p-bar"><span class="muted small" data-f="now">0:00</span><input data-f="bar" type="range" min="0" max="1000" value="0" aria-label="Seek" disabled><span class="muted small" data-f="total">0:00</span></div>
-      <div id="npf-sync" class="npf-sync" hidden>
-        <button type="button" class="ghost sm" data-yt="back10" aria-label="Move video 10 seconds earlier">-10s</button>
-        <button type="button" class="ghost sm" data-yt="back1" aria-label="Move video 1 second earlier">-1s</button>
-        <span id="npf-offset" class="muted small" role="status"></span>
-        <button type="button" class="ghost sm" data-yt="fwd1" aria-label="Move video 1 second later">+1s</button>
-        <button type="button" class="ghost sm" data-yt="fwd10" aria-label="Move video 10 seconds later">+10s</button>
-        <button type="button" id="npf-cues-toggle" class="ghost sm" aria-expanded="false" aria-controls="npf-cue-editor">Skips</button>
-      </div>
-      <div id="npf-cue-editor" class="npf-cue" hidden>
-        <div class="npf-cue-row">
-          <label>At Spotify <input id="cue-at" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
-          <label>video at <input id="cue-to" type="number" min="0" max="7200" step="1" inputmode="numeric"> s</label>
-          <button type="button" id="cue-add" class="ghost sm">Add skip</button>
-        </div>
-        <div id="cue-list" class="npf-cue-list"></div>
-      </div>
       <div class="npf-ctrl">
         <button type="button" class="icon-btn ghost" data-sp="prev" aria-label="Previous"><i class="ico" data-icon="prev"></i></button>
         <button type="button" class="icon-btn big" data-sp="toggle" data-f="toggle" aria-label="Play"><i class="ico" data-icon="play"></i></button>

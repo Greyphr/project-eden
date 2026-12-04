@@ -102,10 +102,10 @@
     show(true);
     $('owner-tab').hidden = me.user.role !== 'owner';
     $('settings-ai-providers').hidden = me.user.role !== 'owner';
-    $('anime-tab').hidden = !me.anime_enabled;
-    $('manga-tab').hidden = !me.manga_enabled;
+    $('anime-tab-top').hidden = !me.anime_enabled;
+    $('manga-tab-top').hidden = !me.manga_enabled;
     $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role);
-    $('youtube-tab').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);
+    $('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);
     const mangaSettings = document.querySelector('.set-row.manga-settings');
     if (mangaSettings) mangaSettings.hidden = !homeAllowed('manga');
     homeWidgets = homeWidgetsClean(Array.isArray(me.home_widgets) ? me.home_widgets : HOME_DEFAULT_WIDGETS);
@@ -1095,7 +1095,7 @@
   // Every switch also pushes the page it left onto navStack, which is what Esc walks back through.
   const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];
   const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'privacy', 'integrations'];
-  const TAB_PARENT = { spotify: 'media', youtube: 'media', anime: 'media', manga: 'media', voiceid: 'settings', voicelog: 'settings' };
+  const TAB_PARENT = { voiceid: 'settings', voicelog: 'settings' };
   let mediaView = 'spotify', settingsView = 'general';
   const navStack = [];
   let navGoingBack = false;
@@ -1107,10 +1107,10 @@
 
   function showMedia(name) {
     const wanted = MEDIA_VIEWS.includes(name) ? name : mediaView;
-    const button = document.querySelector('#media-tabs button[data-media="' + wanted + '"]');
+    const button = document.querySelector('#media-tabs-top button[data-media="' + wanted + '"]');
     if (!button || button.hidden) return mediaView;
     mediaView = wanted;
-    document.querySelectorAll('#media-tabs button').forEach((b) => {
+    document.querySelectorAll('#media-tabs-top button').forEach((b) => {
       const on = b === button;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
@@ -1137,8 +1137,7 @@
     const parent = TAB_PARENT[name] || (SETTINGS_VIEWS.includes(name) ? 'settings' : name);
     const t = document.querySelector('#tabs button[data-tab="' + parent + '"]');
     if (!t || t.hidden) return;
-    const wanted = parent === 'media' ? (MEDIA_VIEWS.includes(name) ? name : mediaView)
-      : parent === 'settings' ? (name === 'voiceid' ? 'voice' : name === 'voicelog' ? 'history'
+    const wanted = parent === 'settings' ? (name === 'voiceid' ? 'voice' : name === 'voicelog' ? 'history'
         : SETTINGS_VIEWS.includes(name) ? name : settingsView)
       : parent;
     const apply = () => {
@@ -1146,16 +1145,11 @@
       $('app').dataset.tab = parent;
       $('app').dataset.view = wanted;
       document.querySelectorAll('.stage > .tab').forEach((s) => { s.hidden = s.id !== 'tab-' + parent; });
-      const media = parent === 'media' ? showMedia(wanted) : mediaView;
       const setting = parent === 'settings' ? showSettings(wanted) : settingsView;
       if (parent === 'settings' && setting === 'history') openVoiceLog(); else closeVoiceLog();
       if (parent === 'memory') loadFacts();
       if (parent === 'owner') { loadOwner(); refreshAlerts(); }
-      if (parent === 'approvals') refreshAlerts();
-      if (parent === 'media' && media === 'spotify') { refreshSpotify(); spOpen(); }
-      if (parent === 'media' && media === 'youtube') loadYouTube(); else closeYouTube();
-      if (parent === 'media' && media === 'anime') loadAnime(); else closeAnimePlayer();
-      if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();
+      if (parent === 'notifications') refreshAlerts();
       if (parent === 'code') loadCode(); else stopCodePoll();
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
@@ -1171,7 +1165,7 @@
   $('tabs').addEventListener('click', (e) => {
     const t = e.target.closest('button[data-tab]'); if (t) switchTab(t.dataset.tab, true);
   });
-  $('media-tabs').addEventListener('click', (e) => {
+  $('media-tabs-top').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-media]'); if (b) switchTab(b.dataset.media, true);
   });
   $('settings-tabs').addEventListener('click', (e) => {
@@ -1938,7 +1932,7 @@
   }
 
   function openAnimeTrack(row) {
-    if (!row || typeof row.session !== 'string' || !ANIME_SLUG.test(row.session) || $('anime-tab').hidden) return;
+    if (!row || typeof row.session !== 'string' || !ANIME_SLUG.test(row.session) || $('anime-tab-top').hidden) return;
     switchTab('anime');
     animeOpen({ session: row.session, title: String(row.title || '').slice(0, 200) });
   }
@@ -2072,13 +2066,13 @@
   }
 
   function openMangaFromHome(slug) {
-    if ($('manga-tab').hidden || !MANGA_SLUG.test(slug || '')) return;
+    if ($('manga-tab-top').hidden || !MANGA_SLUG.test(slug || '')) return;
     mangaPending = { slug };
     switchTab('manga', true);
   }
 
   function openMangaBookmarksFromHome() {
-    if ($('manga-tab').hidden) return;
+    if ($('manga-tab-top').hidden) return;
     mangaPending = { view: 'bookmarks' };
     switchTab('manga', true);
   }
@@ -2195,7 +2189,7 @@
       if (d.images && d.images.length) addGallery(d.images);
       if (d.provider === 'local') addMsg('note', 'Answered offline with a built-in command.');
       if (d.detail) addMsg('note', 'Why the AI did not answer: ' + d.detail);
-      if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Approvals tab.'); refreshApprovals(); }
+      if (d.approvals.length) { addMsg('note', 'Approval needed. Open the Notifications tab.'); refreshApprovals(); }
       if (d.anime) animeFromEden(d.anime);
       if (/spotify|play|song|music|track|pause|skip/i.test(text)) queuePoll(1500);
     } catch (err) { wait.remove(); addMsg('note', err.message); }
@@ -2205,7 +2199,7 @@
     e.preventDefault(); const v = $('home-input').value; $('home-input').value = ''; sendChat(v);
   });
 
-  // ---------- approvals on Home and the bell
+  // ---------- notifications on Home and the bell
   function paintApprovalsHome(list) {
     $('home-approvals-count').textContent = list.length ? `${list.length} waiting` : 'All clear';
     const box = $('home-approvals'); box.replaceChildren();
@@ -2216,7 +2210,7 @@
         try { await api(`/approvals/${a.id}/deny`, { method: 'POST' }); toast('Denied.'); } catch (err) { toast(err.message, 'bad'); }
         refreshApprovals();
       });
-      const review = el('button', { type: 'button', className: 'sm', textContent: 'Review' }); review.dataset.go = 'approvals';
+      const review = el('button', { type: 'button', className: 'sm', textContent: 'Review' }); review.dataset.go = 'notifications';
       box.append(el('div', { className: 'ap-item' },
         el('div', { className: 'ap-main' }, el('strong', { textContent: a.tool }),
           el('span', { className: 'muted small', textContent: `for ${a.requester}, expires in ${a.expires_in}s` })),
@@ -2326,7 +2320,7 @@
     applyAlerts(d);
   }
 
-  // ---------- the bell: approvals, new manga chapters and open reminders in one place
+  // ---------- the bell: notifications, new manga chapters and open reminders in one place
   function paintNotifications(d) {
     notifData = { items: Array.isArray(d.items) ? d.items : [], count: Number(d.count) || 0 };
     const count = notifData.count;
@@ -2348,7 +2342,7 @@
       if (item.kind === 'approval') {
         mark.append(icon('shield'));
         action = el('button', { type: 'button', className: 'ghost sm', textContent: 'Review' });
-        action.addEventListener('click', () => { closeNotifications(); switchTab('approvals', true); });
+        action.addEventListener('click', () => { closeNotifications(); switchTab('notifications', true); });
       } else if (item.kind === 'alert' || item.kind === 'update') {
         mark.append(icon('server'));
         action = el('button', { type: 'button', className: 'ghost sm', textContent: 'Open' });
@@ -3055,8 +3049,8 @@
   // ---------- command search (press / anywhere)
   const cmd = { items: [], i: 0 };
   const TAB_HINTS = {
-    home: 'Overview', chat: 'Talk or type', memory: 'What Eden knows', approvals: 'Waiting requests',
-    media: 'Music, YouTube, anime & manga', owner: 'System', settings: 'Preferences',
+    home: 'Overview', chat: 'Talk or type', memory: 'What Eden knows', notifications: 'Waiting requests',
+    owner: 'System', settings: 'Preferences',
   };
   // Every visible sidebar tab is a launch target, so new panels appear here and in the dial automatically.
   function tabActions() {
@@ -3812,7 +3806,7 @@
   const ANIME_SLUG = /^[a-z0-9][a-z0-9-]{1,299}$/;
   function animeFromEden(m) {
     const ok = m && ANIME_SLUG.test(m.session || '') && ANIME_SLUG.test(m.episode_session || '') && Number(m.number) > 0;
-    if (!ok || $('anime-tab').hidden) return;
+    if (!ok || $('anime-tab-top').hidden) return;
     switchTab('anime');
     animeOpen({ session: m.session, title: String(m.title || '').slice(0, 200) }, false,
       { session: m.episode_session, number: Number(m.number) });

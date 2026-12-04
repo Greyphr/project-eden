@@ -895,8 +895,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             r = await services.http.stream("GET", url)
             # httpx.Response supports async context manager, but starlette's TestClient
             # wraps it and loses that interface. Use try/finally for compatibility.
+            ctype = None
             try:
-                ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                ctype = (r.headers.get("content-type", "") or "").split(";")[0].strip().lower()
                 if r.status_code != 200 or ctype not in ALLOWED_TYPES:
                     raise HTTPException(404, "Picture unavailable.")
 
@@ -910,7 +911,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                     content = await r.aread()
                     if len(content) > MAX_ART_SIZE:
                         raise HTTPException(404, "Picture too large.")
-                    return Response(content, media_type=ctype, headers={
+                    return Response(content, media_type=ctype or "image/jpeg", headers={
                         "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
                         "Content-Security-Policy": "default-src 'none'; sandbox"})
 
@@ -923,7 +924,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                             raise HTTPException(404, "Picture too large.")
                         yield chunk
 
-                return StreamingResponse(stream_body(), media_type=ctype, headers={
+                return StreamingResponse(stream_body(), media_type=ctype or "image/jpeg", headers={
                     "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
                     "Content-Security-Policy": "default-src 'none'; sandbox"})
             finally:

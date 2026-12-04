@@ -423,15 +423,17 @@ class MangaLibrary:
 
     async def _fetch_html(self, path: str, params: dict | None = None) -> str:
         headers = {"Accept": "text/html,application/xhtml+xml", "Referer": self.base + "/", "User-Agent": UA}
+        last_error: BaseException | None = None
         for attempt in range(2):
             try:
                 r = await self.http.get(self.base + path, params=params, headers=headers)
-            except (httpx.HTTPError, EgressBlocked):
+            except (httpx.HTTPError, EgressBlocked) as e:
+                last_error = e
                 if attempt == 0:
                     await asyncio.sleep(RETRY_DELAY)
                     continue
-                log.warning("manga %s request failed", path)
-                raise MangaError("Manga source could not be reached.") from None
+                log.warning("manga %s request failed: %s", path, e)
+                raise MangaError(f"Manga source could not be reached: {e}") from None
             body = r.text.lstrip()
             if r.status_code == 200 and "<html" in body.lower():
                 return r.text[:1_500_000]
@@ -439,6 +441,10 @@ class MangaLibrary:
                 await asyncio.sleep(RETRY_DELAY)
                 continue
             raise MangaError(f"Manga source refused the request (HTTP {r.status_code}).")
+        # All retries exhausted - include the last error for debugging
+        if last_error:
+            log.warning("manga %s request failed after retries: %s", path, last_error)
+            raise MangaError(f"Manga source could not be reached after retries: {last_error}") from None
         raise MangaError("Manga source could not be reached.")
 
     async def search(self, query: str, page: int = 1) -> list[dict]:
@@ -547,15 +553,17 @@ class MangaLibrary:
             raise MangaError("That picture link is not valid.")
         if not (IMAGE_EXT.search(parts.path) or "/media/manga_covers/" in parts.path or "/avatar/" in parts.path):
             raise MangaError("That picture link is not valid.")
+        last_error: BaseException | None = None
         for attempt in range(2):
             try:
                 r = await self.http.get(raw, headers={"Referer": self.base + "/", "User-Agent": UA})
-            except (httpx.HTTPError, EgressBlocked):
+            except (httpx.HTTPError, EgressBlocked) as e:
+                last_error = e
                 if attempt == 0:
                     await asyncio.sleep(RETRY_DELAY)
                     continue
-                log.warning("manga image request failed")
-                raise MangaError("Manga source could not be reached.") from None
+                log.warning("manga image request failed: %s", e)
+                raise MangaError(f"Manga source could not be reached: {e}") from None
             if r.status_code == 200:
                 break
             if r.status_code in RETRY_STATUS and attempt == 0:

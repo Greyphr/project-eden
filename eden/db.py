@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS users (
     pfp BLOB,
     pfp_type TEXT,
     pfp_at REAL NOT NULL DEFAULT 0,
-    role TEXT NOT NULL CHECK (role IN ('owner','family','guest')),
+    role TEXT NOT NULL CHECK (role IN ('creator','owner','family','guest')),
+    is_creator INTEGER NOT NULL DEFAULT 0,
     pass_hash TEXT NOT NULL,
     failed_count INTEGER NOT NULL DEFAULT 0,
     locked_until REAL NOT NULL DEFAULT 0,
@@ -81,6 +82,21 @@ CREATE TABLE IF NOT EXISTS vault (
     name TEXT NOT NULL,
     value_enc TEXT NOT NULL,
     PRIMARY KEY (user_id, name)
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    key_enc TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (user_id, provider)
+);
+CREATE TABLE IF NOT EXISTS account_keys (
+    key TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    features TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL,
+    expires_at REAL,
+    used_at REAL
 );
 CREATE TABLE IF NOT EXISTS voiceprints (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

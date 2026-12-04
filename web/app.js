@@ -1235,7 +1235,7 @@
   // `animate` is kept so existing callers do not change; it no longer does anything.
   // Every switch also pushes the page it left onto navStack, which is what Esc walks back through.
   const MEDIA_VIEWS = ['spotify', 'youtube', 'anime', 'manga'];
-  const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'memory', 'privacy', 'integrations'];
+  const SETTINGS_VIEWS = ['general', 'voice', 'history', 'ai', 'memory', 'privacy', 'integrations', 'account'];
   const TAB_PARENT = { spotify: 'media', youtube: 'media', anime: 'media', manga: 'media', voiceid: 'settings', voicelog: 'settings' };
   let mediaView = 'spotify', settingsView = 'general';
   const navStack = [];
@@ -1304,6 +1304,7 @@
       if (parent === 'code') loadCode(); else stopCodePoll();
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
+      if (parent === 'settings' && setting === 'account') loadAccount();
       if (parent === 'home') { paintHomeWidgets(); refreshAlerts(); refreshApprovals(); refreshNotifications(); }
       if (parent === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
       $('app').querySelector('.stage').scrollTop = 0;
@@ -4191,6 +4192,280 @@
       mangaSignedIn = !!d.signed_in;
       mangaPaintAccount();
     } catch (_) { mangaPaintAccount(); }
+  }
+
+  // ---- Account settings ----
+  async function loadAccount() {
+    try {
+      const d = await api('/account');
+      paintAccountInfo(d.user);
+      paintApiKeys(d.api_keys);
+      paintVerificationKeys(d.account_keys);
+      setupApiKeyForm();
+      setupVerificationKeyForm();
+      setupApplyKeyForm();
+      // Show generate key button only for creator/owner
+      const vkeyAdd = $('vkey-add');
+      if (vkeyAdd) vkeyAdd.hidden = d.user.role !== 'creator' && d.user.role !== 'owner';
+      const vkeyNote = $('verification-key-note');
+      if (vkeyNote) vkeyNote.hidden = d.user.role === 'creator' || d.user.role === 'owner';
+    } catch (e) {
+      toast('Failed to load account: ' + e.message);
+    }
+  }
+
+  function paintAccountInfo(user) {
+    const el = $('account-info');
+    if (!el) return;
+    const roleLabels = { creator: 'Creator (original developer)', owner: 'Owner (self-hosted)', family: 'Family member', guest: 'Guest' };
+    // Use textContent and createElement (no markup strings)
+    el.replaceChildren();
+    const strong1 = el('strong', { textContent: 'Username:' });
+    const text1 = document.createTextNode(' ');
+    const nameSpan = el('span', { textContent: user.name });
+    const sep1 = document.createTextNode(' | ');
+    const strong2 = el('strong', { textContent: 'Role:' });
+    const text2 = document.createTextNode(' ');
+    const roleSpan = el('span', { textContent: roleLabels[user.role] || user.role });
+    const sep2 = document.createTextNode(' | ');
+    const strong3 = el('strong', { textContent: 'Display name:' });
+    const text3 = document.createTextNode(' ');
+    const displaySpan = el('span', { textContent: user.display_name || user.name });
+    el.append(strong1, text1, nameSpan, sep1, strong2, text2, roleSpan, sep2, strong3, text3, displaySpan);
+  }
+
+  function paintApiKeys(providers) {
+    const list = $('api-keys-list');
+    if (!list) return;
+    list.replaceChildren();
+    if (!providers.length) {
+      list.append(el('p', { className: 'muted small', textContent: 'No API keys saved.' }));
+      return;
+    }
+    for (const p of providers) {
+      const item = el('div', { className: 'api-key-item' });
+      const providerSpan = el('span', { className: 'api-key-provider', textContent: p });
+      const testBtn = el('button', { type: 'button', className: 'ghost sm api-key-test', textContent: 'Test' });
+      testBtn.dataset.provider = p;
+      const deleteBtn = el('button', { type: 'button', className: 'ghost sm danger api-key-delete', textContent: 'Delete' });
+      deleteBtn.dataset.provider = p;
+      item.append(providerSpan, testBtn, deleteBtn);
+      list.append(item);
+    }
+    // Add event listeners
+    list.querySelectorAll('.api-key-test').forEach(btn => {
+      btn.addEventListener('click', () => testApiKey(btn.dataset.provider));
+    });
+    list.querySelectorAll('.api-key-delete').forEach(btn => {
+      btn.addEventListener('click', () => deleteApiKey(btn.dataset.provider));
+    });
+  }
+
+  function paintVerificationKeys(keys) {
+    const list = $('verification-keys-list');
+    if (!list) return;
+    list.replaceChildren();
+    if (!keys.length) {
+      list.append(el('p', { className: 'muted small', textContent: 'No verification keys generated.' }));
+      return;
+    }
+    for (const k of keys) {
+      const item = el('div', { className: 'vkey-item' });
+      const meta = el('div', { className: 'vkey-meta' });
+      const features = Array.isArray(k.features) ? k.features.join(', ') : '—';
+      const used = k.used_at ? 'Used' : (k.expires_at && k.expires_at < Date.now() / 1000 ? 'Expired' : 'Valid');
+      const codeEl = el('code', { textContent: k.key.slice(0, 8) + '...' + k.key.slice(-8) });
+      const featuresSpan = el('span', { className: 'muted small', textContent: 'Features: ' + features });
+      const usedSpan = el('span', { className: 'muted small', textContent: used });
+      meta.append(codeEl, featuresSpan, usedSpan);
+      item.append(meta);
+      list.append(item);
+    }
+  }
+
+  function setupApiKeyForm() {
+    const form = document.querySelector('.api-key-form');
+    const addBtn = $('api-key-add');
+    const saveBtn = $('api-key-save');
+    const cancelBtn = $('api-key-cancel');
+    const testBtn = $('api-key-test');
+    const providerSel = $('api-key-provider');
+    const valueInput = $('api-key-value');
+    const msg = $('api-key-msg');
+
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        form.hidden = false;
+        addBtn.hidden = true;
+        providerSel.value = 'gemini';
+        valueInput.value = '';
+        msg.textContent = '';
+      });
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        form.hidden = true;
+        addBtn.hidden = false;
+      });
+    }
+    if (testBtn) {
+      testBtn.addEventListener('click', async () => {
+        const provider = providerSel.value;
+        const key = valueInput.value.trim();
+        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'muted small'; return; }
+        msg.textContent = 'Testing...';
+        msg.className = 'muted small';
+        testBtn.disabled = true;
+        try {
+          const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
+          msg.textContent = r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error');
+          msg.className = r.ok ? 'muted small' : 'small';
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+    }
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        const provider = providerSel.value;
+        const key = valueInput.value.trim();
+        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'small'; return; }
+        msg.textContent = 'Saving...';
+        msg.className = 'muted small';
+        saveBtn.disabled = true;
+        try {
+          await api('/account/api-key', { method: 'POST', body: JSON.stringify({ provider, key }) });
+          msg.textContent = 'Key saved!';
+          msg.className = 'muted small';
+          form.hidden = true;
+          addBtn.hidden = false;
+          loadAccount(); // Refresh the list
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  function setupVerificationKeyForm() {
+    const form = document.querySelector('.verification-key-form');
+    const addBtn = $('vkey-add');
+    const genBtn = $('vkey-generate');
+    const cancelBtn = $('vkey-cancel');
+    const featuresInput = $('vkey-features');
+    const expiresInput = $('vkey-expires');
+    const msg = $('vkey-msg');
+    const result = $('vkey-result');
+    const valueInput = $('vkey-value');
+    const copyBtn = $('vkey-copy');
+
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        form.hidden = false;
+        addBtn.hidden = true;
+        featuresInput.value = '';
+        expiresInput.value = '30';
+        msg.textContent = '';
+        result.hidden = true;
+      });
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        form.hidden = true;
+        addBtn.hidden = false;
+        result.hidden = true;
+      });
+    }
+    if (genBtn) {
+      genBtn.addEventListener('click', async () => {
+        const features = featuresInput.value.split(',').map(s => s.trim()).filter(Boolean);
+        const expires = parseInt(expiresInput.value, 10) || 30;
+        msg.textContent = 'Generating...';
+        msg.className = 'muted small';
+        genBtn.disabled = true;
+        try {
+          const r = await api('/account/generate-key', { method: 'POST', body: JSON.stringify({ features, expires_days: expires }) });
+          valueInput.value = r.key;
+          result.hidden = false;
+          msg.textContent = 'Key generated! Copy it now.';
+          msg.className = 'muted small';
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          genBtn.disabled = false;
+        }
+      });
+    }
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        await navigator.clipboard.writeText(valueInput.value);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => copyBtn.textContent = 'Copy', 2000);
+      });
+    }
+  }
+
+  function setupApplyKeyForm() {
+    const applyBtn = $('vkey-apply-btn');
+    const input = $('vkey-apply');
+    const msg = $('vkey-apply-msg');
+
+    if (applyBtn) {
+      applyBtn.addEventListener('click', async () => {
+        const key = input.value.trim();
+        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'small'; return; }
+        msg.textContent = 'Applying...';
+        msg.className = 'muted small';
+        applyBtn.disabled = true;
+        try {
+          const r = await api('/account/verify-key', { method: 'POST', body: JSON.stringify({ key }) });
+          msg.textContent = 'Key applied! Features unlocked: ' + (r.features || []).join(', ');
+          msg.className = 'muted small';
+          input.value = '';
+          loadAccount(); // Refresh
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          applyBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  async function testApiKey(provider) {
+    const btn = document.querySelector(`.api-key-test[data-provider="${provider}"]`);
+    if (!btn) return;
+    const original = btn.textContent;
+    btn.textContent = 'Testing...';
+    btn.disabled = true;
+    try {
+      const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
+      toast(r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error'));
+    } catch (e) {
+      toast('Error: ' + e.message);
+    } finally {
+      btn.textContent = original;
+      btn.disabled = false;
+    }
+  }
+
+  async function deleteApiKey(provider) {
+    if (!confirm('Delete the ' + provider + ' API key?')) return;
+    try {
+      await api('/account/api-key/' + encodeURIComponent(provider), { method: 'DELETE' });
+      toast('Key deleted');
+      loadAccount();
+    } catch (e) {
+      toast('Error: ' + e.message);
+    }
   }
 
   function mangaSyncBack() {

@@ -1,14 +1,16 @@
 """Users, login with lockout, and server-side sessions."""
 from __future__ import annotations
 
+import json
+import secrets
 import time
 from dataclasses import dataclass
 
 from .db import Database
 from .profile import ProfileImage, is_kind
-from .security import hash_passphrase, new_token, token_hash, verify_passphrase
+from .security import Vault, hash_passphrase, new_token, token_hash, verify_passphrase
 
-ROLES = ("owner", "family", "guest")
+ROLES = ("creator", "owner", "family", "guest")
 
 
 class AuthError(Exception):
@@ -21,6 +23,7 @@ class User:
     name: str
     display_name: str
     role: str
+    is_creator: int = 0
     preferred_name: str = ""
     banner_at: float = 0.0
     pfp_at: float = 0.0
@@ -32,8 +35,8 @@ def _field(row, key, default):
 
 def _user(row) -> User:
     return User(row["id"], row["name"], row["display_name"], row["role"],
-                _field(row, "preferred_name", "") or "", _field(row, "banner_at", 0) or 0,
-                _field(row, "pfp_at", 0) or 0)
+                _field(row, "is_creator", 0) or 0, _field(row, "preferred_name", "") or "",
+                _field(row, "banner_at", 0) or 0, _field(row, "pfp_at", 0) or 0)
 
 
 class UserStore:
@@ -43,15 +46,15 @@ class UserStore:
         self.max_failed = max_failed
         self.lockout_seconds = lockout_minutes * 60
 
-    def create_user(self, name: str, display_name: str, role: str, passphrase: str) -> User:
+    def create_user(self, name: str, display_name: str, role: str, passphrase: str, is_creator: int = 0) -> User:
         if role not in ROLES:
             raise ValueError(f"Role must be one of {ROLES}.")
         pass_hash = hash_passphrase(passphrase)
         with self.db.tx() as c:
-            if role == "owner" and c.execute("SELECT 1 FROM users WHERE role='owner'").fetchone():
-                raise ValueError("An owner already exists.")
-            cur = c.execute("INSERT INTO users (name, display_name, role, pass_hash, created_at) VALUES (?,?,?,?,?)",
-                            (name.strip(), display_name.strip(), role, pass_hash, time.time()))
+            if role in ("creator", "owner") and c.execute("SELECT 1 FROM users WHERE role IN ('creator', 'owner')").fetchone():
+                raise ValueError("A creator or owner already exists.")
+            cur = c.execute("INSERT INTO users (name, display_name, role, is_creator, pass_hash, created_at) VALUES (?,?,?,?,?,?)",
+                            (name.strip(), display_name.strip(), role, is_creator, pass_hash, time.time()))
             row = c.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
         return _user(row)
 
@@ -179,3 +182,55 @@ class UserStore:
         if token:
             with self.db.tx() as c:
                 c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
+
+    # --- API keys (encrypted in vault) ----------------------------------------
+    def set_api_key(self, user_id: int, provider: str, key: str, vault: Vault) -> None:
+        enc = vault.encrypt(key)
+        with self.db.tx() as c:
+            c.execute("INSERT OR REPLACE INTO api_keys (user_id, provider, key_enc, created_at) VALUES (?,?,?,?)",
+                      (user_id, provider, enc, time.time()))
+
+    def get_api_key(self, user_id: int, provider: str, vault: Vault) -> str | None:
+        with self.db.connect() as c:
+            row = c.execute("SELECT key_enc FROM api_keys WHERE user_id=? AND provider=?", (user_id, provider)).fetchone()
+        if row:
+            return vault.decrypt(row["key_enc"])
+        return None
+
+    def list_api_keys(self, user_id: int) -> list[str]:
+        with self.db.connect() as c:
+            rows = c.execute("SELECT provider FROM api_keys WHERE user_id=?", (user_id,)).fetchall()
+        return [r["provider"] for r in rows]
+
+    def delete_api_key(self, user_id: int, provider: str) -> bool:
+        with self.db.tx() as c:
+            changed = c.execute("DELETE FROM api_keys WHERE user_id=? AND provider=?", (user_id, provider)).rowcount
+        return changed > 0
+
+    # --- Account keys (verification keys) -------------------------------------
+    def generate_account_key(self, user_id: int, features: list[str], expires_days: int | None = 30) -> str:
+        key = secrets.token_urlsafe(32)
+        expires_at = time.time() + expires_days * 86400 if expires_days else None
+        with self.db.tx() as c:
+            c.execute("INSERT INTO account_keys (key, user_id, features, created_at, expires_at) VALUES (?,?,?,?,?)",
+                      (key, user_id, json.dumps(features), time.time(), expires_at))
+        return key
+
+    def verify_account_key(self, key: str) -> tuple[int, list[str]] | None:
+        with self.db.connect() as c:
+            row = c.execute("SELECT user_id, features, expires_at, used_at FROM account_keys WHERE key=?", (key,)).fetchone()
+        if not row:
+            return None
+        if row["used_at"]:
+            return None  # already used
+        if row["expires_at"] and row["expires_at"] < time.time():
+            return None  # expired
+        # Mark as used
+        with self.db.tx() as c:
+            c.execute("UPDATE account_keys SET used_at=? WHERE key=?", (time.time(), key))
+        return row["user_id"], json.loads(row["features"])
+
+    def list_account_keys(self, user_id: int) -> list[dict]:
+        with self.db.connect() as c:
+            rows = c.execute("SELECT key, features, created_at, expires_at, used_at FROM account_keys WHERE user_id=? ORDER BY created_at DESC", (user_id,)).fetchall()
+        return [dict(r) for r in rows]

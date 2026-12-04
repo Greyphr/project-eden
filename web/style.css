@@ -554,6 +554,21 @@ body:not(.in-app) { overflow-y: auto; }
 .anime-prefs-grid .switch .track::after { width: 18px; height: 18px; }
 .anime-prefs-grid .switch input:checked + .track::after { transform: translateX(20px); }
 
+/* account settings */
+.api-keys-list, .verification-keys-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.api-key-item, .vkey-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); flex-wrap: wrap; }
+.api-key-provider { font-family: ui-monospace, monospace; font-size: 14px; color: var(--fg); }
+.api-key-item .row, .vkey-item .row { display: flex; gap: 8px; }
+.vkey-meta { display: flex; flex-direction: column; gap: 4px; }
+.vkey-meta code { font-family: ui-monospace, monospace; font-size: 13px; color: var(--v-soft); background: var(--v-wash); padding: 2px 8px; border-radius: 6px; }
+.vkey-meta .muted { font-size: 12px; }
+.api-key-form, .verification-key-form { margin-top: 12px; padding: 16px; border-radius: 14px; background: rgba(255,255,255,.03); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; }
+.api-key-form label, .verification-key-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.api-key-form select, .api-key-form input, .verification-key-form input { background: var(--bg-deep); border: 1px solid var(--line); color: var(--fg); padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+.api-key-form .row, .verification-key-form .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.vkey-result { margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--v-wash); border: 1px solid var(--v-strong); display: flex; flex-direction: column; gap: 8px; }
+.vkey-result input { background: var(--bg-deep); border: 1px solid var(--line); color: var(--fg); padding: 8px 12px; border-radius: 8px; font-family: ui-monospace, monospace; font-size: 13px; }
+
 /* profile builder: preview first, then short text fields and image pickers */
 .profile-edit { align-items: flex-start; flex-wrap: wrap; }
 .profile-edit .set-text { flex: 1 1 320px; }

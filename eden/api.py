@@ -274,6 +274,24 @@ class RepairBody(Strict):
     alert_id: str = Field(min_length=1, max_length=120)
 
 
+class APIKeyBody(Strict):
+    provider: str = Field(min_length=1, max_length=32)
+    key: str = Field(min_length=1, max_length=4096)
+
+
+class TestConnectionBody(Strict):
+    provider: Literal["spotify", "youtube", "gemini", "openai", "groq", "openrouter"]
+
+
+class VerifyKeyBody(Strict):
+    key: str = Field(min_length=1, max_length=128)
+
+
+class GenerateKeyBody(Strict):
+    features: list[str] = Field(default_factory=list, max_length=10)
+    expires_days: int | None = Field(default=30, ge=1, le=365)
+
+
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
                speaker_client=None) -> FastAPI:
     configure_logging()
@@ -527,6 +545,109 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         return Response(data, media_type=content_type,
                         headers={"Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff",
                                  "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+    # ------------------------------------------------------------ account management
+    @app.get("/api/account")
+    async def account_info(user: Authed):
+        """Get current account info including role and API keys configured."""
+        keys = services.users.list_api_keys(user.id)
+        account_keys = services.users.list_account_keys(user.id)
+        return {
+            "user": user.__dict__,
+            "api_keys": keys,
+            "account_keys": account_keys,
+        }
+
+    @app.post("/api/account/api-key")
+    async def set_api_key(body: APIKeyBody, user: Mutating):
+        """Save an encrypted API key for a provider."""
+        if not body.provider or not body.key:
+            raise HTTPException(400, "Provider and key are required.")
+        allowed = {"gemini", "openai", "groq", "openrouter", "youtube", "spotify"}
+        if body.provider not in allowed:
+            raise HTTPException(400, f"Unknown provider. Allowed: {', '.join(sorted(allowed))}")
+        services.users.set_api_key(user.id, body.provider, body.key, services.vault)
+        services.audit.append(f"user:{user.name}", "api_key.set", {"provider": body.provider})
+        return {"ok": True}
+
+    @app.delete("/api/account/api-key/{provider}")
+    async def delete_api_key(provider: str, user: Mutating):
+        """Delete a saved API key."""
+        ok = services.users.delete_api_key(user.id, provider)
+        if not ok:
+            raise HTTPException(404, "No such key.")
+        services.audit.append(f"user:{user.name}", "api_key.deleted", {"provider": provider})
+        return {"ok": True}
+
+    @app.post("/api/account/test-connection")
+    async def test_connection(body: TestConnectionBody, user: Authed):
+        """Test an API key or OAuth connection."""
+        provider = body.provider
+        if provider == "spotify":
+            # Test Spotify via the service
+            try:
+                if not services.spotify.is_connected(user.id):
+                    return {"ok": False, "error": "Not connected. Run OAuth first."}
+                token = await services.spotify.access_token(user.id)
+                # Quick test call
+                r = await services.http.get("https://api.spotify.com/v1/me", headers={"Authorization": f"Bearer {token}"})
+                if r.status_code == 200:
+                    data = await r.json()
+                    return {"ok": True, "user": data.get("display_name") or data.get("id")}
+                return {"ok": False, "error": f"API error: {r.status_code}"}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        elif provider == "youtube":
+            # Test YouTube API key
+            key = services.users.get_api_key(user.id, "youtube", services.vault)
+            if not key:
+                return {"ok": False, "error": "No YouTube API key saved."}
+            try:
+                r = await services.http.get("https://www.googleapis.com/youtube/v3/channels", params={"part": "snippet", "mine": "true", "key": key})
+                if r.status_code == 200:
+                    return {"ok": True}
+                return {"ok": False, "error": f"API error: {r.status_code}"}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        elif provider in {"gemini", "openai", "groq", "openrouter"}:
+            key = services.users.get_api_key(user.id, provider, services.vault)
+            if not key:
+                return {"ok": False, "error": f"No {provider} API key saved."}
+            try:
+                from .llm.router import Message
+                # Find the provider in the router's provider list
+                target_provider = next((p for p in services.router.providers if p.name == provider), None)
+                if not target_provider:
+                    return {"ok": False, "error": f"{provider} provider not available"}
+                # Test with a simple completion
+                c = await target_provider.complete(f"Test {provider} connection", [Message(role="user", text="Reply with: ok")], [])
+                return {"ok": True}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        else:
+            raise HTTPException(400, f"Unknown provider: {provider}")
+
+    @app.post("/api/account/verify-key")
+    async def verify_account_key(body: VerifyKeyBody, user: Authed):
+        """Verify an account key and apply its features."""
+        result = services.users.verify_account_key(body.key)
+        if not result:
+            raise HTTPException(400, "Invalid, expired, or already used key.")
+        target_user_id, features = result
+        if target_user_id != user.id:
+            raise HTTPException(403, "This key belongs to a different account.")
+        # Apply features - for now just record them
+        services.audit.append(f"user:{user.name}", "account_key.verified", {"features": features})
+        return {"ok": True, "features": features}
+
+    @app.post("/api/account/generate-key")
+    async def generate_account_key(body: GenerateKeyBody, user: Mutating):
+        """Generate an account verification key (creator/owner only)."""
+        if user.role not in ("creator", "owner"):
+            raise HTTPException(403, "Only creator or owner can generate account keys.")
+        key = services.users.generate_account_key(user.id, body.features, body.expires_days)
+        services.audit.append(f"user:{user.name}", "account_key.generated", {"features": body.features})
+        return {"key": key, "features": body.features}
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")

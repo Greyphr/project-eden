@@ -594,6 +594,7 @@
             <button type="button" data-settings="memory"><i class="ico" data-icon="memory"></i><span>Memory</span></button>
             <button type="button" data-settings="privacy"><i class="ico" data-icon="shield"></i><span>Privacy &amp; Security</span></button>
             <button type="button" data-settings="integrations"><i class="ico" data-icon="plug"></i><span>Integrations</span></button>
+            <button type="button" data-settings="account"><i class="ico" data-icon="user"></i><span>Account</span></button>
           </nav>
           <div class="settings-workspace">
             <section class="settings-pane" data-settings-pane="general">
@@ -796,6 +797,82 @@
                     <span class="muted small">Prefer English dub when available</span>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            <section class="settings-pane" data-settings-pane="account" hidden>
+              <header class="t-head">
+                <div><h2>Account</h2><p class="muted small">Manage your API keys, verify features, and see your account details.</p></div>
+              </header>
+
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Account info</strong>
+                  <p class="muted small">Your role determines what features you can access.</p>
+                </div>
+                <div id="account-info" class="muted small"></div>
+              </div>
+
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>API keys</strong>
+                  <p class="muted small">Add or remove encrypted API keys for external services. Keys are encrypted with the server's master key.</p>
+                </div>
+                <div id="api-keys-list" class="api-keys-list"></div>
+                <div class="api-key-form" hidden>
+                  <label>Provider
+                    <select id="api-key-provider">
+                      <option value="gemini">Gemini (Google)</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="youtube">YouTube Data API</option>
+                    </select>
+                  </label>
+                  <label>API key<input id="api-key-value" type="password" placeholder="Paste your API key here" autocomplete="off"></label>
+                  <div class="row">
+                    <button type="button" id="api-key-test" class="ghost sm">Test connection</button>
+                    <button type="button" id="api-key-save" class="anime-cta primary sm">Save key</button>
+                    <button type="button" id="api-key-cancel" class="ghost sm">Cancel</button>
+                  </div>
+                  <p id="api-key-msg" class="muted small"></p>
+                </div>
+                <button type="button" id="api-key-add" class="ghost sm">Add API key</button>
+              </div>
+
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Account verification keys</strong>
+                  <p class="muted small">Verification keys grant specific features to an account. <span id="verification-key-note" class="muted small" hidden>Only creator or owner can generate keys.</span></p>
+                </div>
+                <div id="verification-keys-list" class="verification-keys-list"></div>
+                <div class="verification-key-form" hidden>
+                  <label>Features (comma-separated)<input id="vkey-features" type="text" placeholder="anime,music,manga,voice,ai" autocomplete="off"></label>
+                  <label>Expires in days<input id="vkey-expires" type="number" min="1" max="365" value="30" inputmode="numeric"></label>
+                  <div class="row">
+                    <button type="button" id="vkey-generate" class="anime-cta primary sm">Generate key</button>
+                    <button type="button" id="vkey-cancel" class="ghost sm">Cancel</button>
+                  </div>
+                  <p id="vkey-msg" class="muted small"></p>
+                  <div id="vkey-result" class="vkey-result" hidden>
+                    <strong>Your verification key (copy now - cannot be shown again):</strong>
+                    <input id="vkey-value" type="text" readonly>
+                    <button type="button" id="vkey-copy" class="ghost sm">Copy</button>
+                  </div>
+                </div>
+                <button type="button" id="vkey-add" class="ghost sm" hidden>Generate verification key</button>
+              </div>
+
+              <div class="set-row">
+                <div class="set-text">
+                  <strong>Apply verification key</strong>
+                  <p class="muted small">If you received a verification key from the admin, enter it here to unlock features.</p>
+                </div>
+                <label>Verification key<input id="vkey-apply" type="text" placeholder="Paste verification key here" autocomplete="off"></label>
+                <div class="row">
+                  <button type="button" id="vkey-apply-btn" class="anime-cta primary sm">Apply key</button>
+                </div>
+                <p id="vkey-apply-msg" class="muted small"></p>
               </div>
             </section>
           </div>

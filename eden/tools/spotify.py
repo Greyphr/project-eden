@@ -143,6 +143,8 @@ class SpotifyService:
     async def call(self, user_id: int, method: str, path: str, **kw):
         """One Spotify request. Refreshes an expired token once (401) and waits briefly once if rate limited (429)."""
         refresh, waited = False, False
+        # Use longer timeout for Spotify since requests go through tinyproxy
+        kw.setdefault("timeout", 60.0)
         for _ in range(3):
             token = await self._access_token(user_id, force_refresh=refresh)
             r = await self.s.http.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)

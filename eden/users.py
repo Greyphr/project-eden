@@ -27,6 +27,11 @@ class User:
     preferred_name: str = ""
     banner_at: float = 0.0
     pfp_at: float = 0.0
+    serial_key: str | None = None
+    serial_tier: str | None = None
+    serial_features: list[str] | None = None
+    serial_expires_at: float | None = None
+    serial_verified_at: float | None = None
 
 
 def _field(row, key, default):
@@ -34,9 +39,17 @@ def _field(row, key, default):
 
 
 def _user(row) -> User:
-    return User(row["id"], row["name"], row["display_name"], row["role"],
-                _field(row, "is_creator", 0) or 0, _field(row, "preferred_name", "") or "",
-                _field(row, "banner_at", 0) or 0, _field(row, "pfp_at", 0) or 0)
+    import json
+    return User(
+        row["id"], row["name"], row["display_name"], row["role"],
+        _field(row, "is_creator", 0) or 0, _field(row, "preferred_name", "") or "",
+        _field(row, "banner_at", 0) or 0, _field(row, "pfp_at", 0) or 0,
+        _field(row, "serial_key", None),
+        _field(row, "serial_tier", None),
+        json.loads(_field(row, "serial_features", "[]") or "[]"),
+        _field(row, "serial_expires_at", None),
+        _field(row, "serial_verified_at", None),
+    )
 
 
 class UserStore:
@@ -234,3 +247,33 @@ class UserStore:
         with self.db.connect() as c:
             rows = c.execute("SELECT key, features, created_at, expires_at, used_at FROM account_keys WHERE user_id=? ORDER BY created_at DESC", (user_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    # --- Serial key verification ------------------------------------------------
+    def set_serial_key(self, user_id: int, serial_key: str, tier: str, features: list[str], expires_at: float | None) -> None:
+        """Store verified serial key info on the user account."""
+        import json
+        with self.db.tx() as c:
+            c.execute("""
+                UPDATE users SET serial_key=?, serial_tier=?, serial_features=?, serial_expires_at=?, serial_verified_at=?
+                WHERE id=?
+            """, (serial_key, tier, json.dumps(features), expires_at, time.time(), user_id))
+
+    def get_serial_key_info(self, user_id: int) -> dict | None:
+        """Get serial key info for the user."""
+        import json
+        with self.db.connect() as c:
+            row = c.execute("SELECT serial_key, serial_tier, serial_features, serial_expires_at, serial_verified_at FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row or not row["serial_key"]:
+            return None
+        return {
+            "serial_key": row["serial_key"],
+            "serial_tier": row["serial_tier"],
+            "serial_features": json.loads(row["serial_features"] or "[]"),
+            "serial_expires_at": row["serial_expires_at"],
+            "serial_verified_at": row["serial_verified_at"],
+        }
+
+    def clear_serial_key(self, user_id: int) -> None:
+        """Clear serial key info (for upgrade/revoke)."""
+        with self.db.tx() as c:
+            c.execute("UPDATE users SET serial_key=NULL, serial_tier=NULL, serial_features='[]', serial_expires_at=NULL, serial_verified_at=NULL WHERE id=?", (user_id,))

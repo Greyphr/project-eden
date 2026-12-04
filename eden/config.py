@@ -193,6 +193,7 @@ class Settings:
     wake_idle_seconds: float = 180.0      # follow-up window after an answer, and backstop with no audio at all
     wake_service_url: str = ""            # local detection container; empty = feature off
     wake_token_file: str = ""             # shared secret for the local detection container
+    authenticator_token: str = ""         # admin token for serial key management (Eden Authenticator service)
     update_enabled: bool = True            # check GitHub releases for newer Eden versions
     update_repo: str = "Greyphr/project-eden"  # owner/name of the release repository
     update_channel: str = "stable"        # stable (latest release) or prerelease
@@ -350,6 +351,7 @@ class Settings:
             wake_idle_seconds=_float("WAKE_IDLE_SECONDS", 180.0) or 180.0,
             wake_service_url=e("WAKE_SERVICE_URL", "").strip().rstrip("/"),
             wake_token_file=e("WAKE_TOKEN_FILE", "").strip(),
+            authenticator_token=read_secret("AUTHENTICATOR_TOKEN"),
             update_enabled=_bool("EDEN_UPDATE_CHECK", True),
             update_repo=e("EDEN_UPDATE_REPO", cls.update_repo).strip(),
             update_channel="prerelease" if e("EDEN_UPDATE_CHANNEL", "stable").strip().lower() == "prerelease" else "stable",

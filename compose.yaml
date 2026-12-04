@@ -152,6 +152,32 @@ services:
       code-agent:
         condition: service_healthy
 
+  authenticator:               # Serial key validation for Eden Desktop beta testers
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: services/authenticator/Dockerfile
+    mem_limit: 128m
+    cpus: 0.25
+    tmpfs:
+      - /tmp:size=16m
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      MASTER_KEY_FILE: /run/secrets/master_key
+      AUTHENTICATOR_TOKEN_FILE: /run/secrets/authenticator_token
+    secrets: [master_key, authenticator_token]
+    volumes:
+      - eden_data:/data
+    networks: [egress_net]     # needs internet for beta testers to reach it
+    ports:
+      - "127.0.0.1:8788:8788"  # localhost only; reverse proxy via panel or Caddy for public access
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8788/api/auth/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   code-agent:                  # sandboxed runner: no provider key, no back_net, no egress
     <<: *hardened
     image: eden-code:local
@@ -230,6 +256,8 @@ secrets:
     file: ./secrets/code_harness_token
   code_model_token:
     file: ./secrets/code_model_token
+  authenticator_token:
+    file: ./secrets/authenticator_token
 
 volumes:
   eden_data:

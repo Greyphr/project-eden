@@ -207,6 +207,11 @@ class Database:
             ("pfp", "ALTER TABLE users ADD COLUMN pfp BLOB"),
             ("pfp_type", "ALTER TABLE users ADD COLUMN pfp_type TEXT"),
             ("pfp_at", "ALTER TABLE users ADD COLUMN pfp_at REAL NOT NULL DEFAULT 0"),
+            ("serial_key", "ALTER TABLE users ADD COLUMN serial_key TEXT"),
+            ("serial_tier", "ALTER TABLE users ADD COLUMN serial_tier TEXT"),
+            ("serial_features", "ALTER TABLE users ADD COLUMN serial_features TEXT DEFAULT '[]'"),
+            ("serial_expires_at", "ALTER TABLE users ADD COLUMN serial_expires_at REAL"),
+            ("serial_verified_at", "ALTER TABLE users ADD COLUMN serial_verified_at REAL"),
         ):
             if name not in user_cols:
                 conn.execute(ddl)

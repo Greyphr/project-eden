@@ -34,6 +34,12 @@ for name in code_harness_token code_model_token; do
   fi
 done
 
+# Eden Authenticator admin token (for generating/validating serial keys for Eden Desktop)
+if [ ! -s secrets/authenticator_token ]; then
+  python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())" > secrets/authenticator_token
+  echo "Generated secrets/authenticator_token"
+fi
+
 ask() {  # name, prompt
   if [ -s "secrets/$1" ]; then echo "secrets/$1 already set (delete the file to change it)."; return; fi
   read -r -s -p "$2 (press Enter to skip): " value; echo

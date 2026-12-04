@@ -292,6 +292,11 @@ class GenerateKeyBody(Strict):
     expires_days: int | None = Field(default=30, ge=1, le=365)
 
 
+class SerialKeyBody(Strict):
+    """Body for serial key verification."""
+    key: str = Field(min_length=1, max_length=128)
+
+
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
                speaker_client=None) -> FastAPI:
     configure_logging()
@@ -458,8 +463,10 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         """Only short URLs cross the wire; the image bytes stay in the database."""
         def url(kind: str, when: float) -> str | None:
             return f"/api/profile/media/{kind}?v={int(when * 1000)}" if when else None
+        serial_info = services.users.get_serial_key_info(user.id)
         return {"display_name": user.display_name, "preferred_name": user.preferred_name,
-                "banner": url("banner", user.banner_at), "pfp": url("pfp", user.pfp_at)}
+                "banner": url("banner", user.banner_at), "pfp": url("pfp", user.pfp_at),
+                "serial_key": serial_info}
 
     Authed = Annotated[User, Depends(current_user)]
     Mutating = Annotated[User, Depends(csrf_user)]
@@ -500,6 +507,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def me(request: Request):
         user, csrf = session_of(request)
         sp = services.spotify
+        serial_info = services.users.get_serial_key_info(user.id)
         return {"user": user.__dict__, "csrf": csrf, "profile": profile_view(user),
                 "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
                             "needs_reconnect": sp.needs_reconnect(user.id)},
@@ -512,6 +520,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "youtube_enabled": videos.configured,
                 "home_widgets": services.home_widgets.get(user.id),
                 "home_layout": services.home_widgets.get_layout(user.id),
+                "serial_key": serial_info,
                 "version": current_version()}
 
     @app.post("/api/profile")
@@ -627,6 +636,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         else:
             raise HTTPException(400, f"Unknown provider: {provider}")
 
+    @app.get("/api/account/ai-providers")
+    async def get_ai_providers_status(user: Authed):
+        """Get the status of all AI providers including health, routing, and token usage."""
+        return {"providers": services.router.status()}
+
     @app.post("/api/account/verify-key")
     async def verify_account_key(body: VerifyKeyBody, user: Authed):
         """Verify an account key and apply its features."""
@@ -648,6 +662,66 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         key = services.users.generate_account_key(user.id, body.features, body.expires_days)
         services.audit.append(f"user:{user.name}", "account_key.generated", {"features": body.features})
         return {"key": key, "features": body.features}
+
+    @app.post("/api/account/verify-serial-key")
+    async def verify_serial_key(body: SerialKeyBody, user: Mutating):
+        """Verify a serial key from the Eden Authenticator service and apply its features."""
+        import httpx
+        # Call the authenticator service to validate the key
+        auth_url = os.environ.get("AUTHENTICATOR_URL", "http://127.0.0.1:8788")
+        device_id = f"eden-{user.id}"
+        device_name = f"Eden Web ({user.name})"
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            try:
+                resp = await client.post(f"{auth_url}/api/auth/validate", json={
+                    "key": body.key,
+                    "device_id": device_id,
+                    "device_name": device_name,
+                })
+                if resp.status_code != 200:
+                    raise HTTPException(400, "Failed to contact authenticator service.")
+                result = resp.json()
+            except httpx.RequestError as e:
+                raise HTTPException(503, f"Authenticator service unavailable: {e}")
+
+        if not result.get("valid"):
+            raise HTTPException(400, result.get("error", "Invalid serial key."))
+
+        # Store the serial key info on the user account
+        services.users.set_serial_key(
+            user.id,
+            body.key,
+            result["tier"],
+            result["features"],
+            result.get("expires_at"),
+        )
+        services.audit.append(f"user:{user.name}", "serial_key.verified", {
+            "tier": result["tier"],
+            "features": result["features"],
+        })
+        return {
+            "ok": True,
+            "tier": result["tier"],
+            "features": result["features"],
+            "activations_remaining": result.get("activations_remaining"),
+        }
+
+    @app.post("/api/account/upgrade-serial-key")
+    async def upgrade_serial_key(body: SerialKeyBody, user: Mutating):
+        """Upgrade an existing serial key by verifying a new one."""
+        # First clear the old one
+        services.users.clear_serial_key(user.id)
+        # Then verify the new one (reuse the same logic)
+        return await verify_serial_key(body, user)
+
+    @app.get("/api/account/serial-key")
+    async def get_serial_key_info(user: Authed):
+        """Get the current serial key info for the account."""
+        info = services.users.get_serial_key_info(user.id)
+        if not info:
+            return {"verified": False}
+        return {"verified": True, **info}
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")

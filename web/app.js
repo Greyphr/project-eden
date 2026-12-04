@@ -104,7 +104,7 @@
     $('settings-ai-providers').hidden = me.user.role !== 'owner';
     $('anime-tab-top').hidden = !me.anime_enabled;
     $('manga-tab-top').hidden = !me.manga_enabled;
-    $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role);
+    $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role) || !featureAllowed('code');
     $('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);
     const mangaSettings = document.querySelector('.set-row.manga-settings');
     if (mangaSettings) mangaSettings.hidden = !homeAllowed('manga');
@@ -114,17 +114,34 @@
       mangaHomeNotice(true);
       setInterval(() => { if (!document.hidden) mangaAutoRefresh(); }, 60000);
     }
-    $('wake-row').hidden = !me.wake_available;
-    $('wake-note').hidden = !me.wake_available;
-    if (!me.wake_available) $('wake-toggle').checked = false;
+    // Wake row (always listening) is hidden if wake service unavailable OR if serial key doesn't include wake feature
+    const wakeAllowed = me.wake_available && featureAllowed('wake');
+    $('wake-row').hidden = !wakeAllowed;
+    $('wake-note').hidden = !wakeAllowed;
+    if (!wakeAllowed) $('wake-toggle').checked = false;
     stopApprovalPolling();
     approvalTimer = setInterval(() => { refreshApprovals(); refreshNotifications(); }, 5000);
     alertTimer = setInterval(() => { if (!document.hidden) refreshAlerts(); }, 30000);
     loadHistory(); refreshAlerts(); refreshApprovals(); refreshNotifications(); refreshSpotify(); startPlayer(); paintHome(); paintProfile(true); switchTab('home'); warmMedia();
     if (me.user.role === 'owner') loadUpdates();
-    if (me.wake_available && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
+    if (wakeAllowed && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
     const q = new URLSearchParams(location.search).get('spotify');
     if (q) { addMsg('note', q === 'connected' ? 'Spotify connected.' : 'Spotify connection failed.'); history.replaceState({}, '', '/'); }
+  }
+
+  // Check if a feature is allowed based on user role and serial key features
+  function featureAllowed(feature) {
+    // Owner/creator always have all features
+    if (me.user.role === 'creator' || me.user.role === 'owner') return true;
+    // Check serial key features
+    const serial = me.serial_key;
+    if (serial && serial.verified && serial.serial_features) {
+      return serial.serial_features.includes(feature) || serial.serial_features.includes('all');
+    }
+    // Family members have access to most features (no serial key restriction)
+    if (me.user.role === 'family') return true;
+    // Guests without serial key have no features
+    return false;
   }
 
   // ---------- tabs (switchTab and the click handlers live in the panel module below)
@@ -1305,6 +1322,8 @@
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
       if (parent === 'settings' && setting === 'account') loadAccount();
+      if (parent === 'settings' && setting === 'privacy') loadSerialKeyInfo();
+      if (parent === 'settings' && setting === 'ai') { loadAIProvidersStatus(); setupAIApiKeyForm(); }
       if (parent === 'home') { paintHomeWidgets(); refreshAlerts(); refreshApprovals(); refreshNotifications(); }
       if (parent === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
       $('app').querySelector('.stage').scrollTop = 0;
@@ -4211,6 +4230,292 @@
       if (vkeyNote) vkeyNote.hidden = d.user.role === 'creator' || d.user.role === 'owner';
     } catch (e) {
       toast('Failed to load account: ' + e.message);
+    }
+  }
+
+  async function loadSerialKeyInfo() {
+    try {
+      const d = await api('/account/serial-key');
+      paintSerialKeyInfo(d);
+    } catch (e) {
+      console.warn('Failed to load serial key info:', e);
+    }
+  }
+
+  // ---- AI Providers section ----
+  async function loadAIProvidersStatus() {
+    try {
+      const d = await api('/account/ai-providers');
+      paintAIProvidersStatus(d.providers);
+    } catch (e) {
+      console.warn('Failed to load AI providers status:', e);
+    }
+  }
+
+  function paintAIProvidersStatus(providers) {
+    const container = $('ai-providers-status');
+    if (!container) return;
+    container.replaceChildren();
+
+    if (!providers || !providers.length) {
+      container.append(el('p', { className: 'muted small', textContent: 'No AI providers configured.' }));
+      return;
+    }
+
+    for (const p of providers) {
+      const item = el('div', { className: 'ai-provider-item' });
+
+      // Status indicator
+      let statusClass = 'status-unknown';
+      let statusText = 'Unknown';
+      if (p.configured) {
+        if (p.cooldown_s > 0) {
+          statusClass = 'status-degraded';
+          statusText = `Degraded (cooldown: ${p.cooldown_s}s)`;
+        } else if (p.fail > 0 && p.ok === 0) {
+          statusClass = 'status-down';
+          statusText = 'Down';
+        } else {
+          statusClass = 'status-ok';
+          statusText = 'Functioning';
+        }
+      } else {
+        statusClass = 'status-not-configured';
+        statusText = 'Not configured';
+      }
+
+      const statusDot = el('span', { className: `ai-status-dot ${statusClass}` });
+      const providerName = el('strong', { textContent: p.name.toUpperCase() });
+      const statusLabel = el('span', { className: 'muted small', textContent: ` — ${statusText}` });
+
+      // Token usage
+      const tokenInfo = el('div', { className: 'ai-token-info muted small' });
+      if (p.in_tokens > 0 || p.out_tokens > 0) {
+        tokenInfo.textContent = `Tokens: ${p.in_tokens.toLocaleString()} in / ${p.out_tokens.toLocaleString()} out`;
+      } else {
+        tokenInfo.textContent = 'No token usage yet';
+      }
+
+      // Rate limit info
+      let rateLimitText = '';
+      if (p.rate_limit_per_min > 0) {
+        rateLimitText = ` | Rate limit: ${p.rate_limit_per_min}/min`;
+        if (p.rate_limited > 0) {
+          rateLimitText += ` (hit ${p.rate_limited} time${p.rate_limited !== 1 ? 's' : ''})`;
+        }
+      }
+      const rateLimitInfo = el('div', { className: 'muted small', textContent: rateLimitText });
+
+      // Last error
+      let errorInfo = null;
+      if (p.last_error) {
+        errorInfo = el('div', { className: 'ai-last-error small', textContent: `Last error: ${p.last_error}` });
+      }
+
+      const left = el('div', { className: 'ai-provider-left' }, [statusDot, providerName, statusLabel]);
+      const right = el('div', { className: 'ai-provider-right' }, [tokenInfo, rateLimitInfo]);
+      if (errorInfo) right.append(errorInfo);
+
+      item.append(left, right);
+      container.append(item);
+    }
+  }
+
+  function setupAIApiKeyForm() {
+    const form = document.querySelector('#tab-settings .settings-pane[data-settings-pane="ai"] .api-key-form');
+    const addBtn = $('ai-api-key-add');
+    const saveBtn = $('ai-api-key-save');
+    const cancelBtn = $('ai-api-key-cancel');
+    const testBtn = $('ai-api-key-test');
+    const providerSel = $('ai-api-key-provider');
+    const valueInput = $('ai-api-key-value');
+    const msg = $('ai-api-key-msg');
+
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        form.hidden = false;
+        addBtn.hidden = true;
+        providerSel.value = 'gemini';
+        valueInput.value = '';
+        msg.textContent = '';
+      });
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        form.hidden = true;
+        addBtn.hidden = false;
+      });
+    }
+    if (testBtn) {
+      testBtn.addEventListener('click', async () => {
+        const provider = providerSel.value;
+        const key = valueInput.value.trim();
+        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'muted small'; return; }
+        msg.textContent = 'Testing...';
+        msg.className = 'muted small';
+        testBtn.disabled = true;
+        try {
+          const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
+          msg.textContent = r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error');
+          msg.className = r.ok ? 'muted small' : 'small';
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+    }
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        const provider = providerSel.value;
+        const key = valueInput.value.trim();
+        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'small'; return; }
+        msg.textContent = 'Saving...';
+        msg.className = 'muted small';
+        saveBtn.disabled = true;
+        try {
+          await api('/account/api-key', { method: 'POST', body: JSON.stringify({ provider, key }) });
+          msg.textContent = 'Key saved!';
+          msg.className = 'muted small';
+          form.hidden = true;
+          addBtn.hidden = false;
+          loadAIProvidersStatus(); // Refresh the status
+        } catch (e) {
+          msg.textContent = 'Error: ' + e.message;
+          msg.className = 'small';
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  function paintSerialKeyInfo(data) {
+    const container = $('serial-key-info');
+    if (!container) return;
+    container.replaceChildren();
+
+    if (!data.verified) {
+      container.append(
+        el('p', { className: 'muted small', textContent: 'No serial key verified on this account.' }),
+        el('button', {
+          type: 'button',
+          className: 'anime-cta primary sm',
+          textContent: 'Verify Serial Key',
+          onclick: () => openSerialKeyModal()
+        })
+      );
+      return;
+    }
+
+    // Serial key is verified - show info and upgrade button
+    const tierLabels = {
+      basic: 'Basic',
+      standard: 'Standard',
+      premium: 'Premium',
+      beta: 'Beta Tester',
+      developer: 'Developer',
+      admin: 'Admin',
+      custom: 'Custom'
+    };
+    const tier = data.serial_tier || 'unknown';
+    const features = data.serial_features || [];
+    const expiresAt = data.serial_expires_at;
+    const verifiedAt = data.serial_verified_at;
+
+    const infoDiv = el('div', { className: 'serial-key-details' });
+
+    // Tier badge
+    const tierBadge = el('span', {
+      className: 'serial-tier-badge',
+      textContent: tierLabels[tier] || tier
+    });
+
+    // Features
+    const featuresDiv = el('div', { className: 'serial-features' });
+    const featuresLabel = el('strong', { textContent: 'Features: ' });
+    const featuresList = el('span', { textContent: features.join(', ') || 'None' });
+    featuresDiv.append(featuresLabel, featuresList);
+
+    // Expiry
+    let expiryText = 'Never expires';
+    if (expiresAt) {
+      const date = new Date(expiresAt * 1000);
+      expiryText = 'Expires: ' + date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
+    }
+    const expiryDiv = el('div', { className: 'muted small', textContent: expiryText });
+
+    // Verified date
+    let verifiedText = '';
+    if (verifiedAt) {
+      const date = new Date(verifiedAt * 1000);
+      verifiedText = 'Verified: ' + date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
+    }
+    const verifiedDiv = el('div', { className: 'muted small', textContent: verifiedText });
+
+    // Upgrade button
+    const upgradeBtn = el('button', {
+      type: 'button',
+      className: 'ghost sm',
+      textContent: 'Upgrade Serial Key',
+      onclick: () => openSerialKeyModal()
+    });
+
+    infoDiv.append(tierBadge, featuresDiv, expiryDiv, verifiedDiv, upgradeBtn);
+    container.append(infoDiv);
+  }
+
+  function openSerialKeyModal() {
+    // Create a modal for entering a new serial key
+    const modal = el('div', { className: 'modal-overlay' }, [
+      el('div', { className: 'modal glass' }, [
+        el('header', { className: 'modal-head' }, [
+          el('h3', { textContent: 'Verify / Upgrade Serial Key' }),
+          el('button', { type: 'button', className: 'icon-btn ghost', ariaLabel: 'Close', onclick: () => modal.remove() }, ico('x'))
+        ]),
+        el('div', { className: 'modal-body' }, [
+          el('p', { className: 'muted small', textContent: 'Enter a serial key from your beta tester invitation. This will unlock features based on the key tier.' }),
+          el('label', {}, [
+            el('span', { textContent: 'Serial Key' }),
+            el('input', { type: 'text', id: 'modal-serial-key', placeholder: 'EDN-XXX-...', autocomplete: 'off' })
+          ]),
+          el('p', { id: 'modal-serial-msg', className: 'muted small', hidden: true }),
+        ]),
+        el('footer', { className: 'modal-foot' }, [
+          el('button', { type: 'button', className: 'ghost', onclick: () => modal.remove() }, 'Cancel'),
+          el('button', { type: 'button', className: 'anime-cta primary', onclick: () => submitSerialKey() }, 'Verify Key')
+        ])
+      ])
+    ]);
+    document.body.append(modal);
+    // Focus the input
+    setTimeout(() => { const inp = $('modal-serial-key'); if (inp) inp.focus(); }, 50);
+  }
+
+  async function submitSerialKey() {
+    const key = $('modal-serial-key')?.value?.trim();
+    const msgEl = $('modal-serial-msg');
+    if (!key) {
+      if (msgEl) { msgEl.textContent = 'Please enter a serial key.'; msgEl.hidden = false; msgEl.className = 'muted small bad'; }
+      return;
+    }
+    const btn = document.querySelector('.modal-foot .anime-cta.primary');
+    if (btn) { btn.disabled = true; btn.textContent = 'Verifying...'; }
+    if (msgEl) { msgEl.hidden = true; }
+
+    try {
+      const d = await api('/account/verify-serial-key', { method: 'POST', body: { key } });
+      if (msgEl) { msgEl.textContent = 'Success! ' + d.tier + ' tier verified.'; msgEl.hidden = false; msgEl.className = 'muted small ok'; }
+      setTimeout(() => {
+        document.querySelector('.modal-overlay')?.remove();
+        loadSerialKeyInfo();
+        // Refresh /me to update feature flags
+        boot();
+      }, 1500);
+    } catch (e) {
+      if (msgEl) { msgEl.textContent = e.message; msgEl.hidden = false; msgEl.className = 'muted small bad'; }
+      if (btn) { btn.disabled = false; btn.textContent = 'Verify Key'; }
     }
   }
 

@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+try:
+    import zoneinfo
+except ImportError:
+    zoneinfo = None
+
 log = logging.getLogger("eden.config")
 
 # Every outbound host Eden may talk to. Anything else is blocked in code (see egress.py).
@@ -61,15 +66,57 @@ def _bool(name: str, default: bool) -> bool:
     return os.environ.get(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _float(name: str) -> float | None:
+def _float(name: str, default: float | None = None) -> float | None:
     raw = os.environ.get(name, "").strip()
     if not raw:
-        return None
+        return default
     try:
         return float(raw)
     except ValueError:
-        log.warning("%s=%r is not a number; leaving it unset.", name, raw)
-        return None
+        log.warning("%s=%r is not a valid float; using default %r.", name, raw, default)
+        return default
+
+
+def _int(name: str, default: int | None = None) -> int | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        log.warning("%s=%r is not a valid int; using default %r.", name, raw, default)
+        return default
+
+
+def _int_or(name: str, default: int) -> int:
+    """Like _int but returns default only if env var is unset, not when it's '0'."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        log.warning("%s=%r is not a valid int; using default %r.", name, raw, default)
+        return default
+
+
+def _validate_timezone(tz: str) -> str:
+    """Validate IANA timezone name; fall back to UTC with a warning."""
+    tz = tz.strip()
+    if not tz:
+        return "UTC"
+    if zoneinfo is not None:
+        try:
+            zoneinfo.ZoneInfo(tz)
+            return tz
+        except Exception:
+            log.warning("TIMEZONE=%r is not a valid IANA zone; using UTC.", tz)
+            return "UTC"
+    # Fallback: basic format check if zoneinfo unavailable
+    if "/" in tz or tz == "UTC":
+        return tz
+    log.warning("TIMEZONE=%r has unexpected format; using UTC.", tz)
+    return "UTC"
 
 
 @dataclass(frozen=True)
@@ -248,7 +295,7 @@ class Settings:
             data_dir=Path(e("DATA_DIR", "/data")),
             public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
             cookie_secure=_bool("COOKIE_SECURE", False),
-            session_hours=int(e("SESSION_HOURS", "12")),
+            session_hours=_int("SESSION_HOURS", 12) or 12,
             gemini_api_key=read_secret("GEMINI_API_KEY"),
             openai_api_key=read_secret("OPENAI_API_KEY"),
             groq_api_key=read_secret("GROQ_API_KEY"),
@@ -264,9 +311,9 @@ class Settings:
             groq_model=e("GROQ_MODEL", cls.groq_model).strip(),
             openrouter_model=e("OPENROUTER_MODEL", cls.openrouter_model).strip(),
             provider_order=tuple(x.strip() for x in e("PROVIDER_ORDER", "gemini,gemini-backup,groq,openrouter,openai").split(",") if x.strip()),
-            llm_rpm=max(0, int(e("LLM_RPM", str(cls.llm_rpm)))),
+            llm_rpm=max(0, _int_or("LLM_RPM", cls.llm_rpm)),
             llm_rpm_overrides=e("LLM_RPM_OVERRIDES", "").strip(),
-            timezone=e("TIMEZONE", "UTC"),
+            timezone=_validate_timezone(e("TIMEZONE", "UTC")),
             home_lat=_float("HOME_LAT"),
             home_lon=_float("HOME_LON"),
             spotify_client_id=e("SPOTIFY_CLIENT_ID", "").strip(),
@@ -280,33 +327,33 @@ class Settings:
             code_harness_enabled=_bool("CODE_HARNESS_ENABLED", False),
             code_harness_url=e("CODE_HARNESS_URL", cls.code_harness_url).strip().rstrip("/"),
             code_harness_token_file=e("CODE_HARNESS_TOKEN_FILE", "").strip(),
-            brave_monthly_limit=int(e("BRAVE_MONTHLY_LIMIT", "1000")),
+            brave_monthly_limit=_int("BRAVE_MONTHLY_LIMIT", 1000) or 1000,
             brave_image_hosts=tuple(h.strip().lower() for h in e("BRAVE_IMAGE_HOSTS", "imgs.search.brave.com").split(",") if h.strip()),
             web_fetch=_bool("WEB_FETCH", True),
             builder_name=e("BUILDER_NAME", "").strip(),
-            voice_max_minutes=int(e("VOICE_MAX_MINUTES", "20")),
-            voice_log_days=max(0, int(e("VOICE_LOG_DAYS", "7"))),
+            voice_max_minutes=_int("VOICE_MAX_MINUTES", 20) or 20,
+            voice_log_days=max(0, _int("VOICE_LOG_DAYS", 7) or 7),
             auto_learn=_bool("AUTO_LEARN", True),
-            summary_every=int(e("SUMMARY_EVERY", "12")),
+            summary_every=_int("SUMMARY_EVERY", 12) or 12,
             speaker_url=e("SPEAKER_URL", "").strip().rstrip("/"),
-            speaker_threshold=float(e("SPEAKER_THRESHOLD", "0.6")),
-            speaker_check_seconds=float(e("SPEAKER_CHECK_SECONDS", "3")),
-            speaker_recheck_seconds=float(e("SPEAKER_RECHECK_SECONDS", "30")),
+            speaker_threshold=_float("SPEAKER_THRESHOLD", 0.6) or 0.6,
+            speaker_check_seconds=_float("SPEAKER_CHECK_SECONDS", 3.0) or 3.0,
+            speaker_recheck_seconds=_float("SPEAKER_RECHECK_SECONDS", 30.0) or 30.0,
             wake_phrase=e("WAKE_PHRASE", cls.wake_phrase).strip() or cls.wake_phrase,
-            wake_samples=max(0, min(5, int(e("WAKE_SAMPLES", "0")))),
-            wake_check_seconds=float(e("WAKE_CHECK_SECONDS", "2")),
-            wake_min_seconds=float(e("WAKE_MIN_SECONDS", "1")),
-            wake_grace_seconds=float(e("WAKE_GRACE_SECONDS", "3")),
-            wake_verify_timeout=float(e("WAKE_VERIFY_TIMEOUT", "8")),
+            wake_samples=max(0, min(5, _int("WAKE_SAMPLES", 0) or 0)),
+            wake_check_seconds=_float("WAKE_CHECK_SECONDS", 2.0) or 2.0,
+            wake_min_seconds=_float("WAKE_MIN_SECONDS", 1.0) or 1.0,
+            wake_grace_seconds=_float("WAKE_GRACE_SECONDS", 3.0) or 3.0,
+            wake_verify_timeout=_float("WAKE_VERIFY_TIMEOUT", 8.0) or 8.0,
             wake_mismatch="ignore" if e("WAKE_MISMATCH", "limited").strip().lower() == "ignore" else "limited",
-            wake_max_per_hour=int(e("WAKE_MAX_PER_HOUR", "40")),
-            wake_idle_seconds=float(e("WAKE_IDLE_SECONDS", "180")),
+            wake_max_per_hour=_int("WAKE_MAX_PER_HOUR", 40) or 40,
+            wake_idle_seconds=_float("WAKE_IDLE_SECONDS", 180.0) or 180.0,
             wake_service_url=e("WAKE_SERVICE_URL", "").strip().rstrip("/"),
             wake_token_file=e("WAKE_TOKEN_FILE", "").strip(),
             update_enabled=_bool("EDEN_UPDATE_CHECK", True),
             update_repo=e("EDEN_UPDATE_REPO", cls.update_repo).strip(),
             update_channel="prerelease" if e("EDEN_UPDATE_CHANNEL", "stable").strip().lower() == "prerelease" else "stable",
-            update_check_hours=max(1, int(e("EDEN_UPDATE_CHECK_HOURS", str(cls.update_check_hours)))),
+            update_check_hours=max(1, _int("EDEN_UPDATE_CHECK_HOURS", cls.update_check_hours) or cls.update_check_hours),
             update_apply_enabled=_bool("EDEN_UPDATE_APPLY", True),
             update_request_dir=e("EDEN_UPDATE_REQUEST_DIR", cls.update_request_dir).strip(),
             github_token=read_secret("EDEN_GITHUB_TOKEN"),

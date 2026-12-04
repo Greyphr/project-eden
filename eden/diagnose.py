@@ -266,7 +266,7 @@ async def _bisect_live_setup(settings: Settings, setup: dict) -> Check:
     for label, variant, edit in _setup_variants(setup):
         try:
             check_url(settings.live_ws_url, settings.allowed_hosts)
-            ws = await connect_live(settings.live_ws_url, settings.gemini_api_key, open_timeout=15)
+            ws = await connect_live(settings.live_ws_url, settings.gemini_api_key, proxy=settings.outbound_proxy or None, open_timeout=15)
             try:
                 await ws.send(json.dumps(variant))
                 msg = _parse(await asyncio.wait_for(ws.recv(), timeout=20))
@@ -295,7 +295,7 @@ async def _live_tool_call_check(settings: Settings, registry: ToolRegistry) -> C
         check_url(settings.live_ws_url, settings.allowed_hosts)
         async with _tool_lab(settings, registry) as (services, user, gateway):
             tools = registry.declarations("owner", max_risk=Risk.LOW, services=services)
-            ws = await connect_live(settings.live_ws_url, key, open_timeout=15)
+            ws = await connect_live(settings.live_ws_url, key, proxy=settings.outbound_proxy or None, open_timeout=15)
             try:
                 await ws.send(json.dumps(build_setup(settings.gemini_live_model, settings.gemini_voice, system, tools)))
                 asked, responses = False, []
@@ -416,7 +416,7 @@ async def run_checks(settings: Settings, registry: ToolRegistry, *, transport=No
             live_ok = False
             try:
                 check_url(settings.live_ws_url, settings.allowed_hosts)
-                ws = await connect_live(settings.live_ws_url, key, open_timeout=15)
+                ws = await connect_live(settings.live_ws_url, key, proxy=settings.outbound_proxy or None, open_timeout=15)
                 try:
                     await ws.send(json.dumps(build_setup(settings.gemini_live_model, settings.gemini_voice,
                                                          "You are a connection test.", live_tools)))

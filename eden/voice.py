@@ -97,20 +97,27 @@ def why(e: BaseException, key: str = "") -> str:
     return scrub(text, key)[:240]
 
 
-async def connect_live(url: str, key: str, **kwargs):
+async def connect_live(url: str, key: str, *, proxy: str | None = None, **kwargs):
     """Open Gemini Live with the key in a header.
 
     Only an auth-style handshake rejection (HTTP 401/403) falls back to the legacy `?key=` form;
     every other failure is returned to the caller unchanged. Neither the helper nor its logs print the key.
+
+    Args:
+        url: WebSocket URL
+        key: API key for x-goog-api-key header
+        proxy: Optional proxy URL (http:// or socks5://). Passed to websockets.connect.
     """
-    kwargs.setdefault("logger", _ws_log)  # websockets logs the URL at DEBUG; the fallback URL contains the key
+    kwargs.setdefault("logger", _ws_log)
+    if proxy is not None:
+        kwargs["proxy"] = proxy
     try:
         return await connect(url, additional_headers={"x-goog-api-key": key}, **kwargs)
     except InvalidStatus as e:
         if e.response.status_code not in (401, 403):
             raise
     separator = "&" if "?" in url else "?"
-    return await connect(f"{url}{separator}key={quote(key, safe='')}", **kwargs)
+    return await connect(f"{url}{separator}key={quote(key, safe='')}", proxy=proxy, **kwargs)
 
 
 def build_live_tool_response(call_id, name: str, body: dict, model: str) -> dict:
@@ -361,7 +368,7 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
 
     emit_event("session.start", model=s.gemini_live_model, voice=s.gemini_voice, verified=verified)
     try:
-        up = await connect_live(url, s.gemini_api_key, max_size=2 ** 24, open_timeout=15, ping_interval=20)
+        up = await connect_live(url, s.gemini_api_key, proxy=s.outbound_proxy or None, max_size=2 ** 24, open_timeout=15, ping_interval=20)
     except Exception as e:
         reason = why(e, s.gemini_api_key)
         set_reason("connect_failed")
@@ -419,7 +426,11 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
             elif msg.get("text"):
                 if wake and consume_wake_log(msg["text"], client_log):
                     continue
-                ctl = json.loads(msg["text"])
+                try:
+                    ctl = json.loads(msg["text"])
+                except json.JSONDecodeError:
+                    log.debug("Voice client sent invalid JSON control frame")
+                    continue
                 if ctl.get("type") == "text" and isinstance(ctl.get("text"), str):
                     state["tainted"], state["next_turn"] = False, False   # a new typed turn starts clean
                     command_activity(awaiting=True)

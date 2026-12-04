@@ -66,7 +66,10 @@ class GeminiProvider:
             detail = api_error_text(r, self.s.gemini_api_key)
             raise ProviderError(f"{self.model} HTTP {r.status_code}" + (f": {detail}" if detail else ""),
                                 retryable=r.status_code in RETRYABLE, rate_limited=r.status_code == 429)
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            raise ProviderError(f"{self.model} returned a reply that is not JSON") from None
         cands = data.get("candidates") or []
         if not cands:
             raise ProviderError("Gemini returned no candidates (blocked or empty).", cooldown=False)

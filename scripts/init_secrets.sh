@@ -46,6 +46,6 @@ ask openrouter_api_key "OpenRouter API key (starts sk-or-)"
 
 # The container runs as a non-root user and must be able to read these files.
 # The folder itself stays 700, so only you can browse into it.
-chmod 644 secrets/*
-chmod 600 secrets/wake_device_token
+# Use 600 for secret files so they're not world-readable (critical on /mnt/c where 700 dir doesn't protect files).
+chmod 600 secrets/*
 echo "Done. Next: docker compose build"

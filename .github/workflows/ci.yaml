@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+          pip install ruff mypy
+
+      - name: Run ruff
+        run: ruff check eden tests
+
+      - name: Run mypy
+        run: mypy eden --ignore-missing-imports
+
+      - name: Run tests
+        run: pytest tests -x -q --tb=short
+        env:
+          GEMINI_API_KEY: test
+          MASTER_KEY: $(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          GEMINI_MODEL: gemini-3.8-flash
+          GEMINI_LIVE_MODEL: gemini-3.8-live
+          OPENAI_MODEL: gpt-6-luna
+          GROQ_MODEL: openai/gpt-oss-120b
+          OPENROUTER_MODEL: openai/gpt-oss-120b
+          TIMEZONE: UTC
+          PUBLIC_ORIGIN: http://127.0.0.1:8080
+          COOKIE_SECURE: false
+          ANIME_ENABLED: "false"
+          MANGA_ENABLED: "false"
+          CODE_HARNESS_ENABLED: "false"
+          WEB_FETCH: "false"
+          BRAVE_API_KEY: ""
+          YOUTUBE_API_KEY: ""
+          SPOTIFY_CLIENT_ID: ""
+          SPEAKER_URL: ""
+          WAKE_SERVICE_URL: ""
+          EDEN_UPDATE_CHECK: "false"
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Eden image
+        run: docker build -t eden:test .
+      - name: Build code-harness image
+        run: docker build -t eden-code:test -f services/code-harness/Dockerfile .
+      - name: Build anime-bridge image
+        run: docker build -t eden-anime-bridge:test -f services/anime-bridge/Dockerfile .

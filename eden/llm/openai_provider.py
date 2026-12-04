@@ -60,7 +60,10 @@ class OpenAIProvider:
             detail = api_error_text(r, self.s.openai_api_key)
             raise ProviderError(f"OpenAI HTTP {r.status_code}" + (f": {detail}" if detail else ""),
                                 retryable=r.status_code in RETRYABLE, rate_limited=r.status_code == 429)
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            raise ProviderError("OpenAI returned a reply that is not JSON") from None
         output = data.get("output") or []
         text_parts, calls = [], []
         for item in output:

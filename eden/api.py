@@ -451,7 +451,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.post("/api/login")
     async def login(body: LoginBody, request: Request, response: Response):
         ip = client_ip(request)
-        if not (limiter.allow(f"login-ip:{ip}", 10, 60) and limiter.allow(f"login-name:{body.name.lower()}", 10, 60)):
+        # IP limit uses a longer window (5 min) because behind Tailscale/Caddy all clients may share one IP.
+        # Name limit stays at 10/min per account. Both must pass.
+        if not (limiter.allow(f"login-ip:{ip}", 10, 300) and limiter.allow(f"login-name:{body.name.lower()}", 10, 60)):
             raise HTTPException(429, "Too many attempts. Wait a minute.")
         try:
             user = await services.users.authenticate(body.name, body.passphrase)
@@ -875,7 +877,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
 
     @app.get("/api/spotify/art/{ref:path}")
     async def spotify_art(ref: str, user: Authed):
-        """Spotify cover art, fetched by the server so the browser never contacts Spotify's image hosts."""
+        """Spotify cover art, fetched by the server so the browser never contacts Spotify's image hosts.
+        Streams the response to avoid buffering large images in memory."""
         household(user)
         mosaic = music.MOSAIC_REF.fullmatch(ref)
         if music.ART_ID.fullmatch(ref):
@@ -885,16 +888,32 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         elif not (url := music.cover_url(ref)):
             raise HTTPException(404, "No such picture.")
         view_limit(user, "art", 120)
+        MAX_ART_SIZE = 1_000_000
+        ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
         try:
-            r = await services.http.get(url)
-        except Exception:
+            async with services.http.stream("GET", url) as r:
+                ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                if r.status_code != 200 or ctype not in ALLOWED_TYPES:
+                    raise HTTPException(404, "Picture unavailable.")
+
+                # Check content-length header first if present
+                cl = r.headers.get("content-length")
+                if cl and cl.isdigit() and int(cl) > MAX_ART_SIZE:
+                    raise HTTPException(404, "Picture too large.")
+
+                async def stream_body():
+                    total = 0
+                    async for chunk in r.aiter_raw():
+                        total += len(chunk)
+                        if total > MAX_ART_SIZE:
+                            raise HTTPException(404, "Picture too large.")
+                        yield chunk
+
+                return StreamingResponse(stream_body(), media_type=ctype, headers={
+                    "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox"})
+        except httpx.RequestError:
             raise HTTPException(404, "Picture unavailable.")
-        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
-        if r.status_code != 200 or ctype not in {"image/jpeg", "image/png", "image/webp"} or len(r.content) > 1_000_000:
-            raise HTTPException(404, "Picture unavailable.")
-        return Response(r.content, media_type=ctype, headers={
-            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     @app.get("/api/youtube/video")
     async def youtube_video(user: Authed, title: str = "", artist: str = ""):
@@ -1067,6 +1086,12 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             upstream, ctype = await anime.stream(u)
         except anime_lib.AnimeError as e:
             raise HTTPException(502, str(e)) from None
+
+        # Allowlist upstream content types to avoid serving arbitrary content.
+        allowed = {"application/vnd.apple.mpegurl", "video/mp2t", "video/mp4", "application/octet-stream"}
+        if ctype not in allowed:
+            await upstream.aclose()
+            raise HTTPException(502, "Unsupported stream type.")
 
         async def body():
             try:

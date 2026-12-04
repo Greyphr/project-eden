@@ -36,6 +36,9 @@ CLI = os.environ.get("CODE_BINARY", "/usr/local/bin/opencode")
 WORKSPACE = os.environ.get("CODE_WORKSPACE", "/workspace")
 TIMEOUT = float(os.environ.get("CODE_TIMEOUT", "900"))
 MAX_LINES = int(os.environ.get("CODE_MAX_LINES", "400"))
+# Job retention: max jobs to keep and TTL in seconds (default 1 hour)
+MAX_JOBS = int(os.environ.get("CODE_MAX_JOBS", "100"))
+JOB_TTL = int(os.environ.get("CODE_JOB_TTL", "3600"))
 
 PROVIDER_WORDS = re.compile(
     r"\b(?:openai|openrouter|anthropic|gemini|google|groq|mistral|deepseek|claude|"
@@ -247,7 +250,21 @@ class _Jobs:
     def __init__(self) -> None:
         self.data: dict[str, dict[str, Any]] = {}
 
+    def _evict(self) -> None:
+        """Remove expired jobs and enforce max jobs limit."""
+        now = time.time()
+        # Remove by TTL
+        expired = [jid for jid, job in self.data.items() if now - job["created"] > JOB_TTL]
+        for jid in expired:
+            self.data.pop(jid, None)
+        # Enforce max jobs (keep newest)
+        if len(self.data) > MAX_JOBS:
+            sorted_ids = sorted(self.data.keys(), key=lambda jid: self.data[jid]["created"])
+            for jid in sorted_ids[:-MAX_JOBS]:
+                self.data.pop(jid, None)
+
     def create(self, prompt: str) -> dict[str, Any]:
+        self._evict()
         job_id = uuid.uuid4().hex[:16]
         job = {"id": job_id, "status": "running", "output": [], "error": "", "created": time.time()}
         self.data[job_id] = job
@@ -268,6 +285,7 @@ class _Jobs:
         }
 
     def list(self, limit: int) -> list[dict[str, Any]]:
+        self._evict()
         jobs = sorted(self.data.values(), key=lambda j: j["created"], reverse=True)[:limit]
         return [self.view(j["id"]) for j in jobs]
 
@@ -288,6 +306,9 @@ class _Jobs:
             clean = scrub(line.rstrip())[:2000]
             if clean and job["status"] == "running":
                 job["output"].append(clean)
+                # Cap stored output to prevent unbounded growth per job
+                if len(job["output"]) > MAX_LINES:
+                    job["output"] = job["output"][-MAX_LINES:]
 
         try:
             async with asyncio.timeout(TIMEOUT):

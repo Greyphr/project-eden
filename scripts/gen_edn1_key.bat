@@ -5,9 +5,21 @@ REM
 REM Usage: gen_edn1_key.bat
 REM
 REM Keys are tied to a specific install ID and only work on that machine.
-REM Run 'python scripts/license_tool.py init' once first to create the keypair.
+REM Run "python scripts/license_tool.py init" once first to create the keypair.
 
 cd /d "%~dp0.."
+
+REM Ensure Python is available
+where python >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Python not found in PATH!
+    echo.
+    echo Please install Python and ensure it is added to PATH, or run from a terminal where python works.
+    echo.
+    pause
+    exit /b 1
+)
 
 :CHECK_PRIVATE_KEY
 if not exist "license_private.pem" (
@@ -34,7 +46,7 @@ echo.
 echo This generates OFFLINE EDN1 keys (format: EDN1.xxx.yyy)
 echo These are verified locally by the desktop app - no server needed.
 echo.
-echo Keys are bound to a specific Install ID (shown in the app's License screen).
+echo Keys are bound to a specific Install ID (shown in the app"s License screen).
 echo.
 echo Available tiers:
 echo   1) basic      - chat, memory
@@ -59,7 +71,7 @@ if "%CHOICE%"=="6" set TIER=admin && goto GET_INSTALL_ID
 if "%CHOICE%"=="7" goto CUSTOM_FEATURES
 if "%CHOICE%"=="8" python scripts/license_tool.py show-public && echo. && pause && goto MENU
 if "%CHOICE%"=="9" goto CONFIRM_INIT
-if "%CHOICE%"=="0" exit /b 0
+if "%CHOICE%"=="0" goto EXIT_SCRIPT
 
 echo Invalid choice.
 pause
@@ -88,7 +100,7 @@ goto GET_INSTALL_ID
 :GET_INSTALL_ID
 echo.
 echo The tester finds their Install ID in the Eden app:
-echo   Settings > Account > Install ID
+echo   Settings ^> Account ^> Install ID
 echo   (or on the License activation screen)
 echo.
 set /p INSTALL_ID=Enter Install ID: 
@@ -121,10 +133,18 @@ if "%TIER%"=="custom" (
     )
 )
 
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Key generation failed. Check the output above.
+    echo.
+    pause
+    goto MENU
+)
+
 echo.
 echo ============================================================
 echo COPY THE KEY ABOVE (starts with EDN1.) and send it to the tester.
-echo They paste it in the Eden app's License screen.
+echo They paste it in the Eden app"s License screen.
 echo ============================================================
 echo.
 pause
@@ -142,11 +162,18 @@ echo.
 echo The public key will change - you must update:
 echo   - eden/licensing.py BUNDLED_PUBLIC_KEY
 echo   - .env LICENSE_PUBLIC_KEY
-echo   - Rebuild the desktop app
+echo   - Rebuild: python scripts/build_desktop.py --stage
 echo.
 set /p CONFIRM=Type YES to continue: 
 if "%CONFIRM%"=="YES" (
     python scripts/license_tool.py init
+    if errorlevel 1 (
+        echo.
+        echo [ERROR] Key generation failed.
+        echo.
+        pause
+        goto MENU
+    )
     echo.
     echo IMPORTANT: Copy the public key above and update:
     echo   1) eden/licensing.py BUNDLED_PUBLIC_KEY
@@ -159,3 +186,7 @@ if "%CONFIRM%"=="YES" (
     pause
 )
 goto MENU
+
+:EXIT_SCRIPT
+echo Goodbye!
+pause

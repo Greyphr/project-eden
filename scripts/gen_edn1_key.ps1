@@ -118,7 +118,8 @@ function Get-OptionalSettings {
 function Run-LicenseTool {
     param([string[]]$ToolArgs)
     try {
-        & python scripts/license_tool.py @ToolArgs
+        # Use -u for unbuffered output to ensure the key appears immediately
+        & python -u scripts/license_tool.py @ToolArgs
         return $true
     } catch {
         Write-Host ""
@@ -136,12 +137,12 @@ function Generate-Key {
     Write-Host "Generating key..."
     Write-Host ""
 
-    $args = @("issue", "--install-id", $installId, "--tier", $tier)
-    if ($features) { $args += "--features", $features }
-    if ($days) { $args += "--days", $days.ToString() }
-    if ($note) { $args += "--note", $note }
+    $toolArgs = @("issue", "--install-id", $installId, "--tier", $tier)
+    if ($features) { $toolArgs += "--features", $features }
+    if ($days) { $toolArgs += "--days", $days.ToString() }
+    if ($note) { $toolArgs += "--note", $note }
 
-    if (Run-LicenseTool -ToolArgs $args) {
+    if (Run-LicenseTool -ToolArgs $toolArgs) {
         Write-Host ""
         Write-Host "============================================================"
         Write-Host "COPY THE KEY ABOVE (starts with EDN1.) and send it to the tester."

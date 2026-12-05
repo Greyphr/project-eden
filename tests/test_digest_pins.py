@@ -8,7 +8,7 @@ PINS = {
     "speaker/Dockerfile": ("python:3.12-slim", "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"),
     "wake/Dockerfile": ("python:3.12-slim", "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"),
     "services/code-harness/Dockerfile": ("python:3.12-slim", "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"),
-    "services/anime-bridge/Dockerfile": ("python:3.12-slim", "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"),
+    "services/anime_bridge/Dockerfile": ("python:3.12-slim", "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"),
     "admin/Dockerfile": ("caddy:2-alpine", "003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"),
 }
 

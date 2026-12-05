@@ -1,0 +1,3 @@
+[console_scripts]
+eden = eden.cli:main
+eden-desktop = eden.desktop:main

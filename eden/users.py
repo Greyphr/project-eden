@@ -44,6 +44,15 @@ def _field(row, key, default):
     return row[key] if key in row.keys() else default
 
 
+def _prefs(data) -> dict:
+    """Preferences are a plain JSON object; a corrupt or non-object value is treated as empty."""
+    try:
+        parsed = json.loads(data) if data else {}
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _user(row) -> User:
     import json
     return User(
@@ -220,6 +229,24 @@ class UserStore:
         with self.db.connect() as c:
             rows = c.execute("SELECT provider FROM api_keys WHERE user_id=?", (user_id,)).fetchall()
         return [r["provider"] for r in rows]
+
+    # --- Preferences (small JSON blob per person, never secrets) ---------------
+    def get_preferences(self, user_id: int) -> dict:
+        with self.db.connect() as c:
+            row = c.execute("SELECT data FROM preferences WHERE user_id=?", (user_id,)).fetchone()
+        return _prefs(row["data"] if row else None)
+
+    def set_preference(self, user_id: int, key: str, value) -> dict:
+        if not isinstance(key, str) or not key or len(key) > 64:
+            raise ValueError("Preference keys are short strings.")
+        with self.db.tx() as c:
+            row = c.execute("SELECT data FROM preferences WHERE user_id=?", (user_id,)).fetchone()
+            prefs = _prefs(row["data"] if row else None)
+            prefs[key] = value
+            c.execute("INSERT INTO preferences (user_id, data, updated_at) VALUES (?,?,?) "
+                      "ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+                      (user_id, json.dumps(prefs), time.time()))
+        return prefs
 
     def delete_api_key(self, user_id: int, provider: str) -> bool:
         with self.db.tx() as c:

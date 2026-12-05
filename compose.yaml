@@ -102,7 +102,7 @@ services:
   anime-bridge:               # optional bridge for anime scraping; set ANIME_BRIDGE_URL=http://anime-bridge:8787
     <<: *hardened
     build:
-      context: ./services/anime-bridge
+      context: ./services/anime_bridge
     mem_limit: 256m
     cpus: 0.5
     tmpfs:

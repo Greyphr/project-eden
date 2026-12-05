@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from starlette.requests import HTTPConnection
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .agent import ChatAgent
 from .alerts import SystemMonitor
@@ -297,6 +297,10 @@ class GenerateKeyBody(Strict):
 class SerialKeyBody(Strict):
     """Body for serial key verification."""
     key: str = Field(min_length=1, max_length=2048)
+
+
+class DiscordRpcBody(Strict):
+    enabled: StrictBool
 
 
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
@@ -692,6 +696,18 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def get_ai_providers_status(user: Authed):
         """Get the status of all AI providers including health, routing, and token usage."""
         return {"providers": services.router.status()}
+
+    @app.get("/api/account/discord-rpc")
+    async def get_discord_rpc(user: Authed):
+        """Whether this person wants their activity shown on Discord (the desktop shell reads this)."""
+        return {"enabled": bool(services.users.get_preferences(user.id).get("discord_rpc", True))}
+
+    @app.put("/api/account/discord-rpc")
+    async def set_discord_rpc(body: DiscordRpcBody, user: Mutating):
+        """Remember the choice so it follows the person to other devices, not just this browser."""
+        services.users.set_preference(user.id, "discord_rpc", body.enabled)
+        services.audit.append(f"user:{user.name}", "preferences.discord_rpc", {"enabled": body.enabled})
+        return {"enabled": body.enabled}
 
     @app.post("/api/account/verify-key")
     async def verify_account_key(body: VerifyKeyBody, user: Authed):

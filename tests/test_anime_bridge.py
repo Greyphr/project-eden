@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="module")
 def bridge():
-    spec = importlib.util.spec_from_file_location("anime_bridge", ROOT / "services" / "anime-bridge" / "main.py")
+    spec = importlib.util.spec_from_file_location("anime_bridge", ROOT / "services" / "anime_bridge" / "main.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -214,7 +214,7 @@ def test_private_redirect_targets_are_refused(bridge, monkeypatch):
 
 
 def test_bridge_never_follows_redirects_automatically(bridge):
-    source = (ROOT / "services" / "anime-bridge" / "main.py").read_text(encoding="utf-8")
+    source = (ROOT / "services" / "anime_bridge" / "main.py").read_text(encoding="utf-8")
     assert "follow_redirects=True" not in source
     assert "allow_redirects=True" not in source
 

@@ -11,3 +11,9 @@ opencode-windows-x64.exe
 # Offline licence signing key: never commit
 license_private.pem
 *.pem
+electron/node_modules/
+electron/dist/
+electron/out/
+build/
+dist/
+electron/resources/

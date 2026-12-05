@@ -321,7 +321,7 @@ body:not(.in-app) { overflow-y: auto; }
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 14px; }
 .top { display: flex; align-items: center; gap: 10px; }
 .cmd { position: relative; flex: 1; max-width: 480px; display: flex; align-items: center; }
-.media-tabs-top { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border: 1px solid var(--line); }
+.media-tabs-top { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: linear-gradient(180deg, var(--glass-1), var(--glass-2)); border: 1px solid var(--line); margin-inline: auto; }
 .media-tabs-top button { padding: 0 14px; height: 36px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; cursor: pointer; transition: background .2s, color .2s, border-color .2s; }
 .media-tabs-top button:hover { background: var(--v-wash); color: var(--text); border-color: rgb(var(--c1) / .4); }
 .media-tabs-top button.active { background: var(--grad); color: #fff; border-color: transparent; box-shadow: 0 4px 16px rgb(var(--c2) / .4); }

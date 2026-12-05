@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eden"
+version = "0.1.0"
+description = "Eden: a private personal assistant that runs on your own machine"
+requires-python = ">=3.12"
+dependencies = [
+  "annotated-types==0.8.0",
+  "anyio==4.16.0",
+  "argon2-cffi==25.1.0",
+  "argon2-cffi-bindings==26.2.0",
+  "certifi==2026.10.18",
+  "cffi==2.1.1",
+  "click==8.5.0",
+  "cryptography==50.0.2",
+  "fastapi==0.165.0",
+  "h11==0.16.0",
+  "httpcore==1.0.9",
+  "httpx==0.29.0",
+  "idna==3.20",
+  "pycparser==3.11",
+  "pydantic==2.14.4",
+  "pydantic_core==2.50.5",
+  "starlette==1.10.0",
+  "typing-inspection==0.4.5",
+  "typing_extensions==4.16.0",
+  "tzdata==2026.6",
+  "uvicorn==0.54.0",
+  "websockets==17.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+  "beautifulsoup4==4.12.3",
+]
+build = [
+  "pyinstaller==6.22.3",
+]
+
+[project.scripts]
+eden = "eden.cli:main"
+eden-desktop = "eden.desktop:main"
+
+[tool.setuptools.packages.find]
+include = ["eden*", "services*"]
+exclude = ["tests*"]

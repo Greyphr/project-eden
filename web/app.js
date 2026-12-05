@@ -78,6 +78,7 @@
     try {
       const d = await api('/me');
       csrf = d.csrf; me = d; start();
+      loadDiscordRpc();
     } catch (err) {
       show(false);
       // A 401 just means "not signed in". Anything else means the panel broke after sign-in: say so instead of silently resetting.
@@ -101,6 +102,7 @@
 
   $('logout').addEventListener('click', async () => {
     leaving = true; closeVoiceLog(); stopApprovalPolling(); stopWake(); stopSpotify();
+    rpcSend('anime', null); rpcSend('manga', null);
     try { await api('/logout', { method: 'POST' }); } catch (_) { /* ignore */ }
     location.reload();
   });
@@ -1161,6 +1163,47 @@
     animeDubEl.addEventListener('change', () => pref.set('anime.dub', String(animeDubEl.checked)));
   }
 
+  // ---------- Discord Rich Presence (desktop shell only; the browser build simply has no bridge)
+  const desktopBridge = () => {
+    const bridge = window.edenDesktop;
+    return bridge && bridge.isDesktop ? bridge : null;
+  };
+  let discordRpcOn = pref.get('discord.rpc') !== 'off';
+  const rpcSent = {};
+  function rpcSend(source, activity) {
+    const bridge = desktopBridge();
+    if (!bridge || typeof bridge.rpc !== 'function') return;
+    const key = activity
+      ? [activity.title || '', activity.detail || '', activity.playing === false ? '0' : '1'].join('|')
+      : '';
+    if (rpcSent[source] === key) return;
+    rpcSent[source] = key;
+    bridge.rpc({ source, activity });
+  }
+  function applyDiscordRpc(on) {
+    discordRpcOn = !!on;
+    pref.set('discord.rpc', discordRpcOn ? 'on' : 'off');
+    const toggle = $('discord-rpc-toggle');
+    if (toggle) toggle.checked = discordRpcOn;
+    const bridge = desktopBridge();
+    if (bridge && typeof bridge.setRpcEnabled === 'function') bridge.setRpcEnabled(discordRpcOn);
+  }
+  async function loadDiscordRpc() {
+    try {
+      const d = await api('/account/discord-rpc');
+      applyDiscordRpc(!!d.enabled);
+    } catch (_) { /* keep the browser's last choice */ }
+  }
+  const rpcToggleEl = $('discord-rpc-toggle');
+  if (rpcToggleEl) {
+    rpcToggleEl.addEventListener('change', () => {
+      applyDiscordRpc(rpcToggleEl.checked);
+      api('/account/discord-rpc', { method: 'PUT', body: { enabled: rpcToggleEl.checked } })
+        .catch(() => toast('Could not save the Discord setting.'));
+    });
+  }
+  applyDiscordRpc(discordRpcOn);
+
   // Always listening is on by default. A browser keeps audio paused until the page has had a click or key press.
   let leaving = false;
   function armResume(ctx) {
@@ -1220,8 +1263,8 @@
     if (state === 'update_available') return 'An Eden update is available';
     if (state === 'sleep') return 'Hey Eden!';
     if (!me || !me.wake_available) return 'The wake word service is not set up';
-    if (state === 'idle') return 'Hey Eden!';
-    return { armed: 'Hey Eden!', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
+    if (state === 'idle') return wake.enabled ? 'Getting ready to listen' : 'Always listening is off. Turn it on in Settings.';
+    return { armed: 'Listening for Eden', listening: 'Listening to you', thinking: 'Thinking', speaking: 'Speaking' }[state] || '';
   }
   function setOrb(state) {
     orbState = state;
@@ -1310,6 +1353,7 @@
       document.querySelectorAll('.stage > .tab').forEach((s) => { s.hidden = s.id !== 'tab-' + parent; });
       const media = parent === 'media' ? showMedia(wanted) : mediaView;
       const setting = parent === 'settings' ? showSettings(wanted) : settingsView;
+      if (!(parent === 'media' && media === 'manga')) rpcSend('manga', null);
       if (parent === 'settings' && setting === 'history') openVoiceLog(); else closeVoiceLog();
       if (parent === 'memory' || (parent === 'settings' && setting === 'memory')) loadFacts();
       if (parent === 'owner') { loadOwner(); refreshAlerts(); }
@@ -1320,6 +1364,7 @@
       if (parent === 'media' && media === 'manga') loadManga(); else mangaAutoStop();
       if (parent === 'code') loadCode(); else stopCodePoll();
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
+      if (parent === 'settings' && setting === 'integrations') loadDiscordRpc();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
       if (parent === 'settings' && setting === 'account') loadAccount();
       if (parent === 'settings' && setting === 'privacy') loadSerialKeyInfo();
@@ -2576,7 +2621,7 @@
   const HOUSEHOLD = ['owner', 'family'];
   const ART_RE = /^(?:[0-9a-f]{40}|m(?:60|300|640):(?:[0-9a-f]{40}){1,16})$/;
   const sp = { allowed: false, connected: false, sdkAllowed: false, error: '', playing: null, isPlaying: false, progress: 0, at: 0,
-    volume: null, repeat: 'off', repeatHold: 0, device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false,
+    volume: null, repeat: 'off', repeatHold: 0, volumeHold: 0, device: null, timer: null, tick: null, artTimer: null, busy: false, seeking: false, seekTo: 0, nearEnd: false,
     searchTimer: null, pending: null };
   // Playlist covers from Spotify's other image servers: "c:<host>:<path>". The server checks the host against its list.
   const CDN_ART_RE = /^c:[a-z0-9-]+\.(?:spotifycdn\.com|scdn\.co):[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -2668,6 +2713,7 @@
     clearInterval(sp.timer); clearInterval(sp.tick); clearInterval(sp.artTimer);
     sp.timer = sp.tick = sp.artTimer = null;
     resetPanelPlayer();
+    rpcSend('music', null);
   }
   // A poll requested after a play/seek/control must not vanish just because another poll is in flight.
   function queuePoll(delay = 0) {
@@ -2693,7 +2739,9 @@
           sp.playing = d.playing || null; sp.isPlaying = !!d.is_playing; sp.progress = d.progress_ms || 0; sp.at = Date.now();
           sp.pending = null;
         }
-        if (typeof d.volume === 'number') sp.volume = d.volume;
+        // Only update volume from server if user isn't actively dragging the slider
+        if (typeof d.volume === 'number' && Date.now() > sp.volumeHold) sp.volume = d.volume;
+        // Only update repeat from server if repeatHold has expired (user hasn't clicked recently)
         if (Date.now() > sp.repeatHold && ['off', 'context', 'track'].includes(d.repeat)) sp.repeat = d.repeat;
         sp.device = d.device || null;
       } else { sp.playing = null; sp.isPlaying = false; }
@@ -2716,6 +2764,16 @@
     if (!sp.allowed || !sp.connected) return 'off';
     if (!sp.playing) return 'idle';
     return sp.isPlaying ? 'playing' : 'paused';
+  }
+  function rpcMusic() {
+    if (!sp.playing) { rpcSend('music', null); return; }
+    const artist = String(sp.playing.artist || '');
+    const album = String(sp.playing.album || '');
+    rpcSend('music', {
+      title: String(sp.playing.title || 'Music'),
+      detail: [artist, album].filter(Boolean).join(' — '),
+      playing: !!sp.isPlaying,
+    });
   }
   function paintPlayer() {
     const state = playerState(), t = sp.playing;
@@ -2749,7 +2807,8 @@
       });
       each('vol', (v) => {
         v.disabled = state === 'off';
-        if (sp.volume != null && document.activeElement !== v) { v.value = sp.volume; v.style.setProperty('--p', sp.volume + '%'); }
+        // Don't overwrite volume slider while user is interacting or during volumeHold cooldown
+        if (sp.volume != null && document.activeElement !== v && Date.now() > sp.volumeHold) { v.value = sp.volume; v.style.setProperty('--p', sp.volume + '%'); }
       });
     });
     $('sp-live').dataset.state = state;
@@ -2758,6 +2817,7 @@
     document.title = state === 'playing' && t ? `${t.title} - Eden` : 'Eden';
     paintProgress();
     syncVideo();
+    rpcMusic();
   }
   function paintProgress() {
     const t = sp.playing, dur = t ? t.duration_ms : 0, pos = sp.seeking ? sp.seekTo : nowMs();
@@ -2812,7 +2872,7 @@
       try { const d = await api('/spotify/seek', { method: 'POST', body: { position_ms: ms } }); if (d.error) toast(d.error, 'bad'); }
       catch (err) { toast(err.message, 'bad'); }
       queuePoll(700);
-    } else if (f === 'vol') { sp.volume = Number(e.target.value); spControl('volume', sp.volume); }
+    } else if (f === 'vol') { sp.volume = Number(e.target.value); sp.volumeHold = Date.now() + 2500; spControl('volume', sp.volume); }
   });
 
   // ---------- full screen now playing, with the song's YouTube video behind it
@@ -3466,6 +3526,15 @@
     }
   }
 
+  function rpcAnime(playing) {
+    if (!animeCurrent || !animeEpisode) { rpcSend('anime', null); return; }
+    rpcSend('anime', {
+      title: String(animeCurrent.title || 'Anime'),
+      detail: 'Episode ' + animeEpisode.number,
+      playing: !!playing,
+    });
+  }
+
   function animeQualityLabel(level) {
     const height = Number(level && level.height) || 0;
     if (height) return height + 'p';
@@ -3488,6 +3557,7 @@
   }
 
   function closeAnimePlayer() {
+    rpcSend('anime', null);
     animeStopHls();
     $('anime-frame').replaceChildren();
     $('anime-quality').replaceChildren();
@@ -3970,6 +4040,9 @@
         const video = el('video', { className: 'anime-video', controls: true, playsInline: true,
           preload: 'metadata', title: a.title + ' episode ' + ep.number });
         $('anime-frame').replaceChildren(video);
+        video.addEventListener('play', () => rpcAnime(true));
+        video.addEventListener('pause', () => rpcAnime(false));
+        video.addEventListener('ended', () => rpcAnime(false));
         const tracks = Array.isArray(source.subtitles)
           ? source.subtitles.filter((track) => track && animeStreamUrl(track.url)) : [];
         tracks.forEach((track) => video.append(el('track', { kind: 'subtitles', src: track.url,
@@ -4964,6 +5037,7 @@
 
   function mangaShowList() {
     mangaAutoStop();
+    rpcSend('manga', null);
     $('manga-detail').hidden = true;
     $('manga-reader').hidden = true;
     $('manga-results').hidden = false;
@@ -4974,6 +5048,7 @@
 
   function mangaShowDetail() {
     mangaAutoStop();
+    rpcSend('manga', null);
     $('manga-results').hidden = true;
     $('manga-list-head').hidden = true;
     $('manga-reader').hidden = true;
@@ -5138,6 +5213,11 @@
       }
       $('manga-status').textContent = '';
       $('manga-reader').scrollIntoView({ block: 'nearest' });
+      rpcSend('manga', {
+        title: String((mangaCurrent && mangaCurrent.title) || 'Manga'),
+        detail: String(d.title || 'Chapter'),
+        playing: true,
+      });
     } catch (err) { mangaFail(err); }
   }
 

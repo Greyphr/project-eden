@@ -29,7 +29,7 @@ def test_anime_bridge_and_proxy_use_the_hardened_anchor():
 
 
 def test_anime_bridge_runs_nonroot_and_has_a_writable_tmp():
-    dockerfile = read("services/anime-bridge/Dockerfile")
+    dockerfile = read("services/anime_bridge/Dockerfile")
     assert "PYTHONDONTWRITEBYTECODE=1" in dockerfile
     assert "USER 10001" in dockerfile
     assert "useradd --uid 10001" in dockerfile

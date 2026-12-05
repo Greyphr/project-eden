@@ -1,0 +1,33 @@
+Metadata-Version: 2.4
+Name: eden
+Version: 0.1.0
+Summary: Eden: a private personal assistant that runs on your own machine
+Requires-Python: >=3.12
+Requires-Dist: annotated-types==0.8.0
+Requires-Dist: anyio==4.16.0
+Requires-Dist: argon2-cffi==25.1.0
+Requires-Dist: argon2-cffi-bindings==26.2.0
+Requires-Dist: certifi==2026.10.18
+Requires-Dist: cffi==2.1.1
+Requires-Dist: click==8.5.0
+Requires-Dist: cryptography==50.0.2
+Requires-Dist: fastapi==0.165.0
+Requires-Dist: h11==0.16.0
+Requires-Dist: httpcore==1.0.9
+Requires-Dist: httpx==0.29.0
+Requires-Dist: idna==3.20
+Requires-Dist: pycparser==3.11
+Requires-Dist: pydantic==2.14.4
+Requires-Dist: pydantic_core==2.50.5
+Requires-Dist: starlette==1.10.0
+Requires-Dist: typing-inspection==0.4.5
+Requires-Dist: typing_extensions==4.16.0
+Requires-Dist: tzdata==2026.6
+Requires-Dist: uvicorn==0.54.0
+Requires-Dist: websockets==17.4
+Provides-Extra: dev
+Requires-Dist: pytest==9.2.0; extra == "dev"
+Requires-Dist: pytest-asyncio==1.5.0; extra == "dev"
+Requires-Dist: beautifulsoup4==4.12.3; extra == "dev"
+Provides-Extra: build
+Requires-Dist: pyinstaller==6.22.3; extra == "build"

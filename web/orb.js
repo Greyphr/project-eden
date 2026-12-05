@@ -61,8 +61,9 @@
     update_ready: [0.3, 0.25, 0.05, 0.04], update_error: [1.2, 1.0, 0.1, 0.08],
   };
 
-  // Eden's voice states -> Mercury states. "idle" means always-listening is off or not ready yet.
-  const EDEN_TO_MERCURY = { idle: 'sleep', armed: 'idle', listening: 'listening', thinking: 'processing', speaking: 'speaking', alert: 'error' };
+  // Eden's voice states -> Mercury states. Eden rests in the same idle look whether always-listening is on or off;
+  // only the wake-word mic feature changes. The dedicated "sleep" state (goodnight) still uses the Mercury sleep preset.
+  const EDEN_TO_MERCURY = { idle: 'idle', armed: 'idle', listening: 'listening', thinking: 'processing', speaking: 'speaking', alert: 'error' };
   const resolve = (s) => (PRESETS[EDEN_TO_MERCURY[s] || s] ? (EDEN_TO_MERCURY[s] || s) : 'idle');
 
   const VERTEX = [

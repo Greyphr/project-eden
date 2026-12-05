@@ -1,0 +1,1 @@
+"""Anime Bridge - FastAPI service for anime streaming."""

@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,24 @@ def stage(artifact: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(artifact, target)
     print(f"Staged {target}")
+
+    # Generate desktop-config.json for packaged Electron app
+    config_path = target.parent / "desktop-config.json"
+    config = {}
+    env_path = ROOT / ".env"
+    if env_path.exists():
+        for line in env_path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            match = re.match(r'^([A-Z_]+)\s*=\s*(.*)$', line)
+            if match:
+                key, value = match.groups()
+                value = value.strip().strip('"\'')
+                if key in ('EDEN_DISCORD_CLIENT_ID', 'EDEN_DISCORD_ASSET_KEY', 'EDEN_PYTHON'):
+                    config[key] = value
+    config_path.write_text(json.dumps(config, indent=2))
+    print(f"Generated {config_path}")
     return target
 
 

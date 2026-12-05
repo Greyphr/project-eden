@@ -85,3 +85,29 @@ class RateLimiter:
             return False
         hits.append(now)
         return True
+
+
+def install_id(data_dir) -> str:
+    """A random ID for THIS installation, made once and kept in the data folder. Serial-key activations are
+    counted per install, so it must differ between machines (a user id like 1 is the same everywhere)."""
+    from pathlib import Path
+    path = Path(data_dir) / "install_id"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 16 and existing.isalnum():
+            return existing
+    except OSError:
+        pass
+    fresh = secrets.token_hex(16)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(fresh, encoding="utf-8")
+        tmp.replace(path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass   # read-only or odd volume: the ID then lasts for this run only
+    return fresh

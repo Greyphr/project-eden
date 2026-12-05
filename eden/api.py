@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from starlette.requests import HTTPConnection
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -49,7 +50,8 @@ from . import music
 from .memory import MemoryStore
 from .profile import clean_name, parse_image
 from .repairs import RepairQueue
-from .security import RateLimiter, Vault, constant_time_equals
+from .licensing import InstallLicense, LicenseError
+from .security import RateLimiter, Vault, constant_time_equals, install_id
 from .speaker import SpeakerClient, SpeakerError, SpeakerService, SpeakerUnavailable
 from .services import Services
 from .tools import anime as anime_tools, builtin, code as code_tools, diagnostics, manga as manga_tools, spotify, web as webtools
@@ -294,8 +296,7 @@ class GenerateKeyBody(Strict):
 
 class SerialKeyBody(Strict):
     """Body for serial key verification."""
-    key: str = Field(min_length=1, max_length=128)
-    device_id: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9-]*$")
+    key: str = Field(min_length=1, max_length=2048)
 
 
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
@@ -312,6 +313,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         settings=settings, db=db,
         users=UserStore(db, settings.session_hours, settings.max_failed_logins, settings.lockout_minutes),
         memory=MemoryStore(db), audit=AuditLog(db), vault=Vault(settings.master_key), http=http, events=events)
+    this_install = install_id(settings.data_dir)
+    services.license = InstallLicense(settings.data_dir, settings.license_public_key, this_install)
     configure_voice_events(events)
     services.errors = ErrorLog(db, secret_values(settings))
     capture_errors(services.errors)
@@ -339,12 +342,13 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     services.speaker = SpeakerService(settings, db, services.vault, services.audit, services.users, speaker_client)
     registry = ToolRegistry()
     builtin.register(registry)
-    spotify.register(registry)
+    registry.register_as("music", spotify.register)
     webtools.register(registry)
     diagnostics.register(registry)
-    anime_tools.register(registry)
-    manga_tools.register(registry)
-    code_tools.register(registry)
+    registry.register_as("anime", anime_tools.register)
+    registry.register_as("manga", manga_tools.register)
+    registry.register_as("code", code_tools.register)
+    registry.set_feature("memory", "remember_fact", "recall", "list_facts", "forget_fact", "forget_all_facts")
     gateway = PolicyGateway(registry, services)
     if providers is None:
         by_name = {"gemini": GeminiProvider(settings, http), "openai": OpenAIProvider(settings, http),
@@ -377,7 +381,34 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             if speaker_client is not None:
                 await speaker_client.aclose()
 
-    app = FastAPI(title="Eden", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    # Which serial-key feature each part of the API belongs to. Anything not listed (login, /me, account and
+    # serial-key screens, health) stays open so a person can always sign in and enter a key.
+    feature_prefixes = (
+        ("/api/anime", "anime"), ("/api/manga", "manga"), ("/api/spotify", "music"), ("/api/youtube", "music"),
+        ("/api/code", "code"), ("/api/voice", "voice"), ("/api/speaker", "voice"), ("/api/chat", "chat"),
+        ("/api/facts", "memory"), ("/api/summaries", "memory"),
+        ("/api/account/api-key", "ai_providers"), ("/api/account/test-connection", "ai_providers"),
+        ("/api/account/ai-providers", "ai_providers"),
+    )
+
+    def feature_denied(user: User, feature: str) -> bool:
+        return not services.feature_allowed(user, feature)
+
+    async def feature_gate(conn: HTTPConnection):
+        """Server-side licence check for every HTTP route. It never invents a 401 (the route's own login check
+        does that); it only says 403 when a signed-in person's serial key does not include the feature."""
+        if conn.scope["type"] != "http":
+            return
+        path = conn.url.path
+        feature = next((f for prefix, f in feature_prefixes if path == prefix or path.startswith(prefix + "/")), None)
+        if feature is None:
+            return
+        res = services.users.get_session(conn.cookies.get(COOKIE))
+        if res and feature_denied(res[0], feature):
+            raise HTTPException(403, f"Your serial key does not include {feature.replace('_', ' ')}.")
+
+    app = FastAPI(title="Eden", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan,
+                  dependencies=[Depends(feature_gate)])
     app.state.services, app.state.agent, app.state.router, app.state.gateway = services, agent, router, gateway
     app.state.events = events
 
@@ -460,30 +491,14 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(403, "Owner only.")
         return user
 
+    def serial_info_for(user: User) -> dict | None:
+        return services.license.info() or services.users.get_serial_key_info(user.id)
+
     def public_user(user: User) -> dict:
         """The user as the browser may see it. The raw serial key never leaves the server."""
         d = dict(user.__dict__)
         d.pop("serial_key", None)
         return d
-
-
-    def serial_features(user: User) -> set[str]:
-        info = services.users.get_serial_key_info(user.id) or {}
-        if not info.get("serial_key"):
-            return set()
-        expires = info.get("serial_expires_at")
-        if expires and expires < time.time():
-            return set()
-        raw = info.get("serial_features") or []
-        return {str(x) for x in raw if isinstance(x, str)}
-
-    def require_feature(user: User, feature: str) -> None:
-        if user.role in ("creator", "owner"):
-            return
-        feats = serial_features(user)
-        if "all" in feats or feature in feats:
-            return
-        raise HTTPException(403, f"This account's serial key does not include {feature}.")
 
     def public_serial(info: dict | None) -> dict:
         """Serial-key details for the browser: verified flag plus tier/features, and only the last 4 characters of the key."""
@@ -498,7 +513,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         """Only short URLs cross the wire; the image bytes stay in the database."""
         def url(kind: str, when: float) -> str | None:
             return f"/api/profile/media/{kind}?v={int(when * 1000)}" if when else None
-        serial_info = services.users.get_serial_key_info(user.id)
+        serial_info = serial_info_for(user)
         return {"display_name": user.display_name, "preferred_name": user.preferred_name,
                 "banner": url("banner", user.banner_at), "pfp": url("pfp", user.pfp_at),
                 "serial_key": public_serial(serial_info)}
@@ -542,7 +557,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def me(request: Request):
         user, csrf = session_of(request)
         sp = services.spotify
-        serial_info = services.users.get_serial_key_info(user.id)
+        serial_info = serial_info_for(user)
         return {"user": public_user(user), "csrf": csrf, "profile": profile_view(user),
                 "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
                             "needs_reconnect": sp.needs_reconnect(user.id)},
@@ -556,6 +571,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "home_widgets": services.home_widgets.get(user.id),
                 "home_layout": services.home_widgets.get_layout(user.id),
                 "serial_key": public_serial(serial_info),
+                "features": sorted(services.users.allowed_features(user, settings.license_required, services.license.info())),
+                "license_required": settings.license_required,
                 "version": current_version()}
 
     @app.post("/api/profile")
@@ -700,61 +717,29 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
 
     @app.post("/api/account/verify-serial-key")
     async def verify_serial_key(body: SerialKeyBody, user: Mutating):
-        """Verify a serial key from the Eden Authenticator service and apply its features."""
-        import httpx
-        # Call the authenticator service to validate the key
-        auth_url = os.environ.get("AUTHENTICATOR_URL", "http://127.0.0.1:8788")
-        install = (body.device_id or "").strip()
-        device_id = f"eden-{install}" if install else f"eden-web-{secrets.token_hex(12)}"
-        device_name = f"Eden Web ({user.name})"
-
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            try:
-                resp = await client.post(f"{auth_url}/api/auth/validate", json={
-                    "key": body.key,
-                    "device_id": device_id,
-                    "device_name": device_name,
-                })
-                if resp.status_code != 200:
-                    raise HTTPException(400, "Failed to contact authenticator service.")
-                result = resp.json()
-            except httpx.RequestError as e:
-                raise HTTPException(503, f"Authenticator service unavailable: {e}")
-
-        if not result.get("valid"):
-            raise HTTPException(400, result.get("error", "Invalid serial key."))
-
-        # Store the serial key info on the user account
-        services.users.set_serial_key(
-            user.id,
-            body.key,
-            result["tier"],
-            result["features"],
-            result.get("expires_at"),
-        )
+        """Activate this installation with an offline licence key. It is checked here, against the public key built
+        into the app, so no server is involved. Once activated the licence is kept and keeps working."""
+        if user.role != "owner":
+            raise HTTPException(403, "Only the owner can activate this installation.")
+        if not limiter.allow(f"serial:{user.id}", 10, 600):
+            raise HTTPException(429, "Too many tries. Wait a few minutes.")
+        try:
+            details = services.license.activate(body.key)
+        except LicenseError as e:
+            raise HTTPException(400, str(e)) from None
         services.audit.append(f"user:{user.name}", "serial_key.verified", {
-            "tier": result["tier"],
-            "features": result["features"],
-        })
-        return {
-            "ok": True,
-            "tier": result["tier"],
-            "features": result["features"],
-            "activations_remaining": result.get("activations_remaining"),
-        }
+            "tier": details["tier"], "features": details["features"]})
+        return {"ok": True, "tier": details["tier"], "features": details["features"]}
 
     @app.post("/api/account/upgrade-serial-key")
     async def upgrade_serial_key(body: SerialKeyBody, user: Mutating):
-        """Upgrade an existing serial key by verifying a new one."""
-        # First clear the old one
-        services.users.clear_serial_key(user.id)
-        # Then verify the new one (reuse the same logic)
+        """A newer key simply replaces the old licence once it checks out."""
         return await verify_serial_key(body, user)
 
     @app.get("/api/account/serial-key")
     async def get_serial_key_info(user: Authed):
-        """Get the current serial key info for the account."""
-        return public_serial(services.users.get_serial_key_info(user.id))
+        """This installation's licence, plus its install ID (what you send to get a key)."""
+        return {**public_serial(serial_info_for(user)), "install_id": this_install}
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")
@@ -1197,7 +1182,6 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     def anime_household(user: User) -> None:
         if user.role not in {"owner", "family"}:
             raise HTTPException(403, "Not allowed.")
-        require_feature(user, "anime")
         if not anime.enabled:
             raise HTTPException(404, "Anime is off.")
 
@@ -1369,7 +1353,6 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     def manga_household(user: User) -> None:
         if user.role not in {"owner", "family"}:
             raise HTTPException(403, "Not allowed.")
-        require_feature(user, "manga")
         if not manga.enabled:
             raise HTTPException(404, "Manga is off.")
 
@@ -1685,7 +1668,6 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         allowed = {"owner"} if write else {"owner", "family"}
         if user.role not in allowed:
             raise HTTPException(403, "Owner only." if write else "Not allowed.")
-        require_feature(user, "code")
         if not services.code.enabled:
             raise HTTPException(404, "Code harness is off.")
 
@@ -1980,6 +1962,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             await ws.close(code=4401)
             return
         user = res[0]
+        if feature_denied(user, "voice"):
+            await ws.close(code=4403)
+            return
         if user.id in active_voice:
             await ws.close(code=4409)
             return
@@ -2016,7 +2001,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if user.role not in ("owner", "family"):
             await ws.close(code=4401)
             return
-        if "wake" not in serial_features(user) and user.role not in ("creator", "owner"):
+        if feature_denied(user, "wake"):
             await ws.close(code=4403)
             return
         token = settings.wake_token()
@@ -2073,16 +2058,14 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if not device or not user or user.role not in ("owner", "family"):
             await ws.close(code=4401)
             return
+        if feature_denied(user, "wake"):
+            await ws.close(code=4403)
+            return
         if not limiter.allow(f"wake-session:{device.id}", settings.wake_max_per_hour, 3600):
             services.audit.append(f"device:{device.name}", "wake.rate_limited", {})
             await ws.accept()
             await ws.send_json({"type": "error", "text": "Too many wake sessions this hour."})
             await ws.close(code=4429)
-            return
-        if "wake" not in serial_features(user) and user.role not in ("creator", "owner"):
-            await ws.accept()
-            await ws.send_json({"type": "error", "text": "This account's serial key does not include wake."})
-            await ws.close(code=4403)
             return
         if user.id in active_voice:
             await ws.accept()

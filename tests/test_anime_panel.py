@@ -331,7 +331,7 @@ def test_player_accepts_only_same_origin_hls_and_is_built_from_dom_nodes():
 
 def test_anime_page_loads_on_demand_and_is_hidden_when_turned_off():
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    assert "$('anime-tab-top').hidden = !me.anime_enabled;" in js
+    assert "$('anime-tab-top').hidden = !me.anime_enabled || !featureAllowed('anime');" in js
     # Media tabs are now at top level, check showMedia function
     show_media = js[js.index("function showMedia("):js.index("function showSettings(")]
     assert "mediaView = wanted;" in show_media

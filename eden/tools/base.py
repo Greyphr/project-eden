@@ -79,6 +79,23 @@ def clean_schema(schema: dict) -> dict:
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, ToolSpec] = {}
+        self._features: dict[str, str] = {}   # tool name -> the serial-key feature it needs (absent = open to all)
+
+    def register_as(self, feature: str, register_fn: Callable[[ToolRegistry], None]) -> None:
+        """Run a module's register() and tie every tool it adds to one serial-key feature."""
+        before = set(self._tools)
+        register_fn(self)
+        for name in set(self._tools) - before:
+            self._features[name] = feature
+
+    def set_feature(self, feature: str, *names: str) -> None:
+        for name in names:
+            if name not in self._tools:
+                raise ValueError(f"Unknown tool: {name}")
+            self._features[name] = feature
+
+    def feature_of(self, name: str) -> str | None:
+        return self._features.get(name)
 
     def register(self, spec: ToolSpec) -> None:
         if spec.name in self._tools:
@@ -92,7 +109,7 @@ class ToolRegistry:
         return list(self._tools.values())
 
     def declarations(self, role: str, max_risk: Risk = Risk.DESTRUCTIVE,
-                     services: Services | None = None) -> list[dict]:
+                     services: Services | None = None, user: User | None = None) -> list[dict]:
         """What the model is told it can call. The gateway still re-checks every call.
 
         A tool with an `enabled` gate is only advertised when the gate passes. Without a Services object
@@ -102,6 +119,9 @@ class ToolRegistry:
         for spec in self._tools.values():
             if spec.enabled is not None and (services is None or not spec.enabled(services)):
                 continue
+            feature = self._features.get(spec.name)
+            if feature and user is not None and services is not None and not services.feature_allowed(user, feature):
+                continue   # the person's serial key does not include it: don't offer it to the model
             if role in spec.roles and spec.risk <= max_risk:
                 params = clean_schema(spec.args_model.model_json_schema())
                 decl = {"name": spec.name, "description": spec.description}

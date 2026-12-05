@@ -28,6 +28,7 @@ class Services:
     web: Any = None      # WebService, set in api.py
     router: Any = None   # LLMRouter, set in api.py (used by deep research synthesis)
     speaker: Any = None  # set in api.py
+    license: Any = None  # InstallLicense (offline licence for this install), set in api.py
     devices: Any = None  # DeviceStore (wake-word devices), set in api.py
     events: Any = None   # EventBus (voice-session event feed), set in api.py
     errors: Any = None   # ErrorLog (eden.* warnings and errors), set in api.py
@@ -45,3 +46,9 @@ class Services:
     alerts: Any = None       # SystemMonitor (errors, services, disk, updates), set in api.py
     updates: Any = None      # UpdateChecker (GitHub releases), set in api.py
     repairs: Any = None      # RepairQueue (host-side coding-agent hand-off), set in api.py
+
+    def feature_allowed(self, user, feature: str) -> bool:
+        """Whether this person's licence (serial key) includes the feature. The one answer the API routes, the
+        websockets and the tool gateway all use."""
+        grant = self.license.info() if self.license else None
+        return self.users.feature_allowed(user, feature, self.settings.license_required, grant)

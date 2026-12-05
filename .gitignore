@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 wake/wheelhouse/*.whl
 opencode-windows-x64.exe
+# Offline licence signing key: never commit
+license_private.pem
+*.pem

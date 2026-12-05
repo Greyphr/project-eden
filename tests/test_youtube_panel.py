@@ -163,6 +163,6 @@ def test_media_tab_has_search_inline_player_and_household_gate():
     assert "TAB_PARENT = { spotify: 'media', youtube: 'media'" in js
     assert "function searchYouTube(query)" in js and "function playYouTube(item)" in js
     assert "https://www.youtube-nocookie.com/embed/" in js
-    assert "$('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);" in js
+    assert "$('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role) || !featureAllowed('music');" in js
     assert "'/youtube/search?q='" in js or "api('/youtube/search?q='" in js
     assert ".yt-results {" in css and ".yt-player {" in css and ".yt-frame-wrap iframe {" in css

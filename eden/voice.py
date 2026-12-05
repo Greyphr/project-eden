@@ -325,7 +325,7 @@ async def _run_voice_session(ws: WebSocket, user: User, services: Services, regi
         acting = User(id=user.id, name=f"{user.name}!unverified", display_name="Unverified speaker", role="unverified")
         system = build_unverified_prompt(agent.builder_name(), s.timezone,
                                          weather_enabled=s.home_lat is not None and s.home_lon is not None)
-    tools = registry.declarations(acting.role, max_risk=Risk.LOW, services=services)
+    tools = registry.declarations(acting.role, max_risk=Risk.LOW, services=services, user=acting)
     url = s.live_ws_url  # the key travels in a header; keep it out of URLs entirely
     state = {"tainted": False, "next_turn": False, "in": "", "out": ""}
     session_started = time.monotonic()

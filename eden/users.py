@@ -13,6 +13,12 @@ from .security import Vault, hash_passphrase, new_token, token_hash, verify_pass
 ROLES = ("creator", "owner", "family", "guest")
 
 
+# Every feature a serial key can grant (mirrors eden.authenticator.Feature; "all" is expanded to this list).
+ALL_FEATURES = ("chat", "voice", "wake", "anime", "manga", "music", "memory", "ai_providers", "code", "admin")
+# Without LICENSE_REQUIRED only these were ever key-gated; everything else stays open as it always was.
+KEY_GATED_FEATURES = ("code", "wake")
+
+
 class AuthError(Exception):
     """Generic on purpose: never tell the caller whether the name or the passphrase was wrong."""
 
@@ -272,6 +278,29 @@ class UserStore:
             "serial_expires_at": row["serial_expires_at"],
             "serial_verified_at": row["serial_verified_at"],
         }
+
+    def allowed_features(self, user: User, license_required: bool = False, grant: dict | None = None) -> set[str]:
+        """The features this person may use. The server is the only place this is decided; the panel just reads it."""
+        info = grant or self.get_serial_key_info(user.id)   # the install licence, else an older per-account key
+        keyed: set[str] | None = None
+        if info:
+            expires = info.get("serial_expires_at")
+            if not (expires and expires < time.time()):          # an expired key grants nothing
+                granted = set(info.get("serial_features") or [])
+                keyed = set(ALL_FEATURES) if "all" in granted else granted & set(ALL_FEATURES)
+        if license_required:
+            return keyed or set()                                  # beta builds: no valid key, no features
+        allowed = set(ALL_FEATURES) - set(KEY_GATED_FEATURES)      # self-hosted: only code and wake need a key
+        if user.role in ("owner", "creator"):
+            return set(ALL_FEATURES)
+        if keyed is not None:
+            return allowed | (keyed & set(KEY_GATED_FEATURES))
+        if user.role == "family":
+            return set(ALL_FEATURES)
+        return allowed
+
+    def feature_allowed(self, user: User, feature: str, license_required: bool = False, grant: dict | None = None) -> bool:
+        return feature in self.allowed_features(user, license_required, grant)
 
     def clear_serial_key(self, user_id: int) -> None:
         """Clear serial key info (for upgrade/revoke)."""

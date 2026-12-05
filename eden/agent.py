@@ -98,7 +98,7 @@ class ChatAgent:
                     log.warning("Could not save automatic reminder for user %s", user.name, exc_info=True)
         system = self.system_prompt(user, channel, text)
         max_risk = Risk.DESTRUCTIVE if channel == "text" else Risk.LOW
-        tools = self.registry.declarations(user.role, max_risk=max_risk, services=self.s)
+        tools = self.registry.declarations(user.role, max_risk=max_risk, services=self.s, user=user)
 
         tainted, approvals, used, provider, reply, detail = False, [], [], "none", "", ""
         images: list = []   # pictures found by web_images this turn, shown by the panel

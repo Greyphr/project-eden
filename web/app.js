@@ -110,15 +110,15 @@
     $('owner-tab').hidden = me.user.role !== 'owner';
     const aiTab = document.querySelector('#settings-tabs button[data-settings="ai"]');
     if (aiTab) aiTab.hidden = me.user.role !== 'owner';
-    $('anime-tab-top').hidden = !me.anime_enabled;
-    $('manga-tab-top').hidden = !me.manga_enabled;
+    $('anime-tab-top').hidden = !me.anime_enabled || !featureAllowed('anime');
+    $('manga-tab-top').hidden = !me.manga_enabled || !featureAllowed('manga');
     $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role) || !featureAllowed('code');
-    $('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role);
+    $('youtube-tab-top').hidden = !me.youtube_enabled || !['owner', 'family'].includes(me.user.role) || !featureAllowed('music');
     const mangaSettings = document.querySelector('.set-row.manga-settings');
     if (mangaSettings) mangaSettings.hidden = !homeAllowed('manga');
     homeWidgets = homeWidgetsClean(Array.isArray(me.home_widgets) ? me.home_widgets : HOME_DEFAULT_WIDGETS);
     homeLayout = homeLayoutClean(me.home_layout || {}, homeWidgets);
-    if (me.manga_enabled && ['owner', 'family'].includes(me.user.role)) {
+    if (me.manga_enabled && featureAllowed('manga') && ['owner', 'family'].includes(me.user.role)) {
       mangaHomeNotice(true);
       setInterval(() => { if (!document.hidden) mangaAutoRefresh(); }, 60000);
     }
@@ -133,25 +133,16 @@
     loadHistory(); refreshAlerts(); refreshApprovals(); refreshNotifications(); refreshSpotify(); startPlayer(); paintHome(); paintProfile(true); switchTab('home'); warmMedia();
     if (me.user.role === 'owner') loadUpdates();
     if (wakeAllowed && pref.get('wake') !== 'off') startWake();   // always listening is on unless the person turned it off in Settings
+    if (me.license_required && !me.features.length) addMsg('note', 'Enter your serial key in Settings \u2192 Account to unlock Eden.');
     const q = new URLSearchParams(location.search).get('spotify');
     if (q) { addMsg('note', q === 'connected' ? 'Spotify connected.' : 'Spotify connection failed.'); history.replaceState({}, '', '/'); }
   }
 
-  // Check if a feature is allowed based on user role and serial key features
+  // The server decides what this person may use (role + serial key) and sends it in /api/me as `features`.
   function featureAllowed(feature) {
-    // Owner/creator always have all features
-    if (me.user.role === 'creator' || me.user.role === 'owner') return true;
-    // Check serial key features
-    const serial = me.serial_key;
-    const expired = serial && serial.serial_expires_at && serial.serial_expires_at * 1000 < Date.now();
-    if (serial && serial.verified && !expired && Array.isArray(serial.serial_features)) {
-      return serial.serial_features.includes(feature) || serial.serial_features.includes('all');
-    }
-    // Family members have access to most features (no serial key restriction)
-    if (me.user.role === 'family') return true;
-    // Guests without serial key have no features
-    return false;
+    return !!(me && Array.isArray(me.features) && me.features.includes(feature));
   }
+
 
   // ---------- tabs (switchTab and the click handlers live in the panel module below)
 
@@ -1793,9 +1784,9 @@
   function homeAllowed(id) {
     if (!me) return false;
     if (id === 'alerts') return me.user.role === 'owner';
-    if (id === 'manga') return !!me.manga_enabled && ['owner', 'family'].includes(me.user.role);
+    if (id === 'manga') return !!me.manga_enabled && featureAllowed('manga') && ['owner', 'family'].includes(me.user.role);
     if (id === 'anime-news-schedule' || id === 'anime-news-livechart' || id === 'anime-tracker') {
-      return !!me.anime_enabled && ['owner', 'family'].includes(me.user.role);
+      return !!me.anime_enabled && featureAllowed('anime') && ['owner', 'family'].includes(me.user.role);
     }
     return HOME_IDS.includes(id);
   }
@@ -4229,7 +4220,6 @@
       paintAccountInfo(d.user);
       paintApiKeys(d.api_keys);
       paintVerificationKeys(d.account_keys);
-      setupApiKeyForm();
       setupVerificationKeyForm();
       setupApplyKeyForm();
       // Show generate key button only for creator/owner
@@ -4364,7 +4354,7 @@
         msg.className = 'muted small';
         testBtn.disabled = true;
         try {
-          const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
+          const r = await api('/account/test-connection', { method: 'POST', body: { provider } });
           msg.textContent = r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error');
           msg.className = r.ok ? 'muted small' : 'small';
         } catch (e) {
@@ -4384,7 +4374,7 @@
         msg.className = 'muted small';
         saveBtn.disabled = true;
         try {
-          await api('/account/api-key', { method: 'POST', body: JSON.stringify({ provider, key }) });
+          await api('/account/api-key', { method: 'POST', body: { provider, key } });
           msg.textContent = 'Key saved!';
           msg.className = 'muted small';
           form.hidden = true;
@@ -4405,13 +4395,23 @@
     if (!container) return;
     container.replaceChildren();
 
+    const idRow = data.install_id ? el('div', { className: 'serial-install-id' }, [
+      el('strong', { textContent: 'Your install ID: ' }),
+      el('code', { textContent: data.install_id }),
+      el('button', { type: 'button', className: 'ghost sm', textContent: 'Copy', onclick: (ev) => {
+        const b = ev.currentTarget;
+        navigator.clipboard.writeText(data.install_id).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Select and copy it'; });
+      } })
+    ]) : null;
+
     if (!data.verified) {
       container.append(
-        el('p', { className: 'muted small', textContent: 'No serial key verified on this account.' }),
+        el('p', { className: 'muted small', textContent: 'This installation is not activated yet. Send your install ID to get a key, then enter it here.' }),
+        ...(idRow ? [idRow] : []),
         el('button', {
           type: 'button',
           className: 'anime-cta primary sm',
-          textContent: 'Verify Serial Key',
+          textContent: 'Enter Key',
           onclick: () => openSerialKeyModal()
         })
       );
@@ -4471,7 +4471,9 @@
       onclick: () => openSerialKeyModal()
     });
 
-    infoDiv.append(tierBadge, featuresDiv, expiryDiv, verifiedDiv, upgradeBtn);
+    infoDiv.append(tierBadge, featuresDiv, expiryDiv, verifiedDiv);
+    if (idRow) infoDiv.append(idRow);
+    infoDiv.append(upgradeBtn);
     container.append(infoDiv);
   }
 
@@ -4484,10 +4486,10 @@
           el('button', { type: 'button', className: 'icon-btn ghost', ariaLabel: 'Close', onclick: () => modal.remove() }, ico('x'))
         ]),
         el('div', { className: 'modal-body' }, [
-          el('p', { className: 'muted small', textContent: 'Enter a serial key from your beta tester invitation. This will unlock features based on the key tier.' }),
+          el('p', { className: 'muted small', textContent: 'Paste the key you were sent for this installation. You only need to do this once; Eden remembers it.' }),
           el('label', {}, [
             el('span', { textContent: 'Serial Key' }),
-            el('input', { type: 'text', id: 'modal-serial-key', placeholder: 'EDN-XXX-...', autocomplete: 'off' })
+            el('input', { type: 'text', id: 'modal-serial-key', placeholder: 'EDN1.…', autocomplete: 'off' })
           ]),
           el('p', { id: 'modal-serial-msg', className: 'muted small', hidden: true }),
         ]),
@@ -4502,19 +4504,6 @@
     setTimeout(() => { const inp = $('modal-serial-key'); if (inp) inp.focus(); }, 50);
   }
 
-  function edenInstallId() {
-    const k = 'eden.install_id';
-    try {
-      let v = localStorage.getItem(k);
-      if (v && /^[A-Za-z0-9-]{16,64}$/.test(v)) return v;
-      v = (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2))).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
-      localStorage.setItem(k, v);
-      return v;
-    } catch (_) {
-      return 'ephemeral-' + Math.random().toString(36).slice(2, 18);
-    }
-  }
-
   async function submitSerialKey() {
     const key = $('modal-serial-key')?.value?.trim();
     const msgEl = $('modal-serial-msg');
@@ -4527,7 +4516,7 @@
     if (msgEl) { msgEl.hidden = true; }
 
     try {
-      const d = await api('/account/verify-serial-key', { method: 'POST', body: { key, device_id: edenInstallId() } });
+      const d = await api('/account/verify-serial-key', { method: 'POST', body: { key } });
       if (msgEl) { msgEl.textContent = 'Success! ' + d.tier + ' tier verified.'; msgEl.hidden = false; msgEl.className = 'muted small ok'; }
       setTimeout(() => {
         document.querySelector('.modal-overlay')?.remove();
@@ -4561,7 +4550,7 @@
   }
 
   function paintApiKeys(providers) {
-    const list = $('ai-api-keys-list') || $('api-keys-list');
+    const list = $('ai-api-keys-list');
     if (!list) return;
     list.replaceChildren();
     if (!providers.length) {
@@ -4609,76 +4598,6 @@
     }
   }
 
-  function setupApiKeyForm() {
-    const form = document.querySelector('#tab-settings .settings-pane[data-settings-pane="ai"] .api-key-form') || document.querySelector('.api-key-form');
-    const addBtn = $('ai-api-key-add');
-    const saveBtn = $('ai-api-key-save');
-    const cancelBtn = $('ai-api-key-cancel');
-    const testBtn = $('ai-api-key-test');
-    const providerSel = $('ai-api-key-provider');
-    const valueInput = $('ai-api-key-value');
-    const msg = $('ai-api-key-msg');
-
-    if (addBtn) {
-      addBtn.addEventListener('click', () => {
-        form.hidden = false;
-        addBtn.hidden = true;
-        providerSel.value = 'gemini';
-        valueInput.value = '';
-        msg.textContent = '';
-      });
-    }
-    if (cancelBtn) {
-      cancelBtn.addEventListener('click', () => {
-        form.hidden = true;
-        addBtn.hidden = false;
-      });
-    }
-    if (testBtn) {
-      testBtn.addEventListener('click', async () => {
-        const provider = providerSel.value;
-        const key = valueInput.value.trim();
-        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'muted small'; return; }
-        msg.textContent = 'Testing...';
-        msg.className = 'muted small';
-        testBtn.disabled = true;
-        try {
-          const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
-          msg.textContent = r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error');
-          msg.className = r.ok ? 'muted small' : 'small';
-        } catch (e) {
-          msg.textContent = 'Error: ' + e.message;
-          msg.className = 'small';
-        } finally {
-          testBtn.disabled = false;
-        }
-      });
-    }
-    if (saveBtn) {
-      saveBtn.addEventListener('click', async () => {
-        const provider = providerSel.value;
-        const key = valueInput.value.trim();
-        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'small'; return; }
-        msg.textContent = 'Saving...';
-        msg.className = 'muted small';
-        saveBtn.disabled = true;
-        try {
-          await api('/account/api-key', { method: 'POST', body: JSON.stringify({ provider, key }) });
-          msg.textContent = 'Key saved!';
-          msg.className = 'muted small';
-          form.hidden = true;
-          addBtn.hidden = false;
-          loadAccount(); // Refresh the list
-        } catch (e) {
-          msg.textContent = 'Error: ' + e.message;
-          msg.className = 'small';
-        } finally {
-          saveBtn.disabled = false;
-        }
-      });
-    }
-  }
-
   function setupVerificationKeyForm() {
     const form = document.querySelector('.verification-key-form');
     const addBtn = $('vkey-add');
@@ -4716,7 +4635,7 @@
         msg.className = 'muted small';
         genBtn.disabled = true;
         try {
-          const r = await api('/account/generate-key', { method: 'POST', body: JSON.stringify({ features, expires_days: expires }) });
+          const r = await api('/account/generate-key', { method: 'POST', body: { features, expires_days: expires } });
           valueInput.value = r.key;
           result.hidden = false;
           msg.textContent = 'Key generated! Copy it now.';
@@ -4751,7 +4670,7 @@
         msg.className = 'muted small';
         applyBtn.disabled = true;
         try {
-          const r = await api('/account/verify-key', { method: 'POST', body: JSON.stringify({ key }) });
+          const r = await api('/account/verify-key', { method: 'POST', body: { key } });
           msg.textContent = 'Key applied! Features unlocked: ' + (r.features || []).join(', ');
           msg.className = 'muted small';
           input.value = '';
@@ -4773,7 +4692,7 @@
     btn.textContent = 'Testing...';
     btn.disabled = true;
     try {
-      const r = await api('/account/test-connection', { method: 'POST', body: JSON.stringify({ provider }) });
+      const r = await api('/account/test-connection', { method: 'POST', body: { provider } });
       toast(r.ok ? 'Connection successful!' : 'Failed: ' + (r.error || 'Unknown error'));
     } catch (e) {
       toast('Error: ' + e.message);

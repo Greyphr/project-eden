@@ -75,7 +75,8 @@ def test_always_listening_toggle_uses_the_hub_and_releases_audio():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "app.js").read_text(encoding="utf-8")
     assert '<input type="checkbox" id="wake-toggle">' in html
-    assert "wakeAllowed" in js and "wake-row" in js and "wake-toggle" in js
+    assert "const wakeAllowed = me.wake_available && featureAllowed('wake');" in js
+    assert "$('wake-row').hidden = !wakeAllowed;" in js
     assert "new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/wake-live`)" in js
     assert "function releaseWakeAudio()" in js
     assert "if (m.text === 'Wake service unavailable')" in js
@@ -342,7 +343,7 @@ def test_anime_news_and_tracker_are_separate_home_only_widgets():
         assert f'id="{control}"' in home
     assert "/anime/news?force=1" in js and "api('/anime/tracker')" in js
     assert "id === 'anime-news-schedule' || id === 'anime-news-livechart' || id === 'anime-tracker'" in js
-    assert "!!me.anime_enabled && ['owner', 'family'].includes(me.user.role)" in js
+    assert "!!me.anime_enabled && featureAllowed('anime') && ['owner', 'family'].includes(me.user.role)" in js
     assert ".anime-news-list, .anime-track-list" in (WEB / "style.css").read_text(encoding="utf-8")
 
 
@@ -618,7 +619,7 @@ def test_every_element_id_the_panel_js_looks_up_exists_in_the_html():
     js = (WEB / "app.js").read_text(encoding="utf-8")
     in_html = set(re.findall(r'\bid="([^"]+)"', html))
     used = set(re.findall(r"""(?:\$|getElementById)\(\s*['"]([A-Za-z0-9_\-]+)['"]\s*\)""", js))
-    dynamic = {"modal-serial-key", "modal-serial-msg", "api-keys-list"}
+    dynamic = {"modal-serial-key", "modal-serial-msg"}   # built by JS inside the serial-key pop-up
     assert used - in_html - dynamic == set()
 
 
@@ -637,3 +638,8 @@ def test_media_views_are_routed_from_the_top_bar_without_a_sidebar_button():
     # The video offset / skip-point controls that app.js binds at startup are present.
     for control in ("npf-sync", "npf-offset", "npf-cues-toggle", "npf-cue-editor", "cue-at", "cue-to", "cue-add", "cue-list"):
         assert f'id="{control}"' in html
+
+
+def test_panel_never_double_encodes_request_bodies():
+    # api() already runs JSON.stringify on `body`; passing a string would send a JSON string the server rejects.
+    assert "body: JSON.stringify(" not in (WEB / "app.js").read_text(encoding="utf-8")

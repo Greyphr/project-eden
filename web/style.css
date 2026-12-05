@@ -1256,13 +1256,11 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .log-msg { color: var(--text); overflow-wrap: anywhere; }
 .log-where { grid-column: 4; }
 
-@media (prefers-reduced-motion: reduce) {
-  :not(.orb, .orb *), :not(.orb, .orb *)::before, :not(.orb, .orb *)::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
-}
-
 /* ------------------------------------------------------------------ Serial Key Verification */
 .serial-key-info { display: flex; flex-direction: column; gap: 8px; }
 .serial-key-details { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.serial-install-id { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.serial-install-id code { word-break: break-all; user-select: all; }
 .serial-tier-badge { display: inline-block; width: fit-content; padding: .35rem .8rem; border-radius: 999px; font-size: .85rem; font-weight: 600; color: #0b0614; background: linear-gradient(135deg, var(--v1), var(--v2)); box-shadow: 0 0 16px rgb(var(--c1) / .5); }
 .serial-features { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: .9rem; }
 .serial-features span { color: var(--muted); }
@@ -1289,3 +1287,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap
 .modal-body input { margin: 0; padding: .7rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: rgba(0,0,0,.4); color: var(--text); font-size: 1rem; }
 .modal-body input:focus { outline: none; border-color: rgb(var(--c1) / .6); box-shadow: 0 0 0 3px rgb(var(--c1) / .15); }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+@media (prefers-reduced-motion: reduce) {
+  :not(.orb, .orb *), :not(.orb, .orb *)::before, :not(.orb, .orb *)::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: .001ms !important; }
+}

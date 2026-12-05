@@ -69,6 +69,8 @@ class PolicyGateway:
             return self._deny(actor, name, "unknown_tool", "That tool does not exist.")
         if user.role not in spec.roles:
             return self._deny(actor, name, "role_not_allowed", "You are not allowed to use that tool.")
+        if (denied := self._feature_denied(user, spec)):
+            return self._deny(actor, name, "feature_not_licensed", denied)
         if channel == "voice" and spec.risk > Risk.LOW:
             return self._deny(actor, name, "voice_not_allowed", "That action cannot be done by voice.")
         if tainted and spec.mutates_state:
@@ -155,6 +157,8 @@ class PolicyGateway:
         spec = self.registry.get(row["tool"])
         if requester is None or spec is None or requester.role not in spec.roles:
             return ToolResult("denied", message="That request is no longer valid.")
+        if (denied := self._feature_denied(requester, spec)):
+            return self._deny(f"user:{requester.name}", spec.name, "feature_not_licensed", denied)
         self.s.audit.append(actor, "approval.granted", {"id": approval_id, "tool": spec.name})
         args = spec.args_model.model_validate(json.loads(row["args_json"]))
         try:
@@ -177,6 +181,13 @@ class PolicyGateway:
         return True
 
     # ----------------------------------------------------------------- helpers
+    def _feature_denied(self, user: User, spec: ToolSpec) -> str:
+        """A plain-English refusal if this person's serial key does not include the tool's feature, else \"\"."""
+        feature = self.registry.feature_of(spec.name)
+        if feature and not self.s.feature_allowed(user, feature):
+            return f"That needs the {feature.replace('_', ' ')} feature, which your serial key does not include."
+        return ""
+
     def _deny(self, actor: str, tool: str, reason: str, message: str) -> ToolResult:
         self.s.audit.append(actor, "tool.denied", {"tool": tool, "reason": reason})
         return ToolResult("denied", message=message)

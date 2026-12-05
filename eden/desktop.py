@@ -41,6 +41,18 @@ from .config import Settings
 from .licensing import InstallLicense, LicenseError
 from .security import install_id
 
+# Anime bridge - imported lazily to avoid loading bs4 unless anime_enabled
+_anime_bridge_app = None
+
+
+def get_anime_bridge_app():
+    """Lazily import and return the anime bridge FastAPI app."""
+    global _anime_bridge_app
+    if _anime_bridge_app is None:
+        from services.anime_bridge.main import app as bridge_app
+        _anime_bridge_app = bridge_app
+    return _anime_bridge_app
+
 # Caddy's limits from admin/Caddyfile. Keep them in sync.
 API_BODY_LIMIT = 1_000_000        # /api/*
 PROFILE_BODY_LIMIT = 3_000_000    # /api/profile*
@@ -612,7 +624,6 @@ class Launcher:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.info: ReadyInfo | None = None
-        self._bridge_proc: subprocess.Popen | None = None
 
     def prepare(self) -> Settings:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -648,45 +659,18 @@ class Launcher:
             public_key = settings.license_public_key
             license_mgr = LicenseManager(self.data_dir, public_key, self.info.origin)
 
-        # Set ANIME_BRIDGE_URL if anime bridge is running
-        if self._bridge_proc is not None:
-            os.environ["ANIME_BRIDGE_URL"] = f"http://127.0.0.1:{self._bridge_port}"
+        # Mount anime bridge in-process if enabled
+        if settings.anime_enabled:
+            bridge_app = get_anime_bridge_app()
+            api_app.mount("/anime-bridge", bridge_app)
 
         return DesktopApp(api_app, web_root=self.web_root, origin=self.info.origin,
                           setup=manager, license_mgr=license_mgr)
-
-    def start_bridge(self) -> int:
-        """Start the anime bridge subprocess and return its port."""
-        if self._bridge_proc is not None:
-            return self._bridge_port
-        import uvicorn
-
-        # Find a free port for the bridge
-        sock, port = bind_server_socket("127.0.0.1", 0)
-        self._bridge_port = port
-        sock.close()  # uvicorn will rebind
-
-        # Spawn the anime bridge as a subprocess
-        bridge_module = "services.anime_bridge.main:app"
-        self._bridge_proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", bridge_module,
-             "--host", "127.0.0.1", "--port", str(port),
-             "--log-level", "warning", "--access-log"],
-            cwd=ROOT,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        return port
 
     def start(self) -> ReadyInfo:
         if self.info is not None:
             return self.info
         settings = self.prepare()
-
-        # Start anime bridge if enabled
-        if settings.anime_enabled:
-            self.start_bridge()
 
         app = self.build_app(settings)
         import uvicorn
@@ -720,13 +704,6 @@ class Launcher:
                 pass
             self._sock = None
         self._server = None
-        if self._bridge_proc is not None:
-            self._bridge_proc.terminate()
-            try:
-                self._bridge_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._bridge_proc.kill()
-            self._bridge_proc = None
 
     def wait(self, *, parent_pid: int = 0) -> None:
         """Block until a signal, the parent process exiting, or the server stopping."""

@@ -40,6 +40,8 @@ dev = [
 ]
 build = [
   "pyinstaller==6.22.3",
+  "beautifulsoup4==4.12.3",
+  "curl_cffi==0.7.4",
 ]
 
 [project.scripts]

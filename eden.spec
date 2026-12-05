@@ -24,6 +24,21 @@ hiddenimports = [
     "uvicorn.protocols.websockets.websockets_impl",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
+    # Anime bridge dependencies
+    "bs4",
+    "bs4.builder",
+    "bs4.builder._htmlparser",
+    "bs4.builder._html5lib",
+    "bs4.builder._lxml",
+    "bs4.dammit",
+    "bs4.element",
+    "bs4.formatter",
+    "httpx",
+    "curl_cffi",
+    "curl_cffi.requests",
+    "cryptography.hazmat.primitives.ciphers",
+    "cryptography.hazmat.primitives.ciphers.algorithms",
+    "cryptography.hazmat.primitives.ciphers.modes",
 ]
 
 
@@ -40,7 +55,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "_pytest", "tests", "bs4", "beautifulsoup4"],
+    excludes=["pytest", "_pytest", "tests"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

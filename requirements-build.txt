@@ -1,4 +1,7 @@
 # Build-only dependencies for the single-file Windows desktop app.
 # Install into the build virtualenv:  pip install -r requirements-build.txt
 -r requirements.txt
+# Anime bridge dependencies (now runs in-process)
+beautifulsoup4==4.12.3
+curl_cffi==0.7.4
 pyinstaller==6.22.3

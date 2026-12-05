@@ -1366,8 +1366,7 @@
       if (parent === 'settings' && setting === 'integrations') mangaLoadAccount();
       if (parent === 'settings' && setting === 'integrations') loadDiscordRpc();
       if (parent === 'settings' && setting === 'voice') refreshVoiceId();
-      if (parent === 'settings' && setting === 'account') loadAccount();
-      if (parent === 'settings' && setting === 'privacy') loadSerialKeyInfo();
+      if (parent === 'settings' && setting === 'account') { loadAccount(); loadSerialKeyInfo(); }
       if (parent === 'settings' && setting === 'ai') { loadAIProvidersStatus(); setupAIApiKeyForm(); }
       if (parent === 'home') { paintHomeWidgets(); refreshAlerts(); refreshApprovals(); refreshNotifications(); }
       if (parent === 'chat') { const l = $('log'); l.scrollTop = l.scrollHeight; }
@@ -4292,14 +4291,6 @@
       const d = await api('/account');
       paintAccountInfo(d.user);
       paintApiKeys(d.api_keys);
-      paintVerificationKeys(d.account_keys);
-      setupVerificationKeyForm();
-      setupApplyKeyForm();
-      // Show generate key button only for creator/owner
-      const vkeyAdd = $('vkey-add');
-      if (vkeyAdd) vkeyAdd.hidden = d.user.role !== 'creator' && d.user.role !== 'owner';
-      const vkeyNote = $('verification-key-note');
-      if (vkeyNote) vkeyNote.hidden = d.user.role === 'creator' || d.user.role === 'owner';
     } catch (e) {
       toast('Failed to load account: ' + e.message);
     }
@@ -4647,115 +4638,6 @@
     list.querySelectorAll('.api-key-delete').forEach(btn => {
       btn.addEventListener('click', () => deleteApiKey(btn.dataset.provider));
     });
-  }
-
-  function paintVerificationKeys(keys) {
-    const list = $('verification-keys-list');
-    if (!list) return;
-    list.replaceChildren();
-    if (!keys.length) {
-      list.append(el('p', { className: 'muted small', textContent: 'No verification keys generated.' }));
-      return;
-    }
-    for (const k of keys) {
-      const item = el('div', { className: 'vkey-item' });
-      const meta = el('div', { className: 'vkey-meta' });
-      const features = Array.isArray(k.features) ? k.features.join(', ') : '—';
-      const used = k.used_at ? 'Used' : (k.expires_at && k.expires_at < Date.now() / 1000 ? 'Expired' : 'Valid');
-      const codeEl = el('code', { textContent: k.key.slice(0, 8) + '...' + k.key.slice(-8) });
-      const featuresSpan = el('span', { className: 'muted small', textContent: 'Features: ' + features });
-      const usedSpan = el('span', { className: 'muted small', textContent: used });
-      meta.append(codeEl, featuresSpan, usedSpan);
-      item.append(meta);
-      list.append(item);
-    }
-  }
-
-  function setupVerificationKeyForm() {
-    const form = document.querySelector('.verification-key-form');
-    const addBtn = $('vkey-add');
-    const genBtn = $('vkey-generate');
-    const cancelBtn = $('vkey-cancel');
-    const featuresInput = $('vkey-features');
-    const expiresInput = $('vkey-expires');
-    const msg = $('vkey-msg');
-    const result = $('vkey-result');
-    const valueInput = $('vkey-value');
-    const copyBtn = $('vkey-copy');
-
-    if (addBtn) {
-      addBtn.addEventListener('click', () => {
-        form.hidden = false;
-        addBtn.hidden = true;
-        featuresInput.value = '';
-        expiresInput.value = '30';
-        msg.textContent = '';
-        result.hidden = true;
-      });
-    }
-    if (cancelBtn) {
-      cancelBtn.addEventListener('click', () => {
-        form.hidden = true;
-        addBtn.hidden = false;
-        result.hidden = true;
-      });
-    }
-    if (genBtn) {
-      genBtn.addEventListener('click', async () => {
-        const features = featuresInput.value.split(',').map(s => s.trim()).filter(Boolean);
-        const expires = parseInt(expiresInput.value, 10) || 30;
-        msg.textContent = 'Generating...';
-        msg.className = 'muted small';
-        genBtn.disabled = true;
-        try {
-          const r = await api('/account/generate-key', { method: 'POST', body: { features, expires_days: expires } });
-          valueInput.value = r.key;
-          result.hidden = false;
-          msg.textContent = 'Key generated! Copy it now.';
-          msg.className = 'muted small';
-        } catch (e) {
-          msg.textContent = 'Error: ' + e.message;
-          msg.className = 'small';
-        } finally {
-          genBtn.disabled = false;
-        }
-      });
-    }
-    if (copyBtn) {
-      copyBtn.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(valueInput.value);
-        copyBtn.textContent = 'Copied!';
-        setTimeout(() => copyBtn.textContent = 'Copy', 2000);
-      });
-    }
-  }
-
-  function setupApplyKeyForm() {
-    const applyBtn = $('vkey-apply-btn');
-    const input = $('vkey-apply');
-    const msg = $('vkey-apply-msg');
-
-    if (applyBtn) {
-      applyBtn.addEventListener('click', async () => {
-        const key = input.value.trim();
-        if (!key) { msg.textContent = 'Enter a key first.'; msg.className = 'small'; return; }
-        msg.textContent = 'Applying...';
-        msg.className = 'muted small';
-        applyBtn.disabled = true;
-        try {
-          const r = await api('/account/verify-key', { method: 'POST', body: { key } });
-          msg.textContent = 'Key applied! Features unlocked: ' + (r.features || []).join(', ');
-          msg.className = 'muted small';
-          input.value = '';
-          loadAccount(); // Refresh
-        } catch (e) {
-          msg.textContent = 'Error: ' + e.message;
-          msg.className = 'small';
-        } finally {
-          applyBtn.disabled = false;
-        }
-      });
-    }
   }
 
   async function testApiKey(provider) {

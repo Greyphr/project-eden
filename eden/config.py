@@ -300,7 +300,7 @@ class Settings:
             data_dir=Path(e("DATA_DIR", "/data")),
             public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
             cookie_secure=_bool("COOKIE_SECURE", False),
-            license_required=_bool("LICENSE_REQUIRED", False),
+            license_required=_bool("LICENSE_REQUIRED", True),
             license_public_key=os.environ.get("LICENSE_PUBLIC_KEY", "").strip(),
             session_hours=_int("SESSION_HOURS", 12) or 12,
             gemini_api_key=read_secret("GEMINI_API_KEY"),

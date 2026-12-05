@@ -56,7 +56,7 @@ def stage(artifact: Path) -> Path:
 
     # Generate desktop-config.json for packaged Electron app
     config_path = target.parent / "desktop-config.json"
-    config = {}
+    config = {"LICENSE_REQUIRED": "true"}
     env_path = ROOT / ".env"
     if env_path.exists():
         for line in env_path.read_text().splitlines():
@@ -67,7 +67,7 @@ def stage(artifact: Path) -> Path:
             if match:
                 key, value = match.groups()
                 value = value.strip().strip('"\'')
-                if key in ('EDEN_DISCORD_CLIENT_ID', 'EDEN_DISCORD_ASSET_KEY', 'EDEN_PYTHON'):
+                if key in ('EDEN_DISCORD_CLIENT_ID', 'EDEN_DISCORD_ASSET_KEY', 'EDEN_PYTHON', 'LICENSE_PUBLIC_KEY'):
                     config[key] = value
     config_path.write_text(json.dumps(config, indent=2))
     print(f"Generated {config_path}")

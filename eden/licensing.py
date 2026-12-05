@@ -22,7 +22,7 @@ from .users import ALL_FEATURES
 PREFIX = "EDN1"
 # Paste the public key printed by `python scripts/license_tool.py init` here before you build the app.
 # (LICENSE_PUBLIC_KEY in the environment overrides it, which is handy for testing.)
-BUNDLED_PUBLIC_KEY = ""
+BUNDLED_PUBLIC_KEY = "-gDxIa44Q1M4bXYrAvidrVo5cAkjBvpZIY8XvjiUGlU"
 
 
 class LicenseError(ValueError):

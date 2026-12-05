@@ -407,3 +407,19 @@ def test_providers_send_pictures_in_their_own_format():
     assert seen[1]["image_url"]["url"] == f"data:image/png;base64,{PNG}"
     blind = openai_compat.to_messages("sys", [m], "groq", vision=False)[1]["content"]
     assert isinstance(blind, str) and PNG not in blind and "could not be shown" in blind
+
+
+def test_serial_key_never_sent_to_the_browser(make_client):
+    c, s = make_client([])
+    secret = "EDN-SECRET-KEY-9f3a"
+    r = c.post("/api/login", json={"name": "ada", "passphrase": PASS})
+    assert "serial_key" not in r.json()["user"]
+    uid = r.json()["user"]["id"]
+    s.users.set_serial_key(uid, secret, "beta", ["wake", "code"], None)
+    me = c.get("/api/me").json()
+    assert secret not in str(me)
+    assert me["serial_key"]["verified"] is True and me["serial_key"]["serial_features"] == ["wake", "code"]
+    assert me["serial_key"]["serial_key_hint"] == secret[-4:]
+    info = c.get("/api/account/serial-key").json()
+    assert secret not in str(info) and info["verified"] is True
+    assert secret not in str(c.get("/api/account").json())

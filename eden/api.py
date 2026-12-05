@@ -295,6 +295,7 @@ class GenerateKeyBody(Strict):
 class SerialKeyBody(Strict):
     """Body for serial key verification."""
     key: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9-]*$")
 
 
 def create_app(settings: Settings | None = None, *, providers: list | None = None, transport=None,
@@ -459,6 +460,40 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             raise HTTPException(403, "Owner only.")
         return user
 
+    def public_user(user: User) -> dict:
+        """The user as the browser may see it. The raw serial key never leaves the server."""
+        d = dict(user.__dict__)
+        d.pop("serial_key", None)
+        return d
+
+
+    def serial_features(user: User) -> set[str]:
+        info = services.users.get_serial_key_info(user.id) or {}
+        if not info.get("serial_key"):
+            return set()
+        expires = info.get("serial_expires_at")
+        if expires and expires < time.time():
+            return set()
+        raw = info.get("serial_features") or []
+        return {str(x) for x in raw if isinstance(x, str)}
+
+    def require_feature(user: User, feature: str) -> None:
+        if user.role in ("creator", "owner"):
+            return
+        feats = serial_features(user)
+        if "all" in feats or feature in feats:
+            return
+        raise HTTPException(403, f"This account's serial key does not include {feature}.")
+
+    def public_serial(info: dict | None) -> dict:
+        """Serial-key details for the browser: verified flag plus tier/features, and only the last 4 characters of the key."""
+        if not info:
+            return {"verified": False}
+        out = {k: v for k, v in info.items() if k != "serial_key"}
+        out["verified"] = True
+        out["serial_key_hint"] = (info.get("serial_key") or "")[-4:]
+        return out
+
     def profile_view(user: User) -> dict:
         """Only short URLs cross the wire; the image bytes stay in the database."""
         def url(kind: str, when: float) -> str | None:
@@ -466,7 +501,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         serial_info = services.users.get_serial_key_info(user.id)
         return {"display_name": user.display_name, "preferred_name": user.preferred_name,
                 "banner": url("banner", user.banner_at), "pfp": url("pfp", user.pfp_at),
-                "serial_key": serial_info}
+                "serial_key": public_serial(serial_info)}
 
     Authed = Annotated[User, Depends(current_user)]
     Mutating = Annotated[User, Depends(csrf_user)]
@@ -494,7 +529,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=settings.cookie_secure,
                             max_age=settings.session_hours * 3600, path="/")
         services.audit.append(f"user:{user.name}", "login.ok", {"ip": ip})
-        return {"user": user.__dict__, "csrf": csrf}
+        return {"user": public_user(user), "csrf": csrf}
 
     @app.post("/api/logout")
     async def logout(request: Request, response: Response, user: Mutating):
@@ -508,7 +543,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         user, csrf = session_of(request)
         sp = services.spotify
         serial_info = services.users.get_serial_key_info(user.id)
-        return {"user": user.__dict__, "csrf": csrf, "profile": profile_view(user),
+        return {"user": public_user(user), "csrf": csrf, "profile": profile_view(user),
                 "spotify": {"configured": sp.configured, "connected": sp.is_connected(user.id),
                             "needs_reconnect": sp.needs_reconnect(user.id)},
                 "web": services.web.usage(),
@@ -520,7 +555,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 "youtube_enabled": videos.configured,
                 "home_widgets": services.home_widgets.get(user.id),
                 "home_layout": services.home_widgets.get_layout(user.id),
-                "serial_key": serial_info,
+                "serial_key": public_serial(serial_info),
                 "version": current_version()}
 
     @app.post("/api/profile")
@@ -542,7 +577,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         services.audit.append(f"user:{user.name}", "profile.updated", {"fields": sorted(changes)})
-        return {"user": updated.__dict__, "profile": profile_view(updated)}
+        return {"user": public_user(updated), "profile": profile_view(updated)}
 
     @app.get("/api/profile/media/{kind}")
     async def profile_media(kind: str, user: Authed):
@@ -562,7 +597,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         keys = services.users.list_api_keys(user.id)
         account_keys = services.users.list_account_keys(user.id)
         return {
-            "user": user.__dict__,
+            "user": public_user(user),
             "api_keys": keys,
             "account_keys": account_keys,
         }
@@ -669,7 +704,8 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         import httpx
         # Call the authenticator service to validate the key
         auth_url = os.environ.get("AUTHENTICATOR_URL", "http://127.0.0.1:8788")
-        device_id = f"eden-{user.id}"
+        install = (body.device_id or "").strip()
+        device_id = f"eden-{install}" if install else f"eden-web-{secrets.token_hex(12)}"
         device_name = f"Eden Web ({user.name})"
 
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -718,10 +754,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     @app.get("/api/account/serial-key")
     async def get_serial_key_info(user: Authed):
         """Get the current serial key info for the account."""
-        info = services.users.get_serial_key_info(user.id)
-        if not info:
-            return {"verified": False}
-        return {"verified": True, **info}
+        return public_serial(services.users.get_serial_key_info(user.id))
 
     # ------------------------------------------------------------ chat + memory
     @app.post("/api/chat")
@@ -1164,6 +1197,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     def anime_household(user: User) -> None:
         if user.role not in {"owner", "family"}:
             raise HTTPException(403, "Not allowed.")
+        require_feature(user, "anime")
         if not anime.enabled:
             raise HTTPException(404, "Anime is off.")
 
@@ -1335,6 +1369,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     def manga_household(user: User) -> None:
         if user.role not in {"owner", "family"}:
             raise HTTPException(403, "Not allowed.")
+        require_feature(user, "manga")
         if not manga.enabled:
             raise HTTPException(404, "Manga is off.")
 
@@ -1650,6 +1685,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         allowed = {"owner"} if write else {"owner", "family"}
         if user.role not in allowed:
             raise HTTPException(403, "Owner only." if write else "Not allowed.")
+        require_feature(user, "code")
         if not services.code.enabled:
             raise HTTPException(404, "Code harness is off.")
 
@@ -1980,6 +2016,9 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         if user.role not in ("owner", "family"):
             await ws.close(code=4401)
             return
+        if "wake" not in serial_features(user) and user.role not in ("creator", "owner"):
+            await ws.close(code=4403)
+            return
         token = settings.wake_token()
         if not settings.wake_available or not token:
             await ws.close(code=4404)
@@ -2039,6 +2078,11 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
             await ws.accept()
             await ws.send_json({"type": "error", "text": "Too many wake sessions this hour."})
             await ws.close(code=4429)
+            return
+        if "wake" not in serial_features(user) and user.role not in ("creator", "owner"):
+            await ws.accept()
+            await ws.send_json({"type": "error", "text": "This account's serial key does not include wake."})
+            await ws.close(code=4403)
             return
         if user.id in active_voice:
             await ws.accept()

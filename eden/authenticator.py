@@ -110,7 +110,7 @@ class ValidateKeyResponse(Strict):
 
 
 class GenerateKeyRequest(Strict):
-    tier: Literal["basic", "standard", "premium", "developer", "admin", "custom"] = "standard"
+    tier: Literal["basic", "standard", "premium", "beta", "developer", "admin", "custom"] = "standard"
     custom_features: list[str] | None = Field(default=None, max_length=20)
     max_activations: int = Field(default=1, ge=1, le=100)
     expires_days: int | None = Field(default=365, ge=1, le=3650)

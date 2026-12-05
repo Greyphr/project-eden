@@ -78,7 +78,14 @@
     try {
       const d = await api('/me');
       csrf = d.csrf; me = d; start();
-    } catch (_) { show(false); }
+    } catch (err) {
+      show(false);
+      // A 401 just means "not signed in". Anything else means the panel broke after sign-in: say so instead of silently resetting.
+      if (err && err.status !== 401) {
+        console.error('Eden: startup failed after sign-in', err);
+        $('login-error').textContent = 'Signed in, but the panel failed to start: ' + (err.message || err);
+      }
+    }
   }
 
   $('login-form').addEventListener('submit', async (e) => {
@@ -101,7 +108,8 @@
   function start() {
     show(true);
     $('owner-tab').hidden = me.user.role !== 'owner';
-    $('settings-ai-providers').hidden = me.user.role !== 'owner';
+    const aiTab = document.querySelector('#settings-tabs button[data-settings="ai"]');
+    if (aiTab) aiTab.hidden = me.user.role !== 'owner';
     $('anime-tab-top').hidden = !me.anime_enabled;
     $('manga-tab-top').hidden = !me.manga_enabled;
     $('code-tab').hidden = !me.code_enabled || !['owner', 'family'].includes(me.user.role) || !featureAllowed('code');
@@ -116,7 +124,7 @@
     }
     // Wake row (always listening) is hidden if wake service unavailable OR if serial key doesn't include wake feature
     const wakeAllowed = me.wake_available && featureAllowed('wake');
-    $('wake-row').hidden = !wakeAllowed;
+    if ($('wake-row')) $('wake-row').hidden = !wakeAllowed;
     $('wake-note').hidden = !wakeAllowed;
     if (!wakeAllowed) $('wake-toggle').checked = false;
     stopApprovalPolling();
@@ -135,7 +143,8 @@
     if (me.user.role === 'creator' || me.user.role === 'owner') return true;
     // Check serial key features
     const serial = me.serial_key;
-    if (serial && serial.verified && serial.serial_features) {
+    const expired = serial && serial.serial_expires_at && serial.serial_expires_at * 1000 < Date.now();
+    if (serial && serial.verified && !expired && Array.isArray(serial.serial_features)) {
       return serial.serial_features.includes(feature) || serial.serial_features.includes('all');
     }
     // Family members have access to most features (no serial key restriction)
@@ -4493,6 +4502,19 @@
     setTimeout(() => { const inp = $('modal-serial-key'); if (inp) inp.focus(); }, 50);
   }
 
+  function edenInstallId() {
+    const k = 'eden.install_id';
+    try {
+      let v = localStorage.getItem(k);
+      if (v && /^[A-Za-z0-9-]{16,64}$/.test(v)) return v;
+      v = (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2))).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
+      localStorage.setItem(k, v);
+      return v;
+    } catch (_) {
+      return 'ephemeral-' + Math.random().toString(36).slice(2, 18);
+    }
+  }
+
   async function submitSerialKey() {
     const key = $('modal-serial-key')?.value?.trim();
     const msgEl = $('modal-serial-msg');
@@ -4505,7 +4527,7 @@
     if (msgEl) { msgEl.hidden = true; }
 
     try {
-      const d = await api('/account/verify-serial-key', { method: 'POST', body: { key } });
+      const d = await api('/account/verify-serial-key', { method: 'POST', body: { key, device_id: edenInstallId() } });
       if (msgEl) { msgEl.textContent = 'Success! ' + d.tier + ' tier verified.'; msgEl.hidden = false; msgEl.className = 'muted small ok'; }
       setTimeout(() => {
         document.querySelector('.modal-overlay')?.remove();
@@ -4520,11 +4542,10 @@
   }
 
   function paintAccountInfo(user) {
-    const el = $('account-info');
-    if (!el) return;
+    const box = $('account-info');
+    if (!box) return;
     const roleLabels = { creator: 'Creator (original developer)', owner: 'Owner (self-hosted)', family: 'Family member', guest: 'Guest' };
-    // Use textContent and createElement (no markup strings)
-    el.replaceChildren();
+    box.replaceChildren();
     const strong1 = el('strong', { textContent: 'Username:' });
     const text1 = document.createTextNode(' ');
     const nameSpan = el('span', { textContent: user.name });
@@ -4536,11 +4557,11 @@
     const strong3 = el('strong', { textContent: 'Display name:' });
     const text3 = document.createTextNode(' ');
     const displaySpan = el('span', { textContent: user.display_name || user.name });
-    el.append(strong1, text1, nameSpan, sep1, strong2, text2, roleSpan, sep2, strong3, text3, displaySpan);
+    box.append(strong1, text1, nameSpan, sep1, strong2, text2, roleSpan, sep2, strong3, text3, displaySpan);
   }
 
   function paintApiKeys(providers) {
-    const list = $('api-keys-list');
+    const list = $('ai-api-keys-list') || $('api-keys-list');
     if (!list) return;
     list.replaceChildren();
     if (!providers.length) {
@@ -4589,14 +4610,14 @@
   }
 
   function setupApiKeyForm() {
-    const form = document.querySelector('.api-key-form');
-    const addBtn = $('api-key-add');
-    const saveBtn = $('api-key-save');
-    const cancelBtn = $('api-key-cancel');
-    const testBtn = $('api-key-test');
-    const providerSel = $('api-key-provider');
-    const valueInput = $('api-key-value');
-    const msg = $('api-key-msg');
+    const form = document.querySelector('#tab-settings .settings-pane[data-settings-pane="ai"] .api-key-form') || document.querySelector('.api-key-form');
+    const addBtn = $('ai-api-key-add');
+    const saveBtn = $('ai-api-key-save');
+    const cancelBtn = $('ai-api-key-cancel');
+    const testBtn = $('ai-api-key-test');
+    const providerSel = $('ai-api-key-provider');
+    const valueInput = $('ai-api-key-value');
+    const msg = $('ai-api-key-msg');
 
     if (addBtn) {
       addBtn.addEventListener('click', () => {

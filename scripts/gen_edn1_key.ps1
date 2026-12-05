@@ -118,8 +118,11 @@ function Get-OptionalSettings {
 function Run-LicenseTool {
     param([string[]]$ToolArgs)
     try {
-        # Use -u for unbuffered output to ensure the key appears immediately
-        & python -u scripts/license_tool.py @ToolArgs
+        # Capture stdout from Python to ensure it displays in PowerShell
+        $result = python -u scripts/license_tool.py @ToolArgs
+        if ($result) {
+            Write-Host $result
+        }
         return $true
     } catch {
         Write-Host ""

@@ -110,7 +110,7 @@ def parse_url(url: str) -> Target:
     except UnicodeError:
         raise FetchError("That website name is not valid.") from None
     labels = host.split(".")
-    if (len(host) > 253 or len(labels) < 2 or any(not l or len(l) > 63 for l in labels)
+    if (len(host) > 253 or len(labels) < 2 or any(not label or len(label) > 63 for label in labels)
             or not _TLD.fullmatch(labels[-1]) or host == "localhost" or host.endswith(_BLOCKED_SUFFIXES)):
         raise FetchError("That does not look like a public website.")
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")

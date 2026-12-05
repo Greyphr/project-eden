@@ -126,6 +126,9 @@ class Settings:
     # not localhost, in the fallback (Spotify rejects localhost redirect URIs).
     public_origin: str = "http://127.0.0.1:8080"
     cookie_secure: bool = False  # set True once the panel is served over HTTPS
+    # When True, trust X-Forwarded-For for client IP (behind Caddy/proxy).
+    # Desktop build: False (direct browser connection). Docker: True.
+    proxied: bool = False
     # Beta builds: when True every feature needs a valid serial key that includes it (owners too). When False
     # (self-hosted default) only code and wake-word are key-gated, exactly as before.
     license_required: bool = False
@@ -300,6 +303,7 @@ class Settings:
             data_dir=Path(e("DATA_DIR", "/data")),
             public_origin=e("PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
             cookie_secure=_bool("COOKIE_SECURE", False),
+            proxied=_bool("PROXIED", False),
             license_required=_bool("LICENSE_REQUIRED", True),
             license_public_key=os.environ.get("LICENSE_PUBLIC_KEY", "").strip(),
             session_hours=_int("SESSION_HOURS", 12) or 12,

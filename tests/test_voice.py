@@ -224,7 +224,8 @@ async def test_live_auth_does_not_fall_back_on_other_rejection():
 
 
 def test_voice_failure_reasons_reach_the_panel(tmp_path):
-    import asyncio, threading
+    import asyncio
+    import threading
     from websockets.asyncio.server import serve
 
     async def close_with_reason(ws):

@@ -638,7 +638,9 @@ def test_watching_list_and_removal(panel):
     c, model = eden(panel, call("gemini", "anime_track", {"title": "one piece"}), text("gemini", "a"),
                     call("gemini", "anime_watching", {}, cid="c2"), text("gemini", "b"),
                     call("gemini", "anime_track", {"title": "one piece", "remove": True}, cid="c3"), text("gemini", "c"))
-    chat(c); chat(c); chat(c)
+    chat(c)
+    chat(c)
+    chat(c)
     assert tool_data(model, 3)["data"]["watching"][0]["title"] == "One Piece: Heroines"
     assert c.services.anime_watch.list(c.services.users.get_owner().id) == []
 
@@ -657,12 +659,17 @@ def test_voice_asks_the_open_panel_to_play_it(panel):
                      "episode_session": EP10, "number": 10}] and not other
 
 
+def _get_declared_tool_names(role, app) -> set[str]:
+    registry = app.state.gateway.registry
+    return {d["name"] for d in registry.declarations(role, services=app.state.services)}
+
+
 def test_anime_tools_are_for_the_household_and_vanish_when_anime_is_off(panel):
     c, _ = eden(panel)
-    registry = c.app.state.gateway.registry
-    names = lambda role: {d["name"] for d in registry.declarations(role, services=c.services)}
-    assert {"anime_play", "anime_latest", "anime_track", "anime_watching"} <= names("owner")
-    assert not {n for n in names("guest") if n.startswith("anime_")}
+    owner_names = _get_declared_tool_names("owner", c.app)
+    guest_names = _get_declared_tool_names("guest", c.app)
+    assert {"anime_play", "anime_latest", "anime_track", "anime_watching"} <= owner_names
+    assert not {n for n in guest_names if n.startswith("anime_")}
     off, _ = eden(panel, enabled=False)
     assert not {d["name"] for d in off.app.state.gateway.registry.declarations("owner", services=off.services)
                 if d["name"].startswith("anime_")}

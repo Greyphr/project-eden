@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -187,6 +186,7 @@ def test_launcher_prepare_wires_data_dir_and_origin(monkeypatch, tmp_path, web_r
 
 
 def test_launcher_serves_the_api_and_stops_cleanly(monkeypatch, tmp_path, web_root):
+    monkeypatch.setenv("LICENSE_REQUIRED", "false")
     launcher = desktop.Launcher(data_dir=tmp_path / "data", web_root=web_root, setup=False, log_level="warning")
     try:
         info = launcher.start()
@@ -197,6 +197,6 @@ def test_launcher_serves_the_api_and_stops_cleanly(monkeypatch, tmp_path, web_ro
             assert b"Eden" in resp.read()
     finally:
         launcher.stop()
-        for name in ("DATA_DIR", "MASTER_KEY", "PUBLIC_ORIGIN", "COOKIE_SECURE"):
+        for name in ("DATA_DIR", "MASTER_KEY", "PUBLIC_ORIGIN", "COOKIE_SECURE", "LICENSE_REQUIRED"):
             os.environ.pop(name, None)
     assert launcher._thread is None

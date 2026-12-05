@@ -19,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import urllib.request
 from pathlib import Path
 
@@ -56,7 +55,7 @@ def stage(artifact: Path) -> Path:
 
     # Generate desktop-config.json for packaged Electron app
     config_path = target.parent / "desktop-config.json"
-    config = {"LICENSE_REQUIRED": "true"}
+    config = {"LICENSE_REQUIRED": "true", "EDEN_UPDATE_APPLY": "false"}
     env_path = ROOT / ".env"
     if env_path.exists():
         for line in env_path.read_text().splitlines():

@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+CURRENT_SCHEMA_VERSION = 12
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,7 +24,12 @@ CREATE TABLE IF NOT EXISTS users (
     pass_hash TEXT NOT NULL,
     failed_count INTEGER NOT NULL DEFAULT 0,
     locked_until REAL NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    serial_key TEXT,
+    serial_tier TEXT,
+    serial_features TEXT DEFAULT '[]',
+    serial_expires_at REAL,
+    serial_verified_at REAL
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -188,6 +195,11 @@ CREATE TABLE IF NOT EXISTS alert_states (
     until REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL
 );
+-- Schema version table for migrations
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY,
+    applied_at REAL NOT NULL
+);
 """
 
 
@@ -202,38 +214,103 @@ class Database:
 
     @staticmethod
     def _migrate(conn) -> None:
-        """Upgrade databases created by an older version. CREATE TABLE IF NOT EXISTS does not add columns."""
-        user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
-        for name, ddl in (
-            ("preferred_name", "ALTER TABLE users ADD COLUMN preferred_name TEXT NOT NULL DEFAULT ''"),
-            ("banner", "ALTER TABLE users ADD COLUMN banner BLOB"),
-            ("banner_type", "ALTER TABLE users ADD COLUMN banner_type TEXT"),
-            ("banner_at", "ALTER TABLE users ADD COLUMN banner_at REAL NOT NULL DEFAULT 0"),
-            ("pfp", "ALTER TABLE users ADD COLUMN pfp BLOB"),
-            ("pfp_type", "ALTER TABLE users ADD COLUMN pfp_type TEXT"),
-            ("pfp_at", "ALTER TABLE users ADD COLUMN pfp_at REAL NOT NULL DEFAULT 0"),
-            ("serial_key", "ALTER TABLE users ADD COLUMN serial_key TEXT"),
-            ("serial_tier", "ALTER TABLE users ADD COLUMN serial_tier TEXT"),
-            ("serial_features", "ALTER TABLE users ADD COLUMN serial_features TEXT DEFAULT '[]'"),
-            ("serial_expires_at", "ALTER TABLE users ADD COLUMN serial_expires_at REAL"),
-            ("serial_verified_at", "ALTER TABLE users ADD COLUMN serial_verified_at REAL"),
-        ):
-            if name not in user_cols:
-                conn.execute(ddl)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
-        for name, ddl in (
-            ("category", "ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"),
-            ("superseded_by", "ALTER TABLE facts ADD COLUMN superseded_by INTEGER"),
-            ("updated_at", "ALTER TABLE facts ADD COLUMN updated_at REAL"),
-        ):
-            if name not in cols:
-                conn.execute(ddl)
-        home_cols = {r[1] for r in conn.execute("PRAGMA table_info(home_widgets)")}
-        if "layout" not in home_cols:
-            conn.execute("ALTER TABLE home_widgets ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
-        manga_cols = {r[1] for r in conn.execute("PRAGMA table_info(manga_bookmarks)")}
-        if "latest_at" not in manga_cols:
-            conn.execute("ALTER TABLE manga_bookmarks ADD COLUMN latest_at REAL NOT NULL DEFAULT 0")
+        """Upgrade databases created by an older version. CREATE TABLE IF NOT EXISTS does not add columns.
+
+        Uses PRAGMA user_version for schema version tracking. Before each migration,
+        creates an automatic backup so testers don't lose data on a bad release."""
+        # Get current schema version
+        current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+
+        if current_version == 0:
+            # Fresh database - set to current version
+            conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+            conn.execute("INSERT INTO schema_version (version, applied_at) VALUES (?, datetime('now'))",
+                         (CURRENT_SCHEMA_VERSION,))
+            return
+
+        if current_version >= CURRENT_SCHEMA_VERSION:
+            return  # Already at or above current version
+
+        # Create backup before migration
+        backup_path = f"{Database._get_db_path(conn)}.bak.v{current_version}"
+        # Note: In WAL mode, we need to checkpoint first for a consistent backup
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        import sqlite3
+        with sqlite3.connect(backup_path) as backup_conn:
+            conn.backup(backup_conn)
+
+        # Apply migrations for each version
+        for version in range(current_version + 1, CURRENT_SCHEMA_VERSION + 1):
+            Database._apply_migration(conn, version)
+            conn.execute(f"PRAGMA user_version = {version}")
+            conn.execute("INSERT INTO schema_version (version, applied_at) VALUES (?, datetime('now'))",
+                         (version,))
+
+    @staticmethod
+    def _get_db_path(conn) -> str:
+        """Extract database path from connection."""
+        # Use the main database file path
+        return conn.execute("PRAGMA database_list").fetchone()[2]
+
+    @staticmethod
+    def _apply_migration(conn, version: int) -> None:
+        """Apply a specific migration version."""
+        if version == 1:
+            # Initial schema - already created by SCHEMA
+            pass
+        elif version == 2:
+            # Add preferred_name to users
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+            if "preferred_name" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN preferred_name TEXT NOT NULL DEFAULT ''")
+        elif version == 3:
+            # Add banner/pfp columns to users
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+            for name, ddl in (
+                ("banner", "ALTER TABLE users ADD COLUMN banner BLOB"),
+                ("banner_type", "ALTER TABLE users ADD COLUMN banner_type TEXT"),
+                ("banner_at", "ALTER TABLE users ADD COLUMN banner_at REAL NOT NULL DEFAULT 0"),
+                ("pfp", "ALTER TABLE users ADD COLUMN pfp BLOB"),
+                ("pfp_type", "ALTER TABLE users ADD COLUMN pfp_type TEXT"),
+                ("pfp_at", "ALTER TABLE users ADD COLUMN pfp_at REAL NOT NULL DEFAULT 0"),
+            ):
+                if name not in cols:
+                    conn.execute(ddl)
+        elif version == 4:
+            # serial_key columns now in initial schema (version 12) - no-op for upgrades from older versions
+            pass
+        elif version == 5:
+            # Add category, superseded_by, updated_at to facts
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
+            for name, ddl in (
+                ("category", "ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"),
+                ("superseded_by", "ALTER TABLE facts ADD COLUMN superseded_by INTEGER"),
+                ("updated_at", "ALTER TABLE facts ADD COLUMN updated_at REAL"),
+            ):
+                if name not in cols:
+                    conn.execute(ddl)
+        elif version == 6:
+            # Add layout to home_widgets
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(home_widgets)")}
+            if "layout" not in cols:
+                conn.execute("ALTER TABLE home_widgets ADD COLUMN layout TEXT NOT NULL DEFAULT '{}'")
+        elif version == 7:
+            # Add latest_at to manga_bookmarks
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(manga_bookmarks)")}
+            if "latest_at" not in cols:
+                conn.execute("ALTER TABLE manga_bookmarks ADD COLUMN latest_at REAL NOT NULL DEFAULT 0")
+        elif version == 8:
+            # Add schema_version table (already in SCHEMA)
+            pass
+        elif version == 9:
+            # Future migrations go here
+            pass
+        elif version == 10:
+            pass
+        elif version == 11:
+            pass
+        elif version == 12:
+            pass
 
     @contextmanager
     def connect(self):

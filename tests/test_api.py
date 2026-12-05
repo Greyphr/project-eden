@@ -384,7 +384,10 @@ def test_chat_pictures_reach_the_model_this_turn_only(make_client):
 def test_chat_pictures_are_checked(make_client):
     c, _ = make_client([text("gemini", "ok")] * 3)
     h = login(c)
-    post = lambda atts: c.post("/api/chat", json={"message": "hi", "attachments": atts}, headers=h).status_code
+
+    def post(atts):
+        return c.post("/api/chat", json={"message": "hi", "attachments": atts}, headers=h).status_code
+
     assert post([pic(PNG, "image/png")]) == 200
     assert post([pic(PNG, "image/jpeg")]) == 422                          # bytes are not the type it claims
     assert post([pic("not base64!!")]) == 422

@@ -114,25 +114,26 @@ If an `owner` already exists, you must either reset the database or manually upd
 
 | # | Task | Status | Notes |
 |---|------|--------|-------|
-| 4.1 | Launcher reads/validates **offline license key** (`eden/licensing.py`) | ❌ | `InstallLicense.activate()` on first run |
-| 4.2 | Store activated license in data folder | ❌ | `license.key` file |
-| 4.3 | Feature-gate launcher based on license tier | ❌ | `license_required: true` in settings for beta builds |
+| 4.1 | Launcher reads/validates **offline license key** (`eden/licensing.py`) | ✅ | `InstallLicense.activate()` on first run |
+| 4.2 | Store activated license in data folder | ✅ | `license.key` file |
+| 4.3 | Feature-gate launcher based on license tier | ✅ | `license_required: true` in settings for beta builds |
 | 4.4 | You generate keys via `scripts/license_tool.py issue --install-id <ID>` | ✅ | Already works |
 
 ---
 
 ### Phase 5: Anime Bridge — **Required per Your Notes**
 
-**Decision: Run as a managed subprocess under the launcher** (bundled in the same `.exe`).  
-No external server needed — testers get everything in one file.
+**Decision: Run in-process (mounted FastAPI sub-app)** — no subprocess, no separate port.  
+The bridge is mounted at `/anime-bridge` inside the main API when `anime_enabled=true`.  
+Single `.exe` with no extra processes — testers get everything in one file.
 
 | # | Task | Status | Notes |
 |---|------|--------|-------|
-| 5.1 | Extract `AnimeLibrary` scraping logic into shared module (`eden/anime_lib.py`) | ❌ | Used by both `anime.py` (internal) and `anime_bridge.py` (HTTP) |
-| 5.2 | Write `eden/anime_bridge.py` — FastAPI app exposing bridge endpoints | ❌ | See **Bridge API Spec** below |
-| 5.3 | Launcher spawns bridge as child process on free port | ❌ | `subprocess.Popen` from `eden/desktop.py` |
-| 5.4 | Launcher passes `anime_bridge_url=http://127.0.0.1:<bridge_port>` to main API | ❌ | Sets `Settings.anime_bridge_url` before starting uvicorn |
-| 5.5 | Bridge proxies HLS (`/hls?u=...`) so browser never touches streaming CDN | ❌ | Critical for CSP/CORS — mirrors `api.py:1314-1337` |
+| 5.1 | Shared anime parsing logic in `services/anime_bridge/main.py` | ✅ | Used by `eden/anime.py` (via EgressClient) and bridge HTTP service |
+| 5.2 | Write `eden/anime_bridge.py` — re-exports FastAPI app from `services.anime_bridge.main` | ✅ | Mounted at `/anime-bridge` in `desktop.py` when `anime_enabled` |
+| 5.3 | Launcher spawns bridge as child process on free port | ✅ (changed) | Runs in-process — no subprocess, no extra port |
+| 5.4 | Launcher passes `anime_bridge_url` to main API | ✅ (changed) | In-process mount — `Settings.anime_bridge_url` not needed |
+| 5.5 | Bridge proxies HLS (`/hls?u=...`) so browser never touches streaming CDN | ✅ | Critical for CSP/CORS — mirrors `api.py:1314-1337` |
 
 ---
 
@@ -180,16 +181,19 @@ async def start_api(self, bridge_port: int) -> int:
 
 ---
 
-#### Why Subprocess Bridge > Hosted Bridge for Beta
+#### Why In-Process Bridge > Subprocess/Hosted Bridge for Beta
 
-| Concern | Hosted Bridge | Local Subprocess Bridge |
-|---------|---------------|-------------------------|
-| **Tester setup** | Configure URL, network access | Works out of the box |
-| **Reliability** | Your server must stay up | Runs on their machine |
-| **CORS/CSP** | Must configure headers on your host | You control it locally |
-| **HLS proxy bandwidth** | Your bandwidth | Their bandwidth (correct) |
-| **Updates** | Deploy to your server | Ship new `.exe` |
-| **Offline-ish** | No | Yes (only anime host requests leave) |
+| Concern | Hosted Bridge | Local Subprocess Bridge | **In-Process Bridge** |
+|---------|---------------|-------------------------|----------------------|
+| **Tester setup** | Configure URL, network access | Works out of the box | Works out of the box |
+| **Reliability** | Your server must stay up | Runs on their machine | Runs on their machine |
+| **CORS/CSP** | Must configure headers on your host | You control it locally | You control it locally |
+| **HLS proxy bandwidth** | Your bandwidth | Their bandwidth (correct) | Their bandwidth (correct) |
+| **Updates** | Deploy to your server | Ship new `.exe` | Ship new `.exe` |
+| **Offline-ish** | No | Yes (only anime host requests leave) | Yes (only anime host requests leave) |
+| **Process overhead** | N/A | Extra process + port | Zero overhead |
+| **Frozen build issues** | N/A | `sys.executable` points to `.exe` | Works in both dev and frozen |
+| **bs4/dependency issues** | N/A | Bundled in `.exe` | Bundled in `.exe` |
 
 ---
 

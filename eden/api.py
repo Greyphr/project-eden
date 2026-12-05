@@ -285,13 +285,13 @@ class TestConnectionBody(Strict):
     provider: Literal["spotify", "youtube", "gemini", "openai", "groq", "openrouter"]
 
 
-class VerifyKeyBody(Strict):
-    key: str = Field(min_length=1, max_length=128)
-
-
-class GenerateKeyBody(Strict):
-    features: list[str] = Field(default_factory=list, max_length=10)
-    expires_days: int | None = Field(default=30, ge=1, le=365)
+# Account key models (hidden for beta - half-built feature)
+# class VerifyKeyBody(Strict):
+#     key: str = Field(min_length=1, max_length=128)
+#
+# class GenerateKeyBody(Strict):
+#     features: list[str] = Field(default_factory=list, max_length=10)
+#     expires_days: int | None = Field(default=30, ge=1, le=365)
 
 
 class SerialKeyBody(Strict):
@@ -460,13 +460,24 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         return JSONResponse({"detail": "Server error."}, status_code=500)
 
     def client_ip(request: Request) -> str:
-        fwd = request.headers.get("x-forwarded-for", "")
-        return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+        # Only trust X-Forwarded-For when behind a known proxy (Caddy in Docker/desktop).
+        # In the desktop build, Caddy is not in front; the request comes directly from the browser.
+        # The Settings object tells us if we're in a proxied environment.
+        # For now, check if PUBLIC_ORIGIN is a proxy origin (not 127.0.0.1/localhost).
+        # Actually, simpler: only use X-Forwarded-For if the request came from a trusted proxy IP.
+        # In Docker, Caddy's IP is the only one that hits the app. In desktop, it's direct.
+        # We'll use a setting to indicate we're behind a trusted proxy.
+        if settings.proxied:
+            fwd = request.headers.get("x-forwarded-for", "")
+            return fwd.split(",")[0].strip() or (request.client.host if request.client else "?")
+        return request.client.host if request.client else "?"
 
     def websocket_client_ip(ws: WebSocket) -> str:
-        # Caddy is the only peer WebSockets see, so use the first forwarded address like client_ip() does.
-        fwd = ws.headers.get("x-forwarded-for", "")
-        return fwd.split(",")[0].strip() or (ws.client.host if ws.client else "?")
+        # Only trust X-Forwarded-For when behind a known proxy (Caddy in Docker).
+        if settings.proxied:
+            fwd = ws.headers.get("x-forwarded-for", "")
+            return fwd.split(",")[0].strip() or (ws.client.host if ws.client else "?")
+        return ws.client.host if ws.client else "?"
 
     launch_tasks: set[asyncio.Task] = set()   # sends to open panels (animations etc.) scheduled from plain code
 
@@ -616,11 +627,10 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
     async def account_info(user: Authed):
         """Get current account info including role and API keys configured."""
         keys = services.users.list_api_keys(user.id)
-        account_keys = services.users.list_account_keys(user.id)
+        # Account keys hidden for beta (half-built feature)
         return {
             "user": public_user(user),
             "api_keys": keys,
-            "account_keys": account_keys,
         }
 
     @app.post("/api/account/api-key")
@@ -685,7 +695,7 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
                 if not target_provider:
                     return {"ok": False, "error": f"{provider} provider not available"}
                 # Test with a simple completion
-                c = await target_provider.complete(f"Test {provider} connection", [Message(role="user", text="Reply with: ok")], [])
+                _ = await target_provider.complete(f"Test {provider} connection", [Message(role="user", text="Reply with: ok")], [])
                 return {"ok": True}
             except Exception as e:
                 return {"ok": False, "error": str(e)}
@@ -709,27 +719,17 @@ def create_app(settings: Settings | None = None, *, providers: list | None = Non
         services.audit.append(f"user:{user.name}", "preferences.discord_rpc", {"enabled": body.enabled})
         return {"enabled": body.enabled}
 
-    @app.post("/api/account/verify-key")
-    async def verify_account_key(body: VerifyKeyBody, user: Authed):
-        """Verify an account key and apply its features."""
-        result = services.users.verify_account_key(body.key)
-        if not result:
-            raise HTTPException(400, "Invalid, expired, or already used key.")
-        target_user_id, features = result
-        if target_user_id != user.id:
-            raise HTTPException(403, "This key belongs to a different account.")
-        # Apply features - for now just record them
-        services.audit.append(f"user:{user.name}", "account_key.verified", {"features": features})
-        return {"ok": True, "features": features}
-
-    @app.post("/api/account/generate-key")
-    async def generate_account_key(body: GenerateKeyBody, user: Mutating):
-        """Generate an account verification key (creator/owner only)."""
-        if user.role not in ("creator", "owner"):
-            raise HTTPException(403, "Only creator or owner can generate account keys.")
-        key = services.users.generate_account_key(user.id, body.features, body.expires_days)
-        services.audit.append(f"user:{user.name}", "account_key.generated", {"features": body.features})
-        return {"key": key, "features": body.features}
+    # Account key endpoints are hidden for beta (half-built feature).
+    # They remain in the codebase but are not exposed via the API.
+    # To enable: uncomment and add proper feature gating.
+    #
+    # @app.post("/api/account/verify-key")
+    # async def verify_account_key(body: VerifyKeyBody, user: Authed):
+    #     ...
+    #
+    # @app.post("/api/account/generate-key")
+    # async def generate_account_key(body: GenerateKeyBody, user: Mutating):
+    #     ...
 
     @app.post("/api/account/verify-serial-key")
     async def verify_serial_key(body: SerialKeyBody, user: Mutating):

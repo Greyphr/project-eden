@@ -55,14 +55,17 @@ class EgressClient:
         return [self._client] if self._direct is self._client else [self._client, self._direct]
 
     async def request(self, method: str, url: str, *, timeout: float | None = None, **kwargs) -> httpx.Response:
-        """Make a request. Optional `timeout` overrides the client's default for this call only."""
+        """Make a request. Optional `timeout` overrides the client's default for this call only.
+
+        Uses httpx's per-request timeout via the `timeout` kwarg, avoiding the leak of creating
+        a one-off client that would never be closed and would drop the configured proxy."""
         check_url(url, self.allowed)
         client = self._client_for(url)
         if timeout is not None:
-            # Build a one-off client with the custom timeout to avoid mutating the shared one
-            temp_client = self._make_client(client._transport.proxy if hasattr(client._transport, 'proxy') else None,
-                                            self._verify, timeout=timeout)
-            return await temp_client.request(method, url, **kwargs)
+            # Use httpx's per-request timeout instead of creating a throwaway client
+            # Remove any timeout from kwargs to avoid conflict
+            kwargs = {k: v for k, v in kwargs.items() if k != "timeout"}
+            return await client.request(method, url, timeout=httpx.Timeout(timeout), **kwargs)
         return await client.request(method, url, **kwargs)
 
     async def get(self, url: str, *, timeout: float | None = None, **kw) -> httpx.Response:

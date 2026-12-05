@@ -6,6 +6,7 @@ Keys have feature flags that determine what features the user can access.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -17,8 +18,12 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from .config import Settings
 from .db import Database
 from .security import Vault, constant_time_equals
+
+# Disable FastAPI telemetry to avoid compatibility issues with uvicorn
+os.environ.setdefault("FASTAPI_DISABLE_TELEMETRY", "1")
 
 
 # ============================================================
@@ -312,12 +317,6 @@ class AuthenticatorService:
 # ============================================================
 # FastAPI app
 # ============================================================
-
-# Disable FastAPI telemetry to avoid compatibility issues with uvicorn
-import os
-os.environ.setdefault("FASTAPI_DISABLE_TELEMETRY", "1")
-
-from .config import Settings
 
 def create_authenticator_app(settings: Settings | None = None, settings_path: Path | str | None = None) -> FastAPI:
     """Create the authenticator FastAPI application."""

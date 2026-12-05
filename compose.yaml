@@ -34,6 +34,7 @@ services:
       CODE_HARNESS_ENABLED: ${CODE_HARNESS_ENABLED:-false}
       CODE_HARNESS_URL: http://code:9300
       CODE_HARNESS_TOKEN_FILE: /run/secrets/code_harness_token
+      PROXIED: "true"           # behind Caddy proxy in Docker; trust X-Forwarded-For for client IP
     secrets: [gemini_api_key, openai_api_key, groq_api_key, openrouter_api_key, master_key, wake_internal_token, code_harness_token]
     volumes:
       - eden_data:/data

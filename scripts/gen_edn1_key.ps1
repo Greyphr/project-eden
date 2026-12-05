@@ -116,9 +116,9 @@ function Get-OptionalSettings {
 }
 
 function Run-LicenseTool {
-    param([string[]]$Args)
+    param([string[]]$ToolArgs)
     try {
-        & python scripts/license_tool.py @Args
+        & python scripts/license_tool.py @ToolArgs
         return $true
     } catch {
         Write-Host ""
@@ -141,7 +141,7 @@ function Generate-Key {
     if ($days) { $args += "--days", $days.ToString() }
     if ($note) { $args += "--note", $note }
 
-    if (Run-LicenseTool -Args $args) {
+    if (Run-LicenseTool -ToolArgs $args) {
         Write-Host ""
         Write-Host "============================================================"
         Write-Host "COPY THE KEY ABOVE (starts with EDN1.) and send it to the tester."
@@ -168,7 +168,7 @@ function Confirm-Init {
     Write-Host ""
     $confirm = Read-Host "Type YES to continue"
     if ($confirm -eq "YES") {
-        if (Run-LicenseTool -Args @("init")) {
+        if (Run-LicenseTool -ToolArgs @("init")) {
             Write-Host ""
             Write-Host "IMPORTANT: Copy the public key above and update:"
             Write-Host "  1) eden/licensing.py BUNDLED_PUBLIC_KEY"
@@ -207,7 +207,7 @@ while ($true) {
                 }
             }
         }
-        "8" { & python scripts/license_tool.py show-public; Write-Host ""; Read-Host "Press Enter to continue" }
+        "8" { Run-LicenseTool -ToolArgs @("show-public"); Write-Host ""; Read-Host "Press Enter to continue" }
         "9" { Confirm-Init }
         "0" { Write-Host "Goodbye!"; Read-Host "Press Enter to exit"; exit 0 }
         default { Write-Host "Invalid choice."; Read-Host "Press Enter to continue" }

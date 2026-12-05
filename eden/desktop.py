@@ -23,7 +23,6 @@ import mimetypes
 import os
 import signal
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -61,46 +60,6 @@ SETUP_BODY_LIMIT = 64_000
 READY_EVENT = "eden-desktop-ready"
 
 ROOT = Path(__file__).resolve().parent.parent
-
-# License setup page - shown before the owner account setup
-_LICENSE_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#000000">
-  <title>Eden — License Key</title>
-  <link rel="stylesheet" href="/style.css">
-</head>
-<body>
-  <div class="backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
-  <main class="login">
-    <section class="login-card glass">
-      <span class="orb xl" data-state="armed" aria-hidden="true"></span>
-      <h1>Welcome to Eden</h1>
-      <p class="muted">Enter your license key to activate this installation.</p>
-      <p class="muted small">Your install ID: <code id="install-id" style="user-select:all;word-break:break-all;"></code></p>
-      <form method="post" action="/license" autocomplete="off">
-        <label>License Key
-          <input name="key" maxlength="500" required autofocus placeholder="EDN1.…">
-        </label>
-        <button type="submit" class="wide">Activate</button>
-        <p class="error" role="alert">{error}</p>
-      </form>
-    </section>
-  </main>
-  <script>
-    // The install ID is injected by the server via the origin
-    fetch('/api/install-id').then(r => r.json()).then(d => {
-      const el = document.getElementById('install-id');
-      if (el && d.install_id) el.textContent = d.install_id;
-    }).catch(() => {});
-  </script>
-</body>
-</html>
-"""
-
 
 # ---------------------------------------------------------------- locations
 def app_root() -> Path:
@@ -417,9 +376,44 @@ _LICENSE_PAGE = """
 </html>
 """
 
+_LICENSE_EXPIRED_PAGE = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>Eden Licence Expired</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
+  <main class="login">
+    <section class="login-card glass">
+      <span class="orb xl" data-state="error" aria-hidden="true"></span>
+      <h1>Licence Expired</h1>
+      <p class="muted">Your licence key has expired. Please enter a new key to continue.</p>
+      <form method="post" action="/license" autocomplete="off">
+        <label>Licence key
+          <input name="license_key" maxlength="512" required autofocus placeholder="EDN1.&hellip;">
+        </label>
+        <button type="submit" class="wide">Activate New Key</button>
+        <p class="error" role="alert">{error}</p>
+      </form>
+      <p class="muted" style="margin-top: 1rem;">Your install ID: <code>{install_id}</code></p>
+    </section>
+  </main>
+</body>
+</html>
+"""
+
 
 class LicenseManager:
-    """Serves the licence activation screen until a valid key exists, then gets out of the way."""
+    """Serves the licence activation screen until a valid key exists, then gets out of the way.
+
+    When license_required is True, ALL routes are blocked until a valid (non-expired) license is present.
+    """
 
     def __init__(self, data_dir: Path, public_key: str, origin: str = ""):
         self.data_dir = Path(data_dir)
@@ -428,14 +422,30 @@ class LicenseManager:
         self.install_id = install_id(self.data_dir)
         self._license = InstallLicense(self.data_dir, self.public_key, self.install_id)
         self._ready = False
+        self._expired = False
 
     def needs_license(self) -> bool:
         if self._ready:
             return False
-        if self._license.info() is not None:
+        info = self._license.info()
+        if info is not None:
+            # Check if license is expired
+            expires_at = info.get("serial_expires_at")
+            if expires_at is not None and expires_at < time.time():
+                self._expired = True
+                return True
             self._ready = True
+            self._expired = False
             return False
         return True
+
+    def is_expired(self) -> bool:
+        """Check if the current license is expired (without changing state)."""
+        info = self._license.info()
+        if info is None:
+            return False
+        expires_at = info.get("serial_expires_at")
+        return expires_at is not None and expires_at < time.time()
 
     async def maybe_handle(self, scope: Scope, receive: Receive, send: Send, path: str) -> bool:
         if scope.get("type") != "http":
@@ -445,19 +455,22 @@ class LicenseManager:
                 await RedirectResponse("/")(scope, receive, send)
                 return True
             return False
+        # License is required but not valid/expired - block ALL routes except /license
         if path == "/license":
             if scope.get("method") == "POST":
                 await self._activate(scope, receive, send)
             else:
                 await self._page(scope, receive, send)
             return True
-        if path in {"/", "/index.html"}:
-            await RedirectResponse("/license", status_code=303)(scope, receive, send)
-            return True
-        return False
+        # Block everything else (including /, /index.html, /api/*, /ws/*, static files)
+        await self._page(scope, receive, send)
+        return True
 
     async def _page(self, scope: Scope, receive: Receive, send: Send, error: str = "", status: int = 200) -> None:
-        body = _LICENSE_PAGE.format(error=html.escape(error), install_id=self.install_id)
+        if self._expired or self.is_expired():
+            body = _LICENSE_EXPIRED_PAGE.format(error=html.escape(error), install_id=self.install_id)
+        else:
+            body = _LICENSE_PAGE.format(error=html.escape(error), install_id=self.install_id)
         await HTMLResponse(body, status_code=status)(scope, receive, send)
 
     async def _activate(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -480,10 +493,12 @@ class LicenseManager:
             await self._page(scope, receive, send, "Licence key is required.", 400)
             return
         try:
-            details = self._license.activate(token)
+            _ = self._license.activate(token)
         except LicenseError as exc:
             await self._page(scope, receive, send, str(exc), 400)
             return
+        self._ready = True
+        self._expired = False
         await RedirectResponse("/", status_code=303)(scope, receive, send)
 
 
@@ -499,6 +514,23 @@ class DesktopApp:
         self.setup = setup
         self.license_mgr = license_mgr
         self.headers = security_headers(self.origin)
+
+        # Host allow-list: only the actual origin host:port is accepted.
+        # This prevents Host header attacks and DNS rebinding in the local desktop build.
+        parsed = urlsplit(self.origin)
+        self.allowed_hosts = {parsed.netloc.lower()}
+        # Also allow the IP form if origin uses a hostname (e.g. localhost -> 127.0.0.1:port)
+        if parsed.hostname:
+            try:
+                # Add the IP equivalent for localhost
+                if parsed.hostname.lower() == "localhost":
+                    ip_port = f"127.0.0.1:{parsed.port}"
+                    self.allowed_hosts.add(ip_port)
+                # Add the hostname:port form
+                host_port = f"{parsed.hostname}:{parsed.port}"
+                self.allowed_hosts.add(host_port.lower())
+            except Exception:
+                pass
 
     def _secure_send(self, send: Send) -> Send:
         async def wrapped(message: dict) -> None:
@@ -520,6 +552,17 @@ class DesktopApp:
             return
         send = self._secure_send(send)
         if scope.get("type") == "http":
+            # Host header validation: only allow requests to the actual origin host:port
+            # This prevents Host header injection and DNS rebinding attacks.
+            host_header = ""
+            for key, value in scope.get("headers", []):
+                if key.lower() == b"host":
+                    host_header = value.decode("latin-1").lower()
+                    break
+            if host_header and host_header not in self.allowed_hosts:
+                await PlainTextResponse("Bad host.", status_code=403)(scope, receive, send)
+                return
+
             path = scope.get("path", "/")
             if self.license_mgr is not None and await self.license_mgr.maybe_handle(scope, receive, send, path):
                 return
